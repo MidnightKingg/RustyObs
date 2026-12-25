@@ -7,7 +7,7 @@ use std::thread;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -17,6 +17,8 @@ pub enum What {
     Folder,
     /// The name of the kind, and its endings: `*.png;*.jpg`.
     File(&'static str, &'static str),
+    /// Where to put a file: the name of the kind, its ending, and what the file is called at first.
+    Save(&'static str, &'static str, String),
 }
 
 /// The answer comes when there is one; the window goes on meanwhile. If the user does not want to, the
@@ -35,7 +37,7 @@ fn show(owner: isize, what: &What) -> Result<PathBuf> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let answer = || -> Result<PathBuf> {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let dialog: IFileDialog = if let What::Save(..) = what { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)? } else { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
             let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
             match what {
                 What::Folder => dialog.SetOptions(options | FOS_PICKFOLDERS)?,
@@ -43,6 +45,13 @@ fn show(owner: isize, what: &What) -> Result<PathBuf> {
                     let (name, endings) = (wide(name), wide(endings));
                     dialog.SetOptions(options)?;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(endings.as_ptr()) }])?;
+                }
+                What::Save(name, ending, file) => {
+                    let (name, all) = (wide(name), wide(&format!("*.{ending}")));
+                    dialog.SetOptions(options | FOS_OVERWRITEPROMPT)?;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(all.as_ptr()) }])?;
+                    dialog.SetDefaultExtension(&HSTRING::from(*ending))?;
+                    dialog.SetFileName(&HSTRING::from(file))?;
                 }
             }
             dialog.Show(Some(HWND(owner as _)))?;

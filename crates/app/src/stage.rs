@@ -40,6 +40,7 @@ pub struct View {
     pub thumbs: HashMap<Id, Picture>,
     /// How large the picture of each input is.
     pub sizes: HashMap<Id, Size>,
+    pub inputs: HashMap<Id, Picture>,
     /// Why the stage stands still, if so.
     pub trouble: Option<String>,
 }
@@ -51,6 +52,11 @@ pub struct Shared {
     view: Mutex<View>,
     /// Somebody looks: the window is not minimized.
     pub watched: AtomicBool,
+    /// Frames that were drawn, and those that were due and were not.
+    pub frames: AtomicU64,
+    pub missed: AtomicU64,
+    /// How long one takes to draw, in thousandths of a millisecond.
+    pub cost: AtomicU32,
     stop: AtomicBool,
 }
 
@@ -71,6 +77,9 @@ impl Studio {
             outputs: Mutex::default(),
             view: Mutex::default(),
             watched: true.into(),
+            frames: 0.into(),
+            missed: 0.into(),
+            cost: 0.into(),
             stop: false.into(),
         });
         let (mixer, sources) = (Mixer::start(), Sources::start(gpu));
@@ -159,6 +168,7 @@ impl Stage {
                 // Too late for this one: goes on with the one that is due.
                 let missed = -wait / long;
                 frame += missed;
+                shared.missed.fetch_add(missed as u64, Ordering::Relaxed);
                 shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add(missed as u64, Ordering::Relaxed));
             }
             let at = time(frame);
@@ -166,8 +176,15 @@ impl Stage {
             if small {
                 thumbs_due = at + THUMBS;
             }
-            match self.draw(at, small) {
-                Ok(()) => drawn(),
+            let begun = now();
+            let done = self.draw(at, small);
+            let (cost, usual) = (((now() - begun) / 10) as u32, shared.cost.load(Ordering::Relaxed));
+            shared.cost.store((usual * 31 + cost) / 32, Ordering::Relaxed);
+            match done {
+                Ok(()) => {
+                    shared.frames.fetch_add(1, Ordering::Relaxed);
+                    drawn();
+                }
                 Err(e) => {
                     let why = self.gpu.lost().unwrap_or(e);
                     shared.view.lock().unwrap().trouble = Some(format!("The graphics card has a problem: {}", say(&why)));
@@ -198,7 +215,8 @@ impl Stage {
         let mut view = self.shared.view.lock().unwrap();
         view.trouble = None;
         view.program = Some(program.picture);
-        view.sizes = looks.iter().filter_map(|(id, look)| if let Look::Picture(p) = look { Some((*id, p.size)) } else { None }).collect();
+        view.inputs = looks.into_iter().filter_map(|(id, look)| if let Look::Picture(p) = look { Some((id, p)) } else { None }).collect();
+        view.sizes = view.inputs.iter().map(|(id, p)| (*id, p.size)).collect();
         if small {
             view.thumbs = self.thumbs.iter().map(|(id, canvas)| (*id, canvas.picture.clone())).collect();
         }
@@ -263,7 +281,7 @@ fn fitted(gpu: &Gpu, slot: &mut Option<Canvas>, size: Size) -> Result<Canvas> {
 
 fn layers<'a>(scene: &'a Scene, looks: &'a HashMap<Id, Look>) -> impl Iterator<Item = (Fill<'a>, Turned, f32)> {
     scene.layers.iter().filter(|l| l.visible).filter_map(|layer| match looks.get(&layer.input)? {
-        Look::Picture(picture) => Some((Fill::Picture(picture, layer.crop.window(picture.size)), layer.drawn(Some(picture.size)), layer.opacity)),
+        Look::Picture(picture) => Some((Fill::Picture(picture, layer.window(picture.size)), layer.drawn(Some(picture.size)), layer.opacity)),
         Look::Color(rgb) => Some((Fill::Color(*rgb), layer.drawn(None), layer.opacity)),
         Look::Nothing => None,
     })

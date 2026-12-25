@@ -7,6 +7,8 @@ use rusty_core::project::{Project, Source, Text};
 use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
+use super::dialogs::Sure;
+use super::settings::Page;
 use super::*;
 use crate::reel::Phase;
 use crate::settings::{Destination, Platform};
@@ -46,11 +48,12 @@ impl Stand {
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id()));
         let ctx = egui::Context::default();
-        look::dress(&ctx);
+        look::letters(&ctx);
+        look::dress(&ctx, "Dark");
         ctx.enable_accesskit();
         let mut this = Self {
             home: home.clone(),
-            desk: Desk::new(studio, project, settings, home, 0, Vec::new()),
+            desk: Desk::new(studio, (Prefs::default(), project, settings), home, 0, Vec::new()),
             brush: Brush::new(&gpu).unwrap(),
             gpu,
             ctx,
@@ -89,7 +92,7 @@ impl Stand {
             }
         }
         let canvas = self.gpu.canvas(self.size).unwrap();
-        let (brush, background) = (&mut self.brush, egui::Rgba::from(look::ENAMEL).to_array());
+        let (brush, background) = (&mut self.brush, egui::Rgba::from(look::tone().window).to_array());
         self.textures.draw(&self.gpu, &self.ctx, out, self.size, &self.desk.pictures, |scale, pieces| brush.paint(&canvas, background, scale, pieces)).unwrap();
         if let Some(to) = to {
             let pixels = self.gpu.read(&canvas).unwrap();
@@ -170,8 +173,18 @@ impl Stand {
         }
     }
 
+    /// Adds a source of this kind as it comes.
+    fn add(&mut self, kind: &str) -> Id {
+        self.click("Add Source");
+        self.click(kind);
+        self.click("Add");
+        self.wait(3);
+        self.click("OK");
+        self.desk.chosen.expect("the new one is chosen")
+    }
+
     fn records(&mut self) {
-        self.click("Record");
+        self.click("Start Recording");
         self.until("it records", |d| d.recording.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
     }
 
@@ -185,9 +198,9 @@ impl Stand {
 
     /// Where a point of the canvas is in the window.
     fn on_canvas(&self, x: f32, y: f32) -> Pos2 {
-        let (_, room) = self.there.values().find(|(n, _)| n == "Canvas").unwrap();
+        let (_, room) = self.there.values().find(|(n, _)| n == "Preview").unwrap();
         let (w, h) = (self.desk.project.canvas.0 as f32, self.desk.project.canvas.1 as f32);
-        let inner = room.shrink(6.0);
+        let inner = room.shrink(4.0);
         let scale = (inner.width() / w).min(inner.height() / h);
         Rect::from_center_size(inner.center(), vec2(w, h) * scale).min + vec2(x, y) * scale
     }
@@ -211,9 +224,7 @@ fn folder() -> Settings {
 #[test]
 fn a_text_is_added_moved_and_taken_back() {
     let mut s = Stand::new(quiet_project(), folder());
-    s.click("Add a source");
-    s.click("Text");
-    let id = s.desk.chosen.expect("the new one is chosen");
+    let id = s.add("Text");
     let place = s.desk.project.layer(id).unwrap().place;
     assert!((place.centre().0 - 960.0).abs() < 1.0 && place.w > 50.0 && place.w < 600.0, "{place:?}");
     s.wait(20);
@@ -242,7 +253,7 @@ fn a_text_is_added_moved_and_taken_back() {
 #[test]
 fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, Some(id));
@@ -250,7 +261,7 @@ fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
     s.key(Key::ArrowUp, Modifiers::NONE);
     let place = s.desk.project.layer(id).unwrap().place;
     assert_eq!((place.x, place.y), (110.0, 99.0));
-    s.desk.rename(Named::Input(s.desk.project.inputs[0].id), "Color");
+    s.desk.rename(Named::Input(s.desk.project.inputs[0].id), "Color Source");
     s.wait(3);
     s.key(Key::Delete, Modifiers::NONE);
     s.key(Key::ArrowRight, Modifiers::NONE);
@@ -265,15 +276,15 @@ fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
 #[test]
 fn a_locked_or_hidden_one_is_not_taken_on_the_canvas() {
     let mut project = quiet_project();
-    let low = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole()).unwrap();
-    let high = project.add_input(Source::Color { rgb: [200, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    let low = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
+    let high = project.add_input(Source::Color { rgb: [200, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, Some(high));
-    s.click("Lock Color 2");
+    s.click("Lock Color Source 2");
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, Some(low));
-    s.click("Hide Color");
+    s.click("Hide Color Source");
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, None);
 }
@@ -281,32 +292,41 @@ fn a_locked_or_hidden_one_is_not_taken_on_the_canvas() {
 #[test]
 fn going_live_with_nothing_set_up_leads_to_the_settings() {
     let mut s = Stand::new(quiet_project(), folder());
-    s.click("Go live");
-    assert!(s.desk.broadcast.is_none() && s.desk.page == Page::Settings && s.desk.notices.len() == 1);
-    s.click("Add a platform");
+    s.click("Start Streaming");
+    assert!(s.desk.broadcast.is_none() && s.desk.dialogs.sheet.as_ref().unwrap().page == Page::Stream && s.desk.notices.len() == 1);
+    // In the settings, not in the dock behind them.
+    s.wait(10);
+    s.press(s.there.values().filter(|(n, _)| n == "Add Platform").map(|(_, r)| r.center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap());
     s.click("Kick");
-    let field = s.at("Stream key");
+    let field = s.at("Stream Key");
     // The name is a label; its field is to the right of it.
     s.press(field + vec2(200.0, 0.0));
     s.write("sk_not_a_real_key");
     s.press(s.at("Name") + vec2(200.0, 0.0));
+    // It is forgotten there: nothing brings it back.
+    s.key(Key::Z, Modifiers::CTRL);
+    s.click("Apply");
     let destination: &Destination = &s.desk.settings.destinations[0];
     assert!(destination.platform == Platform::Kick && destination.on);
     assert_eq!(destination.goal().unwrap().key, "sk_not_a_real_key");
     assert!(!serde_json::to_string(&s.desk.settings).unwrap().contains("not_a_real"));
-    // It is forgotten here: nothing brings it back, and passing through the field changes nothing.
+    // Passing through the field changes nothing, and neither does what is cancelled.
     s.press(field + vec2(200.0, 0.0));
     s.key(Key::Z, Modifiers::CTRL);
     s.write("x");
     s.key(Key::Backspace, Modifiers::NONE);
-    assert!(s.desk.keys.values().all(String::is_empty));
-    // The studio is entered with something in the field: that is kept.
-    s.write("sk_another");
-    s.click("Back to the studio");
-    assert!(s.desk.keys.is_empty() && s.desk.page == Page::Studio);
-    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_another");
-    s.click("Settings");
-    s.click("Forget it");
+    s.click("OK");
+    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_not_a_real_key");
+    s.click("Stream Settings");
+    s.wait(10);
+    s.press(s.at("Stream Key") + vec2(200.0, 0.0));
+    s.write("sk_cancelled");
+    s.click("Cancel");
+    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_not_a_real_key");
+    s.click("Stream Settings");
+    s.wait(10);
+    s.click("Forget It");
+    s.click("OK");
     assert!(s.desk.settings.destinations[0].sealed.is_empty());
 }
 
@@ -320,18 +340,18 @@ fn closing_asks_while_something_is_recorded() {
     s.records();
     assert!(!s.desk.close());
     s.wait(2);
-    s.click("Keep going");
+    s.click("Keep Going");
     assert!(!s.desk.closed() && s.desk.busy());
     assert!(!s.desk.close());
     s.wait(2);
-    s.click("Stop and close");
+    s.click("Stop and Exit");
     assert!(s.desk.closed());
     let file = s.desk.recording.as_ref().unwrap().file.clone();
     s.desk.project.add_scene();
     s.desk.finish();
     s.desk.saver = Saver::new(PathBuf::new());
     assert!(std::fs::metadata(&file).unwrap().len() > 1000);
-    assert_eq!(Project::parse(&std::fs::read(s.home.join("project.json")).unwrap()).unwrap().scenes.len(), 2);
+    assert_eq!(Project::parse(&std::fs::read(s.home.join("scenes").join("Untitled.json")).unwrap()).unwrap().scenes.len(), 2);
     std::fs::remove_file(file).unwrap();
     _ = std::fs::remove_dir(films);
 }
@@ -344,19 +364,19 @@ fn a_double_click_does_not_undo_what_the_first_click_did() {
     settings.destinations[0].server = format!("rtmp://{}/live", nobody.local_addr().unwrap());
     settings.destinations[0].sealed = rusty_win::secret::seal("test").unwrap();
     let mut s = Stand::new(quiet_project(), settings);
-    s.click("Go live");
+    s.click("Start Streaming");
     assert!(s.desk.broadcast.is_some(), "{:?}", s.desk.notices);
-    s.click("End stream");
+    s.click("Stop Streaming");
     assert!(s.desk.broadcast.is_some());
     s.wait(50);
-    s.click("End stream");
-    s.click("Go live");
+    s.click("Stop Streaming");
+    s.click("Start Streaming");
     assert!(s.desk.broadcast.is_none());
     s.records();
     s.wait(50);
-    s.click("Stop recording");
+    s.click("Stop Recording");
     s.until("it has ended", |d| d.recording.is_none());
-    s.click("Record");
+    s.click("Start Recording");
     assert!(s.desk.recording.is_none(), "{:?}", s.desk.notices);
     let file = s.desk.last_recording.clone().unwrap();
     std::fs::remove_file(file).unwrap();
@@ -384,19 +404,24 @@ fn undo_goes_back_one_step_and_keeps_the_scene_that_is_on() {
     project.add_scene();
     let three = project.add_scene();
     let mut s = Stand::new(project, folder());
-    s.click("Add a scene");
+    s.click("Add Scene");
     assert_ne!(s.desk.project.current, three);
+    // Its name can be typed at once.
+    s.key(Key::Escape, Modifiers::NONE);
     s.key(Key::Z, Modifiers::CTRL);
     assert_eq!((s.desk.project.current, s.desk.project.scenes.len()), (three, 3));
-    s.click("Add a source");
-    s.click("Text");
-    s.press(s.at("What it says") + vec2(20.0, 30.0));
-    s.write("more");
-    s.click("Undo (Ctrl+Z)");
+    let id = s.add("Text");
+    s.wait(3);
+    let Source::Text(text) = &mut s.desk.project.inputs[0].source else { panic!() };
+    text.text += "more";
+    s.wait(3);
+    s.click("Edit");
+    s.click("Undo");
     let Source::Text(text) = &s.desk.project.inputs[0].source else { panic!() };
     assert_eq!(text.text, Text::default().text, "only what was typed is gone");
     // The mouse is still down on what is taken away.
-    let id = s.desk.project.scene().layers[0].id;
+    s.wait(20);
+    s.key(Key::Escape, Modifiers::NONE);
     let middle = s.on_canvas(960.0, 540.0);
     s.button(middle, PointerButton::Primary, true);
     s.events.push(Event::PointerMoved(middle + vec2(30.0, 0.0)));
@@ -411,7 +436,7 @@ fn undo_goes_back_one_step_and_keeps_the_scene_that_is_on() {
 #[test]
 fn a_key_that_is_held_is_one_step() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     for n in 0..20 {
@@ -429,17 +454,21 @@ fn a_key_that_is_held_is_one_step() {
 fn each_text_has_its_own_undo() {
     let mut project = quiet_project();
     let text = |text: &str| Source::Text(Text { text: text.into(), ..Text::default() });
-    let one = project.add_input(text("one"), Room::new(0.0, 0.0, 400.0, 100.0)).unwrap();
-    let two = project.add_input(text("two"), Room::new(0.0, 500.0, 400.0, 100.0)).unwrap();
+    let one = project.add_input(text("one"), Room::new(0.0, 0.0, 400.0, 100.0));
+    let two = project.add_input(text("two"), Room::new(0.0, 500.0, 400.0, 100.0));
     let mut s = Stand::new(project, folder());
     for id in [one, two] {
         s.desk.chosen = Some(id);
         s.wait(3);
-        s.press(s.at("What it says") + vec2(20.0, 30.0));
+        s.click("Properties");
+        s.wait(5);
+        let field = s.takes_keys.iter().filter_map(|id| s.there.get(id)).find(|(_, r)| r.height() > 45.0 && r.width() < 400.0 && r.min.x > 700.0).unwrap().1;
+        s.press(field.center());
         if id == one {
             s.write("x");
             s.wait(80);
             s.write("y");
+            s.click("OK");
         }
     }
     s.key(Key::Z, Modifiers::CTRL);
@@ -452,7 +481,7 @@ fn a_crop_outlasts_a_smaller_picture() {
     let file = std::env::temp_dir().join(format!("rustyobs-crop-{}.bmp", std::process::id()));
     std::fs::write(&file, sunset(64, 36)).unwrap();
     let mut project = quiet_project();
-    let id = project.add_input(Source::Picture { file: file.clone() }, project.whole()).unwrap();
+    let id = project.add_input(Source::Picture { file: file.clone() }, project.whole());
     project.layer_mut(id).unwrap().crop.left = 500;
     let mut s = Stand::new(project, folder());
     s.desk.chosen = Some(id);
@@ -465,18 +494,19 @@ fn a_crop_outlasts_a_smaller_picture() {
 #[test]
 fn escape_leaves_only_what_is_in_front() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole()).unwrap();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
-    s.click("Add a source");
+    s.click("Edit");
+    assert!(s.find("Undo").is_some());
     s.key(Key::Escape, Modifiers::NONE);
     s.wait(10);
-    assert!(s.find("Webcam").is_none() && s.desk.chosen == Some(id), "the menu is gone and nothing else");
-    s.desk.rename(Named::Input(s.desk.project.inputs[0].id), "Color");
+    assert!(s.find("Undo").is_none() && s.desk.chosen == Some(id), "the menu is gone and nothing else");
+    s.desk.rename(Named::Input(s.desk.project.inputs[0].id), "Color Source");
     s.wait(3);
     s.write("less");
     s.key(Key::Escape, Modifiers::NONE);
-    assert!(s.desk.naming.is_none() && s.desk.project.inputs[0].name == "Color" && s.desk.chosen == Some(id));
+    assert!(s.desk.naming.is_none() && s.desk.project.inputs[0].name == "Color Source" && s.desk.chosen == Some(id));
     s.key(Key::Escape, Modifiers::NONE);
     assert_eq!(s.desk.chosen, None);
 }
@@ -484,7 +514,7 @@ fn escape_leaves_only_what_is_in_front() {
 #[test]
 fn the_keyboard_is_enough() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
     project.add_scene();
     project.current = 1;
     let mut s = Stand::new(project, folder());
@@ -497,11 +527,11 @@ fn the_keyboard_is_enough() {
     s.focus("Game");
     s.key(Key::F10, Modifiers::SHIFT);
     s.wait(10);
-    s.focus("Move up");
+    s.focus("Move Up");
     s.key(Key::Enter, Modifiers::NONE);
     assert_eq!(s.desk.project.scenes[0].name, "Game");
     s.wait(10);
-    s.focus("Color");
+    s.focus("Color Source");
     s.key(Key::Space, Modifiers::NONE);
     assert_eq!(s.desk.chosen, Some(id));
     s.key(Key::ArrowRight, Modifiers::NONE);
@@ -509,14 +539,148 @@ fn the_keyboard_is_enough() {
     let place = s.desk.project.layer(id).unwrap().place;
     assert_eq!((place.x, place.y), (101.0, 110.0));
     // A button has the focus: undo works all the same, and is a button's own keys.
-    s.focus("Record");
+    s.focus("Start Recording");
     s.key(Key::Z, Modifiers::CTRL);
     assert_eq!(s.desk.project.layer(id).unwrap().place.y, 100.0);
     s.key(Key::Delete, Modifiers::NONE);
     assert!(s.desk.project.layer(id).is_some());
-    s.focus("Color");
+    s.focus("Color Source");
     s.key(Key::Delete, Modifiers::NONE);
     assert!(s.desk.project.layer(id).is_none());
+}
+
+#[test]
+fn cancelling_what_is_new_takes_it_away_and_otherwise_restores_it() {
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Text(Text::default()), Room::new(100.0, 100.0, 400.0, 120.0));
+    let mut s = Stand::new(project, folder());
+    s.click("Add Source");
+    s.click("Image");
+    s.click("Add");
+    s.wait(3);
+    assert_eq!(s.desk.project.scene().layers.len(), 2);
+    s.click("Cancel");
+    assert_eq!((s.desk.project.scene().layers.len(), s.desk.project.inputs.len()), (1, 1));
+    s.desk.chosen = Some(id);
+    s.wait(2);
+    s.click("Source Properties");
+    let Source::Text(text) = &mut s.desk.project.inputs[0].source else { panic!() };
+    text.text = "Something else that is longer".into();
+    s.desk.project.layer_mut(id).unwrap().place.w = 900.0;
+    s.wait(2);
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(s.desk.dialogs.properties.is_none());
+    let Source::Text(text) = &s.desk.project.inputs[0].source else { panic!() };
+    assert_eq!((text.text.as_str(), s.desk.project.layer(id).unwrap().place.w), (Text::default().text.as_str(), 400.0));
+}
+
+#[test]
+fn one_that_is_there_is_added_to_another_scene_and_copied_and_pasted() {
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    project.add_scene();
+    let mut s = Stand::new(project, folder());
+    s.click("Add Source");
+    s.click("Color Source");
+    s.click("Existing Color Source");
+    s.click("Add");
+    assert_eq!((s.desk.project.inputs.len(), s.desk.project.scene().layers.len()), (1, 1));
+    assert_eq!(s.desk.project.scene().layers[0].place, Room::new(100.0, 100.0, 400.0, 300.0));
+    s.desk.copy();
+    s.desk.paste(false);
+    assert_eq!((s.desk.project.inputs.len(), s.desk.project.scene().layers.len()), (1, 2));
+    s.desk.paste(true);
+    assert_eq!((s.desk.project.inputs.len(), s.desk.project.scene().layers.len()), (2, 3));
+}
+
+#[test]
+fn a_new_profile_and_a_new_collection_leave_the_others_as_they_are() {
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
+    let mut s = Stand::new(project, folder());
+    s.desk.settings.stream_rate = 4321;
+    for (menu, name) in [("Scene Collection", "Talk"), ("Profile", "Slow")] {
+        s.click(menu);
+        s.click("New");
+        s.wait(3);
+        s.write(name);
+        s.key(Key::Enter, Modifiers::NONE);
+        s.wait(3);
+        assert!(s.desk.dialogs.question.is_none(), "{:?}", s.desk.dialogs.wrong);
+    }
+    assert_eq!((s.desk.prefs.collection.as_str(), s.desk.prefs.profile.as_str()), ("Talk", "Slow"));
+    assert!(s.desk.project.scene().layers.is_empty() && s.desk.settings.stream_rate == Settings::default().stream_rate);
+    for menu in ["Scene Collection", "Profile"] {
+        s.click(menu);
+        s.click("Untitled");
+        s.wait(3);
+    }
+    assert_eq!((s.desk.project.scene().layers.len(), s.desk.settings.stream_rate), (1, 4321));
+}
+
+#[test]
+fn the_sounds_of_all_scenes_are_set_in_the_settings() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.open_settings();
+    s.desk.dialogs.sheet.as_mut().unwrap().page = Page::Audio;
+    s.wait(10);
+    // The second place for a microphone: the first one stays free.
+    s.press(s.at("Mic/Aux 2") + vec2(200.0, 0.0));
+    s.click("Default");
+    s.click("OK");
+    let input = &s.desk.project.inputs[0];
+    assert!(input.global && input.name == "Mic/Aux 2" && s.desk.project.is_heard(input), "{input:?}");
+    assert!(s.desk.project.scene().layers.is_empty());
+}
+
+#[test]
+fn a_dock_that_is_hidden_comes_back_from_the_menu() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Docks");
+    s.click("Stats");
+    s.wait(10);
+    assert!(s.find("CPU Usage").is_some());
+    // Its button shows up when the mouse is over the title.
+    let edge = s.there.values().find(|(n, _)| n == "CPU Usage").unwrap().1;
+    s.events.push(Event::PointerMoved(edge.min - vec2(0.0, 14.0)));
+    s.wait(3);
+    s.click("Hide Stats");
+    s.wait(3);
+    assert!(s.find("CPU Usage").is_none());
+}
+
+#[test]
+fn a_locked_preview_moves_nothing_and_zoom_keeps_what_is_under_the_mouse() {
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let mut s = Stand::new(project, folder());
+    s.desk.sight.locked = true;
+    s.drag(s.on_canvas(300.0, 200.0), s.on_canvas(700.0, 500.0));
+    assert_eq!(s.desk.project.layer(id).unwrap().place.x, 100.0);
+    s.desk.sight.locked = false;
+    s.desk.sight.zoom = Some(1.0);
+    s.wait(2);
+    // In the middle of the preview is the middle of the canvas, pixel for pixel.
+    let middle = s.at("Preview");
+    s.press(middle + vec2(300.0 - 960.0, 200.0 - 540.0).clamp(vec2(-250.0, -150.0), vec2(250.0, 150.0)));
+    assert_eq!(s.desk.chosen, None);
+    s.desk.project.layer_mut(id).unwrap().place = Room::new(860.0, 440.0, 200.0, 200.0);
+    s.wait(2);
+    s.drag(middle, middle + vec2(33.0, 0.0));
+    assert!((s.desk.project.layer(id).unwrap().place.x - 893.0).abs() < 0.6, "{:?}", s.desk.project.layer(id).unwrap().place);
+}
+
+#[test]
+fn stopping_asks_when_that_is_wanted() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.prefs.ask_stop_record = true;
+    s.records();
+    s.wait(50);
+    s.click("Stop Recording");
+    assert_eq!(s.desk.dialogs.sure, Some(Sure::StopRecording));
+    s.click("Keep Going");
+    assert!(s.desk.busy());
+    s.over();
 }
 
 /// A platform that refuses every key.
@@ -551,7 +715,7 @@ fn a_platform_that_refuses_is_told_about_while_the_others_go_on() {
         (new.name, new.server, new.sealed) = (name.into(), format!("rtmp://{server}/live"), rusty_win::secret::seal("test").unwrap());
     }
     let mut s = Stand::new(quiet_project(), settings);
-    s.click("Go live");
+    s.click("Start Streaming");
     s.until("it is told", |d| !d.notices.is_empty());
     assert_eq!(s.desk.notices, ["Strict: no such key"]);
     s.wait(5);
@@ -560,7 +724,7 @@ fn a_platform_that_refuses_is_told_about_while_the_others_go_on() {
     assert!(!s.desk.close());
     s.desk.end_stream();
     s.wait(3);
-    assert!(!s.desk.closed() && s.desk.closing == Closing::No);
+    assert!(!s.desk.closed() && s.desk.dialogs.sure.is_none());
 }
 
 /// A scene that shows something without showing anybody's screen.
@@ -637,16 +801,43 @@ fn pictures_of_the_window() {
         s.desk.meters.entry(*id).or_default().show_for_test(level);
     }
     s.frame(Some(&to.join("chosen.ppm")));
-    s.click("Add a source");
-    s.frame(Some(&to.join("add.ppm")));
+    s.click("Add Source");
     s.wait(20);
     s.frame(Some(&to.join("add.ppm")));
-    s.key(Key::Escape, Modifiers::NONE);
-    s.desk.notice("Twitch: the stream key is missing.");
-    s.click("Settings");
+    s.click("Cancel");
+    s.click("Source Properties");
     s.wait(10);
-    s.frame(Some(&to.join("settings.ppm")));
-    s.click("Back to the studio");
+    s.frame(Some(&to.join("properties.ppm")));
+    s.click("OK");
+    let chosen = s.desk.chosen.unwrap();
+    s.desk.edit_transform(chosen);
+    s.wait(10);
+    s.frame(Some(&to.join("transform.ppm")));
+    s.click("Close");
+    for menu in ["File", "Edit", "View", "Docks", "Profile", "Scene Collection", "Help"] {
+        s.click(menu);
+        s.wait(12);
+        s.frame(Some(&to.join(format!("menu-{menu}.ppm"))));
+        s.key(Key::Escape, Modifiers::NONE);
+        s.wait(3);
+    }
+    s.desk.notice("Twitch: the stream key is missing.");
+    s.wait(3);
+    s.click("Settings");
+    for page in ["General", "Appearance", "Stream", "Output", "Audio", "Video", "Advanced"] {
+        s.click(page);
+        s.wait(10);
+        s.frame(Some(&to.join(format!("settings-{page}.ppm"))));
+    }
+    s.click("Cancel");
+    s.desk.prefs.mixer_upright = false;
+    s.desk.prefs.scene_grid = true;
+    for theme in look::TONES.iter().map(|t| t.name) {
+        s.desk.prefs.theme = theme.into();
+        s.wait(5);
+        s.frame(Some(&to.join(format!("theme-{theme}.ppm"))));
+    }
+    s.desk.prefs = Prefs::default();
     s.desk.project.add_scene();
     s.size = (1920, 1200);
     s.scale = 1.5;

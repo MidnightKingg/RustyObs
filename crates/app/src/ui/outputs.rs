@@ -1,14 +1,18 @@
-//! The two buttons that matter, and how what they began is doing.
+//! Streaming and recording: the buttons, the platforms, and how it all is doing.
 
 use std::time::{Duration, Instant};
 
-use egui::{CornerRadius, Rect, RichText, Sense, Ui, pos2, vec2};
-use rusty_win::ask;
+use egui::{CornerRadius, Popup, Rect, RichText, Sense, Ui, pos2, vec2};
+use rusty_win::clock;
 
-use super::{Desk, Page, quiet};
-use crate::look::{self, BONE, GLOW, Icon, LICHEN, PATINA, RAISED};
+use super::dialogs::Sure;
+use super::docks::{Dock, hint, with_tools};
+use super::settings::Page;
+use super::{Desk, quiet};
+use crate::look::{self, Icon, tone};
 use crate::record::Recording;
 use crate::reel::{Phase, Status};
+use crate::settings::Platform;
 use crate::stream::Broadcast;
 
 /// The second click of a double click would do the opposite of the first.
@@ -22,9 +26,19 @@ pub(super) struct Pace {
     rate: f32,
 }
 
+/// What the program takes, looked at once a second.
+#[derive(Default)]
+pub(super) struct Numbers {
+    last: Option<(Instant, Duration, u64)>,
+    /// In percent of all processors.
+    cpu: f32,
+    fps: f32,
+    memory: u64,
+}
+
 pub(super) fn time(passed: Duration) -> String {
     let s = passed.as_secs();
-    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
 pub(super) fn bytes(count: u64) -> String {
@@ -32,41 +46,48 @@ pub(super) fn bytes(count: u64) -> String {
     if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1000.0) }
 }
 
+fn share(part: u64, whole: u64) -> String {
+    format!("{part} ({:.1}%)", if whole == 0 { 0.0 } else { part as f64 * 100.0 / whole as f64 })
+}
+
 impl Desk {
-    pub(super) fn outputs(&mut self, ui: &mut Ui) {
-        let half = (ui.available_width() - 8.0) / 2.0;
-        let record = self.recording.as_ref().map(|r| r.status.lock().unwrap().clone());
-        ui.horizontal(|ui| {
-            let (text, on, can) = match &record {
-                None => ("Record", false, true),
-                Some(s) if s.phase == Phase::Starting => ("Starting…", true, false),
-                Some(s) if s.phase == Phase::Stopping => ("Finishing…", true, false),
-                Some(_) => ("Stop recording", true, true),
+    pub(super) fn controls(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let wide = ui.available_width();
+            let live = self.broadcast.is_some();
+            if look::wide_button(ui, wide, if live { "Stop Streaming" } else { "Start Streaming" }, live.then_some(tone().live)).clicked() && self.once(1) {
+                match (live, self.prefs.ask_start_stream, self.prefs.ask_stop_stream) {
+                    (false, true, _) => self.dialogs.sure = Some(Sure::StartStream),
+                    (true, _, true) => self.dialogs.sure = Some(Sure::StopStream),
+                    (false, ..) => self.go_live(),
+                    (true, ..) => self.end_stream(),
+                }
+            }
+            let phase = self.recording.as_ref().map(|r| r.status.lock().unwrap().phase);
+            let (text, can) = match phase {
+                None => ("Start Recording", true),
+                Some(Phase::Starting) => ("Starting…", false),
+                Some(Phase::Stopping) => ("Stopping…", false),
+                Some(_) => ("Stop Recording", true),
             };
-            if ui.add_enabled_ui(can, |ui| look::large_button(ui, half, text, on, false)).inner.clicked() && self.once(0) {
+            if ui.add_enabled_ui(can, |ui| look::wide_button(ui, wide, text, phase.map(|_| tone().live))).inner.clicked() && self.once(0) {
                 match &self.recording {
+                    Some(_) if self.prefs.ask_stop_record => self.dialogs.sure = Some(Sure::StopRecording),
                     Some(recording) => recording.stop(),
                     None => self.record(),
                 }
             }
-            let live = self.broadcast.is_some();
-            if look::large_button(ui, half, if live { "End stream" } else { "Go live" }, live, true).clicked() && self.once(1) {
-                if live { self.end_stream() } else { self.go_live() }
+            if look::wide_button(ui, wide, "Settings", None).clicked() {
+                self.open_settings();
+            }
+            if look::wide_button(ui, wide, "Exit", None).clicked() {
+                self.close();
             }
         });
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(vec2(half, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(half);
-                self.recorded(ui, record.as_ref());
-            });
-            if let Some(broadcast) = &self.broadcast {
-                figures(ui, time(broadcast.since.elapsed()), "live");
-            }
-        });
-        egui::ScrollArea::vertical().id_salt("destinations").auto_shrink(false).show(ui, |ui| self.destinations(ui, half));
     }
 
-    /// Whether a press of one of the large buttons counts.
+    /// Whether a press of one of these buttons counts.
     fn once(&mut self, button: usize) -> bool {
         let counts = self.pressed[button].is_none_or(|at| at.elapsed() > TWICE);
         if counts {
@@ -75,67 +96,60 @@ impl Desk {
         counts
     }
 
-    fn recorded(&mut self, ui: &mut Ui, status: Option<&Status>) {
-        match status {
-            Some(status) => {
-                figures(ui, time(status.since.map_or(Duration::ZERO, |s| s.elapsed())), &bytes(status.bytes));
-                if status.lost > 0 {
-                    ui.label(RichText::new(format!("{} lost", status.lost)).color(GLOW).text_style(egui::TextStyle::Small)).on_hover_text("Pictures that were not made in time");
-                }
-                if let Some(room) = self.room.filter(|room| *room < 5_000_000_000) {
-                    ui.label(RichText::new(format!("{} free", bytes(room))).color(GLOW).text_style(egui::TextStyle::Small)).on_hover_text("The disk is nearly full");
-                }
-            }
-            None => {
-                if look::icon_button(ui, Icon::Folder, "Open the folder of the recordings").clicked() {
-                    _ = std::fs::create_dir_all(&self.settings.folder);
-                    ask::open_folder(&self.settings.folder);
-                }
-                if let Some(file) = &self.last_recording {
-                    let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(quiet(name)).truncate());
-                }
-            }
-        }
-    }
-
-    fn destinations(&mut self, ui: &mut Ui, half: f32) {
+    pub(super) fn platforms(&mut self, ui: &mut Ui) {
+        let (list, tools) = with_tools(ui);
+        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
         if self.settings.destinations.is_empty() {
-            if ui.button("Add where you stream to").clicked() {
-                self.page = Page::Settings;
-            }
-            return;
+            hint(ui, list, "Add the platforms you stream to with the + button below. All that are switched on go live at the same time.");
         }
-        let count = self.settings.destinations.len();
-        for row in 0..count.div_ceil(2) {
-            ui.horizontal(|ui| {
-                for at in row * 2..count.min(row * 2 + 2) {
-                    self.destination(ui, at, half);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(3.0)), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                (0..self.settings.destinations.len()).for_each(|at| self.destination(ui, at));
+            });
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let add = look::icon_button(ui, Icon::Add, "Add Platform");
+            Popup::menu(&add).show(|ui| {
+                for platform in Platform::ALL {
+                    if ui.button(platform.name()).clicked() {
+                        self.stream_settings();
+                        self.dialogs.sheet.iter_mut().for_each(|s| s.add(platform));
+                    }
                 }
             });
-        }
+            if look::icon_button(ui, Icon::Settings, "Stream Settings").clicked() {
+                self.stream_settings();
+            }
+        });
+    }
+
+    fn stream_settings(&mut self) {
+        self.open_settings();
+        self.dialogs.sheet.iter_mut().for_each(|s| s.page = Page::Stream);
     }
 
     /// One platform: whether it is streamed to, and how that goes.
-    fn destination(&mut self, ui: &mut Ui, at: usize, wide: f32) {
+    fn destination(&mut self, ui: &mut Ui, at: usize) {
         let mut destination = self.settings.destinations[at].clone();
-        let (rect, response) = ui.allocate_exact_size(vec2(wide, 30.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(4), RAISED.gamma_multiply(0.55));
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(3), tone().panel);
         let title = destination.title().to_owned();
-        let place = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(32.0, 18.0));
+        let place = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(32.0, 18.0));
         // A child: what is drawn in it does not move what comes after.
         let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(destination.id).max_rect(place));
         let switched = look::switch(&mut inside, &mut destination.on, &format!("Stream to {title}")).changed();
         let status = self.broadcast.as_ref().and_then(|b| b.channels.iter().find(|c| c.id == destination.id)).map(|c| c.status.lock().unwrap().clone());
         let (text, color) = match &status {
             Some(s) => match s.phase {
-                Phase::Starting => ("connecting".to_owned(), LICHEN),
-                Phase::On => (self.paces.get(&destination.id).map_or_else(|| "live".to_owned(), |p| format!("{:.1} Mbit/s", p.rate)), PATINA),
-                Phase::Again => ("retrying".to_owned(), GLOW),
-                Phase::Stopping => ("ending".to_owned(), LICHEN),
-                Phase::Off => ("ended".to_owned(), GLOW),
+                Phase::Starting => ("Connecting".to_owned(), tone().dim),
+                Phase::On => (self.paces.get(&destination.id).map_or_else(|| "Live".to_owned(), |p| format!("{:.1} Mbit/s", p.rate)), tone().good),
+                Phase::Again => ("Reconnecting".to_owned(), tone().warn),
+                Phase::Stopping => ("Ending".to_owned(), tone().dim),
+                Phase::Off => ("Ended".to_owned(), tone().warn),
             },
-            None => (String::new(), LICHEN),
+            None => (String::new(), tone().dim),
         };
         let why = status.and_then(|s| s.trouble);
         if !text.is_empty() {
@@ -143,27 +157,130 @@ impl Desk {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
         }
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(text, look::numbers(14.5), color);
+        let galley = painter.layout_no_wrap(text, look::numbers(12.0), color);
         let right = rect.right() - 8.0 - galley.size().x;
         painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
-        let ink = if destination.on { BONE } else { LICHEN };
-        look::short_text(painter, pos2(rect.left() + 48.0, rect.center().y), right - rect.left() - 54.0, &title, egui::FontId::proportional(14.0), ink);
+        let ink = if destination.on { tone().text } else { tone().dim };
+        look::short_text(painter, pos2(rect.left() + 46.0, rect.center().y), right - rect.left() - 52.0, &title, egui::FontId::proportional(13.0), ink);
         if let Some(why) = why {
             response.on_hover_text(why);
         }
         if switched {
             self.settings.destinations[at].on = destination.on;
-            if let Some(broadcast) = &mut self.broadcast {
-                match (destination.on, destination.goal()) {
-                    (true, Ok(goal)) => broadcast.add(goal),
-                    (true, Err(why)) => {
-                        self.settings.destinations[at].on = false;
-                        self.notice(why);
-                    }
-                    (false, _) => broadcast.remove(destination.id),
+            self.go_where_set();
+        }
+    }
+
+    /// Makes a stream that runs go where the settings say.
+    pub(super) fn go_where_set(&mut self) {
+        let Some(broadcast) = &mut self.broadcast else { return };
+        let there: Vec<u64> = broadcast.channels.iter().map(|c| c.id).collect();
+        for id in there.iter().filter(|id| !self.settings.destinations.iter().any(|d| d.id == **id && d.on)) {
+            broadcast.remove(*id);
+        }
+        let mut wrong = Vec::new();
+        for destination in self.settings.destinations.iter_mut().filter(|d| d.on && !there.contains(&d.id)) {
+            match destination.goal() {
+                Ok(goal) => broadcast.add(goal),
+                Err(why) => {
+                    destination.on = false;
+                    wrong.push(why);
                 }
             }
         }
+        wrong.into_iter().for_each(|why| self.notice(why));
+    }
+
+    /// The line at the bottom of the window.
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        let record = self.recording.as_ref().map(|r| r.status.lock().unwrap().clone());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let part = |ui: &mut Ui, text: String, ink: egui::Color32| {
+                ui.label(RichText::new(text).font(look::numbers(12.0)).color(ink));
+                ui.separator();
+            };
+            part(ui, format!("{:.2} / {:.2} FPS", self.numbers.fps, self.settings.fps as f32), tone().text);
+            part(ui, format!("CPU: {:.1}%", self.numbers.cpu), tone().text);
+            let lamp = |on: bool| if on { tone().live } else { tone().dim };
+            part(ui, format!("REC: {}", time(record.as_ref().and_then(|s| s.since).map_or(Duration::ZERO, |s| s.elapsed()))), lamp(record.is_some()));
+            part(ui, format!("LIVE: {}", time(self.broadcast.as_ref().map_or(Duration::ZERO, |b| b.since.elapsed()))), lamp(self.broadcast.is_some()));
+            if let Some(broadcast) = &self.broadcast {
+                let lost: u64 = broadcast.channels.iter().map(|c| c.status.lock().unwrap().lost).sum();
+                part(ui, format!("Dropped Frames: {lost}"), if lost > 0 { tone().warn } else { tone().text });
+                part(ui, format!("{:.0} kbps", self.paces.values().map(|p| p.rate).sum::<f32>() * 1000.0), tone().text);
+            }
+            if let Some(room) = self.room.filter(|room| *room < 5_000_000_000) {
+                part(ui, format!("The disk is nearly full: {} free", bytes(room)), tone().warn);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(status) = &record {
+                    ui.label(quiet(format!("Recording, {}", bytes(status.bytes))));
+                } else if let Some(file) = &self.last_recording {
+                    ui.add(egui::Label::new(quiet(format!("Recording saved to {}", file.display()))).truncate());
+                }
+            });
+        });
+    }
+
+    pub(super) fn stats(&mut self, ui: &mut Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let shared = &self.studio.shared;
+        let (frames, missed) = (shared.frames.load(Relaxed), shared.missed.load(Relaxed));
+        let cost = shared.cost.load(Relaxed) as f32 / 1000.0;
+        let due = 1000.0 / self.settings.fps as f32;
+        let mut rows: Vec<(String, String, bool)> = vec![
+            ("CPU Usage".into(), format!("{:.1}%", self.numbers.cpu), false),
+            ("Memory Usage".into(), bytes(self.numbers.memory), false),
+            ("FPS".into(), format!("{:.2}", self.numbers.fps), self.numbers.fps > 0.0 && self.numbers.fps < self.settings.fps as f32 * 0.95),
+            ("Average time to render frame".into(), format!("{cost:.1} ms"), cost > due * 0.8),
+            ("Frames missed due to rendering lag".into(), share(missed, frames + missed), missed * 100 > frames),
+        ];
+        if let Some(room) = self.room {
+            rows.push(("Disk space available".into(), bytes(room), room < 5_000_000_000));
+        }
+        if let Some(recording) = &self.recording {
+            let status = recording.status.lock().unwrap();
+            rows.push(("Recording".into(), format!("{}, {} frames skipped", bytes(status.bytes), status.lost), status.lost > 0));
+        }
+        for channel in self.broadcast.iter().flat_map(|b| &b.channels) {
+            let status = channel.status.lock().unwrap();
+            let title = self.settings.destinations.iter().find(|d| d.id == channel.id).map_or("Stream", |d| d.title());
+            let rate = self.paces.get(&channel.id).map_or(0.0, |p| p.rate) * 1000.0;
+            rows.push((title.to_owned(), format!("{rate:.0} kbps, {}, {} dropped", bytes(status.bytes), status.lost), status.lost > 0));
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (name, value, bad) in rows {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(value).font(look::numbers(12.0)).color(if bad { tone().warn } else { tone().text }));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(quiet(name)).truncate()));
+                    });
+                });
+            }
+            if ui.button("Reset").clicked() {
+                [&shared.frames, &shared.missed].iter().for_each(|n| n.store(0, Relaxed));
+                self.numbers.last = None;
+            }
+        });
+    }
+
+    fn count(&mut self) {
+        let frames = self.studio.shared.frames.load(std::sync::atomic::Ordering::Relaxed);
+        let numbers = &mut self.numbers;
+        if numbers.last.as_ref().is_some_and(|(at, ..)| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let (cpu, memory) = clock::used();
+        if let Some((at, cpu_then, frames_then)) = numbers.last {
+            let passed = at.elapsed().as_secs_f32();
+            let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f32);
+            numbers.cpu = cpu.saturating_sub(cpu_then).as_secs_f32() * 100.0 / passed / cores;
+            numbers.fps = frames.saturating_sub(frames_then) as f32 / passed;
+        }
+        (numbers.last, numbers.memory) = (Some((Instant::now(), cpu, frames)), memory);
+        let looked_at = self.recording.is_some() || self.prefs.layout.place_mut(Dock::Stats).is_some_and(|p| p.shown);
+        self.room = if looked_at { rusty_win::ask::room(&self.settings.folder) } else { None };
     }
 
     pub(super) fn record(&mut self) {
@@ -171,12 +288,12 @@ impl Desk {
         self.recording = Some(Recording::start(self.studio.kit(), encoding, &self.settings.folder));
     }
 
-    fn go_live(&mut self) {
+    pub(super) fn go_live(&mut self) {
         let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(crate::settings::Destination::goal).collect();
         if on.is_empty() {
-            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform and your stream key." } else { "Switch on where to stream to first." });
+            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform and your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
             if self.settings.destinations.is_empty() {
-                self.page = Page::Settings;
+                self.stream_settings();
             }
             return;
         }
@@ -191,6 +308,9 @@ impl Desk {
         if !goals.is_empty() {
             self.paces.clear();
             self.broadcast = Some(Broadcast::start(self.studio.kit(), self.settings.stream(self.project.canvas), goals));
+            if self.prefs.record_streams && self.recording.is_none() {
+                self.record();
+            }
         }
     }
 
@@ -198,11 +318,15 @@ impl Desk {
         if let Some(broadcast) = self.broadcast.take() {
             // It says goodbye to the platforms, which takes a moment.
             self.ending.push(std::thread::spawn(move || drop(broadcast)));
+            if self.prefs.record_streams && !self.prefs.keep_recording {
+                self.recording.iter().for_each(Recording::stop);
+            }
         }
     }
 
     /// Takes away what has ended by itself, and says why.
     pub(super) fn watch_outputs(&mut self) {
+        self.count();
         self.ending.retain(|e| !e.is_finished());
         if let Some(recording) = &self.recording {
             let status = recording.status.lock().unwrap().clone();
@@ -237,9 +361,4 @@ impl Desk {
             self.end_stream();
         }
     }
-}
-
-fn figures(ui: &mut Ui, large: String, small: &str) {
-    ui.label(RichText::new(large).font(look::numbers(18.0)));
-    ui.label(quiet(small));
 }

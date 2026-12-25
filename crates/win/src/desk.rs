@@ -121,8 +121,8 @@ pub fn window_is_there(handle: isize) -> bool {
 }
 
 /// Gives the title bar of a window the colours of what is below it. Windows 10 only makes it dark.
-pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3]) {
-    let dark = 1u32;
+pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3], dark: bool) {
+    let dark = u32::from(dark);
     let color = |[r, g, b]: [u8; 3]| u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
     for (what, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, dark), (DWMWA_CAPTION_COLOR, color(bar)), (DWMWA_TEXT_COLOR, color(text)), (DWMWA_BORDER_COLOR, color(bar))] {
         _ = unsafe { DwmSetWindowAttribute(HWND(handle as _), what, (&raw const value).cast(), 4) };

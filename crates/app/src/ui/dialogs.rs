@@ -1,0 +1,454 @@
+//! What is in front of the window: questions, adding a source, its place in numbers, and what RustyObs is.
+
+use egui::{Button, CornerRadius, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
+use rusty_core::geometry::Rect as Room;
+use rusty_core::project::{Id, Input, Layer, Source, Text};
+use rusty_win::draw;
+
+use super::docks::hint;
+use super::properties::Properties;
+use super::settings::Sheet;
+use super::sources::{field, icon_of};
+use super::{Desk, INPUTS, quiet, show_picture};
+use crate::library::Shelf;
+use crate::look::{self, tone};
+
+#[derive(Default)]
+pub(super) struct Dialogs {
+    pub sheet: Option<Sheet>,
+    pub question: Option<Question>,
+    /// Why the answer to the question cannot be taken.
+    pub wrong: Option<String>,
+    pub sure: Option<Sure>,
+    pub about: bool,
+    pub adding: Option<Adding>,
+    pub properties: Option<Properties>,
+    pub transform: Option<Placing>,
+}
+
+impl Dialogs {
+    /// Whether keys are meant for one of them.
+    pub fn in_front(&self) -> bool {
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some()
+    }
+
+    /// Closes those about something in the scenes: they are other ones now.
+    pub fn leave_scenes(&mut self) {
+        (self.adding, self.properties, self.transform) = (None, None, None);
+    }
+}
+
+/// About a profile or a scene collection.
+#[derive(Clone)]
+pub(super) struct Question {
+    pub shelf: Shelf,
+    pub act: Act,
+    pub name: String,
+    pub begun: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Act {
+    New,
+    Duplicate,
+    Rename,
+    Remove,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Sure {
+    Close,
+    StartStream,
+    StopStream,
+    StopRecording,
+}
+
+/// A source that is about to be added.
+pub(super) struct Adding {
+    /// One of the kind.
+    kind: Source,
+    name: String,
+    /// Not a new one, but one there already is.
+    old: Option<Id>,
+    visible: bool,
+}
+
+/// A layer whose place is edited, and how it was.
+pub(super) struct Placing {
+    layer: Id,
+    was: Layer,
+}
+
+fn kinds() -> [Source; 8] {
+    [
+        Source::Microphone { device: None },
+        Source::Desktop { device: None },
+        Source::Color { rgb: [0x5C, 0x8B, 0xFF] },
+        Source::Display { device: String::new(), cursor: true },
+        Source::Picture { file: Default::default() },
+        Source::Text(Text::default()),
+        Source::Webcam { device: String::new() },
+        Source::Window { program: String::new(), title: String::new(), cursor: true },
+    ]
+}
+
+/// A window in front of everything, with the rest behind a veil. Returns whether Escape was pressed.
+pub(super) fn modal(ui: &Ui, title: &str, width: f32, contents: impl FnOnce(&mut Ui)) -> bool {
+    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14));
+    let shown = egui::Modal::new(Key::unique(title)).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(title).font(look::strong(15.0)));
+        ui.add_space(6.0);
+        contents(ui);
+    });
+    // Beside it nothing happens: a click there should not throw away what was entered.
+    shown.is_top_modal && !shown.any_popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Buttons at the right end of a line. The first one is the usual answer. Returns the one that was pressed.
+pub(super) fn answers(ui: &mut Ui, can: bool, names: &[&str]) -> Option<usize> {
+    let mut pressed = None;
+    ui.add_space(6.0);
+    // As high as they are: a window around them should not be higher.
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        for (n, name) in names.iter().enumerate().rev() {
+            let mut button = Button::new(*name).min_size(vec2(82.0, 26.0));
+            if n == 0 {
+                button = button.fill(tone().select);
+            }
+            if ui.add_enabled(can || n > 0, button).clicked() {
+                pressed = Some(n);
+            }
+        }
+    });
+    pressed
+}
+
+impl Desk {
+    pub(super) fn show_dialogs(&mut self, ui: &mut Ui) {
+        self.show_properties(ui);
+        self.show_transform(ui);
+        self.show_adding(ui);
+        self.show_sheet(ui);
+        self.show_question(ui);
+        self.show_sure(ui);
+        if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
+            self.dialogs.about = false;
+        }
+    }
+
+    fn show_question(&mut self, ui: &mut Ui) {
+        let Some(mut question) = self.dialogs.question.clone() else { return };
+        let one = question.shelf.one();
+        let (title, button) = match question.act {
+            Act::New => (format!("New {one}"), "Create"),
+            Act::Duplicate => (format!("Duplicate {one}"), "Duplicate"),
+            Act::Rename => (format!("Rename {one}"), "Rename"),
+            Act::Remove => (format!("Remove {one}"), "Remove"),
+        };
+        let mut answer = None;
+        let left = modal(ui, &title, 360.0, |ui| {
+            if question.act == Act::Remove {
+                ui.label(format!("\"{}\" will be deleted. This cannot be undone.", question.name));
+            } else {
+                let label = ui.label(quiet("Name"));
+                let typed = ui.add(TextEdit::singleline(&mut question.name).desired_width(f32::INFINITY).char_limit(80)).labelled_by(label.id);
+                if !std::mem::replace(&mut question.begun, true) {
+                    typed.request_focus();
+                } else if typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    answer = Some(0);
+                }
+            }
+            if let Some(wrong) = &self.dialogs.wrong {
+                ui.colored_label(tone().warn, wrong);
+            }
+            answer = answer.or(answers(ui, !question.name.trim().is_empty(), &[button, "Cancel"]));
+        });
+        self.dialogs.question = Some(question.clone());
+        if left || answer == Some(1) {
+            (self.dialogs.question, self.dialogs.wrong) = (None, None);
+        } else if answer == Some(0) {
+            self.dialogs.wrong = self.arrange(&question).err();
+            if self.dialogs.wrong.is_none() {
+                self.dialogs.question = None;
+            }
+        }
+    }
+
+    fn show_sure(&mut self, ui: &mut Ui) {
+        let Some(sure) = self.dialogs.sure else { return };
+        // What it is about can be over by itself.
+        if sure == Sure::StopStream && self.broadcast.is_none() || sure == Sure::StopRecording && self.recording.is_none() {
+            self.dialogs.sure = None;
+            return;
+        }
+        if sure == Sure::Close && !self.busy() {
+            self.dialogs.sure = None;
+            // Why it ended should be read first.
+            self.closed = self.notices.is_empty();
+            return;
+        }
+        let (title, text, names) = match sure {
+            Sure::Close => ("Exit RustyObs?", "It is still streaming or recording. If you exit, the stream ends and the recording is saved.", ["Stop and Exit", "Keep Going"]),
+            Sure::StartStream => ("Start Streaming?", "Your viewers will see and hear what is in the program from now on.", ["Start Streaming", "Cancel"]),
+            Sure::StopStream => ("Stop Streaming?", "The stream ends on all platforms.", ["Stop Streaming", "Keep Going"]),
+            Sure::StopRecording => ("Stop Recording?", "What was recorded up to now is saved.", ["Stop Recording", "Keep Going"]),
+        };
+        let mut answer = None;
+        let left = modal(ui, title, 380.0, |ui| {
+            ui.label(text);
+            answer = answers(ui, true, &names);
+        });
+        if left || answer.is_some() {
+            self.dialogs.sure = None;
+        }
+        if answer == Some(0) {
+            match sure {
+                Sure::Close => self.closed = true,
+                Sure::StartStream => self.go_live(),
+                Sure::StopStream => self.end_stream(),
+                Sure::StopRecording => self.recording.iter().for_each(crate::record::Recording::stop),
+            }
+        }
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            look::mark(ui.painter(), rect, tone().panel);
+            ui.vertical(|ui| {
+                ui.label(format!("RustyObs {}", env!("CARGO_PKG_VERSION")));
+                ui.label("Free software under the GNU General Public License, version 3. It comes with no warranty.");
+                ui.label("It is not connected to OBS Studio or the OBS Project.");
+                ui.hyperlink_to("Source code", env!("CARGO_PKG_REPOSITORY"));
+            });
+        });
+        if answers(ui, true, &["Close"]).is_some() {
+            self.dialogs.about = false;
+        }
+    }
+
+    pub(super) fn add_source(&mut self) {
+        let kind = kinds()[3].clone();
+        self.dialogs.adding = Some(Adding { name: String::new(), kind, old: None, visible: true });
+    }
+
+    fn show_adding(&mut self, ui: &mut Ui) {
+        let Some(mut adding) = self.dialogs.adding.take() else { return };
+        // They are looked up now, so that they are there when one is chosen.
+        self.devices.found();
+        let same: Vec<Input> = self.project.inputs.iter().filter(|i| !i.global && i.source.label() == adding.kind.label()).cloned().collect();
+        let mut answer = None;
+        let left = modal(ui, "Add Source", 620.0, |ui| {
+            let room = ui.available_rect_before_wrap();
+            let (left, right) = (room.with_max_x(room.left() + 216.0).with_max_y(room.top() + 330.0), room.with_min_x(room.left() + 228.0).with_max_y(room.top() + 330.0));
+            ui.allocate_rect(room.with_max_y(left.bottom()), Sense::hover());
+            ui.painter().rect_filled(left, CornerRadius::same(4), tone().sunk);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink(4.0)), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for kind in kinds() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                    let on = kind.label() == adding.kind.label();
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, kind.label()));
+                    if on || response.hovered() || response.has_focus() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(3), if on { tone().select } else { tone().raised });
+                    }
+                    look::icon(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(15.0, 0.0), vec2(16.0, 16.0)), icon_of(&kind), tone().text);
+                    look::short_text(ui.painter(), rect.left_center() + vec2(30.0, 0.0), rect.width() - 34.0, kind.label(), egui::FontId::proportional(13.0), tone().text);
+                    if response.double_clicked() {
+                        answer = Some(0);
+                    }
+                    if response.clicked() && !on {
+                        (adding.kind, adding.old) = (kind, None);
+                    }
+                }
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                let new = ui.radio(adding.old.is_none(), "Create new");
+                if new.clicked() {
+                    adding.old = None;
+                }
+                let typed = ui.add_enabled(adding.old.is_none(), TextEdit::singleline(&mut adding.name).hint_text(adding.kind.label()).desired_width(f32::INFINITY).char_limit(60)).labelled_by(new.id);
+                if typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    answer = Some(0);
+                }
+                ui.add_space(6.0);
+                ui.label("Add one there already is");
+                let list = ui.available_rect_before_wrap().with_max_y(right.bottom());
+                ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+                if same.is_empty() {
+                    hint(ui, list, "Sources of this kind that are in your scenes show up here.");
+                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(4.0)), |ui| {
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for input in &same {
+                                let on = adding.old == Some(input.id);
+                                let (rect, response) = ui.allocate_exact_size(vec2(116.0, 88.0), Sense::click());
+                                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, format!("Existing {}", input.name)));
+                                ui.painter().rect_filled(rect, CornerRadius::same(4), if on { tone().select } else if response.hovered() { tone().raised } else { tone().panel });
+                                self.input_picture(ui, input, Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.right() - 4.0, rect.bottom() - 22.0)));
+                                look::short_text(ui.painter(), pos2(rect.left() + 5.0, rect.bottom() - 11.0), rect.width() - 10.0, &input.name, egui::FontId::proportional(12.0), tone().text);
+                                if response.clicked() {
+                                    adding.old = Some(input.id);
+                                }
+                                if response.double_clicked() {
+                                    answer = Some(0);
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            ui.checkbox(&mut adding.visible, "Make source visible");
+            answer = answer.or(answers(ui, true, &["Add", "Cancel"]));
+        });
+        match answer {
+            Some(0) => self.added(&adding),
+            _ if left || answer.is_some() => {}
+            _ => self.dialogs.adding = Some(adding),
+        }
+    }
+
+    /// The picture of an input, or its icon.
+    pub(super) fn input_picture(&self, ui: &Ui, input: &Input, room: Rect) {
+        ui.painter().rect_filled(room, 0, egui::Color32::BLACK);
+        if let Source::Color { rgb: [r, g, b] } = input.source {
+            ui.painter().rect_filled(room, 0, egui::Color32::from_rgb(r, g, b));
+        } else if let Some(size) = self.view.sizes.get(&input.id) {
+            let fits = Room::new(room.left(), room.top(), room.width(), room.height()).fitting(size.0 as f32, size.1 as f32);
+            show_picture(ui, Rect::from_min_size(pos2(fits.x, fits.y), vec2(fits.w, fits.h)), INPUTS + u64::from(input.id), true);
+        } else {
+            look::icon(ui.painter(), room, icon_of(&input.source), tone().dim);
+        }
+    }
+
+    fn added(&mut self, adding: &Adding) {
+        let whole = self.project.whole();
+        if let Some(old) = adding.old {
+            let place = self.project.scenes.iter().flat_map(|s| &s.layers).find(|l| l.input == old).map(|l| l.place);
+            let id = self.project.show_input(old, place.unwrap_or(whole));
+            self.chosen = Some(id);
+        } else {
+            let (source, place) = self.ready(&adding.kind);
+            let id = self.project.add_input(source, place);
+            let input = self.project.layer(id).map_or(0, |l| l.input);
+            self.project.rename_input(input, &adding.name);
+            self.chosen = Some(id);
+            self.open_properties(input);
+            self.dialogs.properties.iter_mut().for_each(|p| p.new = Some(id));
+        }
+        if let Some(layer) = self.chosen.and_then(|id| self.project.layer_mut(id)) {
+            layer.visible = adding.visible;
+        }
+    }
+
+    /// A new one of this kind with what suits most, and where it goes.
+    fn ready(&mut self, kind: &Source) -> (Source, Room) {
+        let found = self.devices.found();
+        let whole = self.project.whole();
+        let first = |list: &[rusty_win::webcam::Device]| list.first().map(|d| d.id.clone()).unwrap_or_default();
+        match kind {
+            Source::Display { cursor, .. } => {
+                // Not from the list: it may not be there yet.
+                let device = rusty_win::desk::displays().into_iter().find(|d| d.primary).map(|d| d.device).unwrap_or_default();
+                (Source::Display { device, cursor: *cursor }, whole)
+            }
+            Source::Window { cursor, .. } => {
+                let (program, title) = found.windows.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
+                (Source::Window { program, title, cursor: *cursor }, whole)
+            }
+            Source::Webcam { .. } => {
+                let (w, h) = (whole.w / 3.0, whole.h / 3.0);
+                (Source::Webcam { device: first(&found.webcams) }, Room::new(whole.w - w, whole.h - h, w, h))
+            }
+            Source::Text(text) => {
+                let place = draw::text_size(text).map_or(whole, |size| self.as_large(size));
+                (kind.clone(), place)
+            }
+            _ => (kind.clone(), whole),
+        }
+    }
+
+    /// In the middle, as large as it is, or as fits.
+    pub(super) fn as_large(&self, size: rusty_core::project::Size) -> Room {
+        let (whole, w, h) = (self.project.whole(), size.0 as f32, size.1 as f32);
+        if w > whole.w || h > whole.h { whole.fitting(w, h) } else { Room::around(whole.centre(), w, h) }
+    }
+
+    pub(super) fn edit_transform(&mut self, id: Id) {
+        self.dialogs.transform = self.project.layer(id).map(|l| Placing { layer: id, was: l.clone() });
+    }
+
+    fn show_transform(&mut self, ui: &mut Ui) {
+        let Some(placing) = self.dialogs.transform.take() else { return };
+        let Some(mut layer) = self.project.layer(placing.layer).cloned() else { return };
+        let Some(name) = self.project.input(layer.input).map(|i| i.name.clone()) else { return };
+        let size = self.size_of(&layer);
+        let (mut open, mut answer) = (true, None);
+        window(ui, &format!("Edit Transform for \"{name}\""), "transform", 330.0).open(&mut open).show(ui.ctx(), |ui| {
+            ui.add_enabled_ui(!layer.locked, |ui| transform(ui, &mut layer, size));
+            answer = answers(ui, true, &["Close", "Reset"]);
+        });
+        if let Some(old) = self.project.layer_mut(placing.layer) {
+            *old = if answer == Some(1) { placing.was.clone() } else { layer };
+        }
+        if open && answer != Some(0) && !leaves(ui) {
+            self.dialogs.transform = Some(placing);
+        }
+    }
+}
+
+/// A window that leaves what is behind it as it is.
+pub(super) fn window(ui: &Ui, title: &str, id: &str, width: f32) -> egui::Window<'static> {
+    let whole = ui.ctx().content_rect();
+    egui::Window::new(title.to_owned()).id(Key::unique(id)).collapsible(false).resizable(false).default_width(width).default_pos(pos2(whole.right() - width - 60.0, whole.top() + 60.0))
+}
+
+/// Escape was pressed, and nothing else has a use for it.
+pub(super) fn leaves(ui: &Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+fn transform(ui: &mut Ui, layer: &mut Layer, size: Option<rusty_core::project::Size>) {
+    let number = |ui: &mut Ui, value: &mut f32, name: &str, least: f32| ui.add(DragValue::new(value).range(least..=99_999.0).speed(1.0).max_decimals(1).prefix(format!("{name}  ")));
+    field(ui, "Position", |ui| {
+        let first = number(ui, &mut layer.place.x, "X", -99_999.0);
+        number(ui, &mut layer.place.y, "Y", -99_999.0);
+        first
+    });
+    field(ui, "Size", |ui| {
+        let first = number(ui, &mut layer.place.w, "W", 1.0);
+        number(ui, &mut layer.place.h, "H", 1.0);
+        first
+    });
+    field(ui, "Rotation", |ui| ui.add(DragValue::new(&mut layer.degrees).range(-360.0..=360.0).speed(1.0).max_decimals(1).suffix("°")));
+    let mut seen = layer.opacity * 100.0;
+    if field(ui, "Opacity", |ui| ui.add(egui::Slider::new(&mut seen, 0.0..=100.0).suffix("%").max_decimals(0))).changed() {
+        layer.opacity = (seen / 100.0).clamp(0.0, 1.0);
+    }
+    let Some(size) = size else { return };
+    field(ui, "Flip", |ui| {
+        let first = ui.checkbox(&mut layer.flip.0, "Horizontal");
+        ui.checkbox(&mut layer.flip.1, "Vertical");
+        first
+    });
+    field(ui, "Shape", |ui| ui.checkbox(&mut layer.stretch, "Stretch to the size above"));
+    let cut = |ui: &mut Ui, value: &mut u32, name: &str, most: u32| {
+        // A picture that is smaller for a moment does not change what was set.
+        ui.add(DragValue::new(value).range(0..=most.saturating_sub(1)).clamp_existing_to_range(false).speed(1.0).prefix(format!("{name}  ")))
+    };
+    let was = layer.crop;
+    field(ui, "Crop", |ui| {
+        let first = cut(ui, &mut layer.crop.left, "Left", size.0.saturating_sub(was.right));
+        cut(ui, &mut layer.crop.right, "Right", size.0.saturating_sub(was.left));
+        first
+    });
+    field(ui, "", |ui| {
+        let first = cut(ui, &mut layer.crop.top, "Top", size.1.saturating_sub(was.bottom));
+        cut(ui, &mut layer.crop.bottom, "Bottom", size.1.saturating_sub(was.top));
+        first
+    });
+    ui.label(quiet("In the preview: Shift lets the shape go, Alt crops, Ctrl does not snap."));
+}

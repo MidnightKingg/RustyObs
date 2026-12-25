@@ -37,14 +37,14 @@ impl Source {
     /// What one is called until it is given a name.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Display { .. } => "Display",
-            Self::Window { .. } => "Window",
-            Self::Webcam { .. } => "Webcam",
-            Self::Picture { .. } => "Picture",
+            Self::Display { .. } => "Display Capture",
+            Self::Window { .. } => "Window Capture",
+            Self::Webcam { .. } => "Video Capture Device",
+            Self::Picture { .. } => "Image",
             Self::Text(_) => "Text",
-            Self::Color { .. } => "Color",
-            Self::Desktop { .. } => "Desktop sound",
-            Self::Microphone { .. } => "Microphone",
+            Self::Color { .. } => "Color Source",
+            Self::Desktop { .. } => "Audio Output Capture",
+            Self::Microphone { .. } => "Audio Input Capture",
         }
     }
 }
@@ -77,6 +77,9 @@ pub struct Input {
     pub volume: f32,
     #[serde(default)]
     pub muted: bool,
+    /// A sound that is heard in every scene, and is in none.
+    #[serde(default)]
+    pub global: bool,
 }
 
 fn one() -> f32 {
@@ -124,9 +127,33 @@ pub struct Layer {
     pub crop: Crop,
     #[serde(default = "one")]
     pub opacity: f32,
+    /// Its picture is mirrored, across and down.
+    #[serde(default)]
+    pub flip: (bool, bool),
 }
 
 impl Layer {
+    fn new(id: Id, input: Id, place: Rect) -> Self {
+        Self { id, input, visible: true, locked: false, place, degrees: 0.0, stretch: false, crop: Crop::default(), opacity: 1.0, flip: (false, false) }
+    }
+
+    /// Takes over how `other` is placed, but not what it shows.
+    pub fn place_as(&mut self, other: &Self) {
+        *self = Self { id: self.id, input: self.input, visible: self.visible, locked: self.locked, ..other.clone() };
+    }
+
+    /// The part of its picture that is seen, from 0 to 1; mirrored, it is drawn backwards.
+    pub fn window(&self, picture: Size) -> Rect {
+        let mut part = self.crop.window(picture);
+        if self.flip.0 {
+            (part.x, part.w) = (part.x + part.w, -part.w);
+        }
+        if self.flip.1 {
+            (part.y, part.h) = (part.y + part.h, -part.h);
+        }
+        part
+    }
+
     /// Where its picture is drawn if that is `picture` large; unknown, the whole room.
     pub fn drawn(&self, picture: Option<Size>) -> Turned {
         let rect = match picture {
@@ -210,20 +237,52 @@ impl Project {
         self.inputs.iter().filter(|i| i.source.is_sound())
     }
 
-    /// Adds an input. One with a picture is put on top of the current scene, in `place`, and its layer is
-    /// returned.
-    pub fn add_input(&mut self, source: Source, place: Rect) -> Option<Id> {
-        let name = free_name(source.label(), |n| self.inputs.iter().any(|i| i.name == n));
-        let (id, sound) = (self.next(), source.is_sound());
-        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false });
-        if sound { None } else { Some(self.show_input(id, place)) }
+    /// Whether an input is heard now: everywhere, or because the scene that is on shows it.
+    pub fn is_heard(&self, input: &Input) -> bool {
+        input.global || self.scene().layers.iter().any(|l| l.visible && l.input == input.id)
+    }
+
+    fn new_input(&mut self, name: &str, source: Source) -> Id {
+        let (id, name) = (self.next(), free_name(name, |n| self.inputs.iter().any(|i| i.name == n)));
+        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false });
+        id
+    }
+
+    /// Adds an input, on top of the current scene and in `place`. Returns its layer.
+    pub fn add_input(&mut self, source: Source, place: Rect) -> Id {
+        let id = self.new_input(source.label(), source);
+        self.show_input(id, place)
+    }
+
+    /// Adds a sound that is heard in every scene.
+    pub fn add_global(&mut self, name: &str, source: Source) -> Id {
+        let id = self.new_input(name, source);
+        self.input_mut(id).expect("just added").global = true;
+        id
     }
 
     /// Puts an input there already is on top of the current scene.
     pub fn show_input(&mut self, input: Id, place: Rect) -> Id {
         let id = self.next();
-        let layer = Layer { id, input, visible: true, locked: false, place, degrees: 0.0, stretch: false, crop: Crop::default(), opacity: 1.0 };
-        self.scene_mut().layers.push(layer);
+        self.scene_mut().layers.push(Layer::new(id, input, place));
+        id
+    }
+
+    /// Puts what was copied on top of the current scene: the same input, or with `anew` another one like it.
+    /// If it is gone meanwhile, it is added again.
+    pub fn paste(&mut self, layer: &Layer, input: &Input, anew: bool) -> Id {
+        let shown = match self.input(input.id) {
+            Some(same) if !anew && same.source.label() == input.source.label() => input.id,
+            _ => {
+                let id = self.new_input(&input.name, input.source.clone());
+                let new = self.input_mut(id).expect("just added");
+                *new = Input { id, name: std::mem::take(&mut new.name), global: false, ..input.clone() };
+                id
+            }
+        };
+        let id = self.show_input(shown, layer.place);
+        let new = self.layer_mut(id).expect("just added");
+        *new = Layer { id, input: shown, ..layer.clone() };
         id
     }
 
@@ -240,7 +299,7 @@ impl Project {
 
     fn drop_unused(&mut self) {
         let Self { inputs, scenes, .. } = self;
-        inputs.retain(|i| i.source.is_sound() || scenes.iter().flat_map(|s| &s.layers).any(|l| l.input == i.id));
+        inputs.retain(|i| i.global || scenes.iter().flat_map(|s| &s.layers).any(|l| l.input == i.id));
     }
 
     /// Moves a layer of the current scene to `to`, counted from the bottom.
@@ -325,9 +384,10 @@ impl Project {
         }
         project.canvas = (project.canvas.0.clamp(64, 7680) & !1, project.canvas.1.clamp(64, 4320) & !1);
         let Self { inputs, scenes, .. } = &mut project;
-        let pictures: Vec<Id> = inputs.iter().filter(|i| !i.source.is_sound()).map(|i| i.id).collect();
+        inputs.iter_mut().for_each(|i| i.global &= i.source.is_sound());
+        let there: Vec<Id> = inputs.iter().filter(|i| !i.global).map(|i| i.id).collect();
         for scene in scenes.iter_mut() {
-            scene.layers.retain(|l| pictures.contains(&l.input) && seen.insert(l.id));
+            scene.layers.retain(|l| there.contains(&l.input) && seen.insert(l.id));
             for layer in &mut scene.layers {
                 let p = &mut layer.place;
                 for (value, least, most) in [(&mut p.x, -1e5, 1e5), (&mut p.y, -1e5, 1e5), (&mut p.w, 1.0, 1e5), (&mut p.h, 1.0, 1e5)] {
@@ -453,9 +513,9 @@ mod tests {
     #[test]
     fn an_input_goes_with_the_last_scene_that_shows_it() {
         let mut p = Project::new((1920, 1080));
-        let first = p.add_input(color(1), HALF).unwrap();
+        let first = p.add_input(color(1), HALF);
         let input = p.layer(first).unwrap().input;
-        p.add_input(Source::Microphone { device: None }, HALF);
+        p.add_global("Mic/Aux", Source::Microphone { device: None });
         let scene = p.add_scene();
         let second = p.show_input(input, HALF);
         p.remove_layer(second);
@@ -475,12 +535,12 @@ mod tests {
         for _ in 0..3 {
             p.add_input(color(1), HALF);
         }
-        assert_eq!(p.inputs.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Color", "Color 2", "Color 3"]);
+        assert_eq!(p.inputs.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Color Source", "Color Source 2", "Color Source 3"]);
         let id = p.inputs[2].id;
-        p.rename_input(id, " Color ");
-        assert_eq!(p.inputs[2].name, "Color 3");
+        p.rename_input(id, " Color Source ");
+        assert_eq!(p.inputs[2].name, "Color Source 3");
         p.rename_input(id, "  ");
-        assert_eq!(p.inputs[2].name, "Color 3");
+        assert_eq!(p.inputs[2].name, "Color Source 3");
         p.duplicate_scene(1);
         assert_eq!((p.scene().name.as_str(), p.scene().layers.len(), p.inputs.len()), ("Scene 2", 3, 3));
         assert_ne!(p.scenes[0].layers[0].id, p.scenes[1].layers[0].id);
@@ -489,7 +549,7 @@ mod tests {
     #[test]
     fn a_picture_keeps_its_shape_and_its_crop() {
         let mut p = Project::new((1920, 1080));
-        let id = p.add_input(color(1), HALF).unwrap();
+        let id = p.add_input(color(1), HALF);
         let layer = p.layer_mut(id).unwrap();
         assert_eq!(layer.drawn(Some((100, 100))).rect, Rect::new(210.0, 0.0, 540.0, 540.0));
         layer.crop = Crop { left: 50, ..Crop::default() };
@@ -505,7 +565,7 @@ mod tests {
     fn an_undo_leaves_the_sound_and_the_scene_that_is_on() {
         let mut p = Project::new((1920, 1080));
         let mut history = History::default();
-        p.add_input(Source::Desktop { device: None }, HALF);
+        p.add_global("Desktop Audio", Source::Desktop { device: None });
         let other = p.add_scene();
         let before = p.clone();
         p.current = 1;
@@ -525,7 +585,7 @@ mod tests {
     #[test]
     fn a_file_edited_by_hand_is_made_right() {
         let mut p = Project::new((1920, 1080));
-        let id = p.add_input(color(1), HALF).unwrap();
+        let id = p.add_input(color(1), HALF);
         let good = serde_json::to_value(&p).unwrap();
         assert_eq!(Project::parse(good.to_string().as_bytes()).unwrap(), p);
         let mut bad = good.clone();
@@ -547,9 +607,41 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_is_heard_in_its_scene_or_everywhere() {
+        let mut p = Project::new((1920, 1080));
+        p.add_global("Mic/Aux", Source::Microphone { device: None });
+        let layer = p.add_input(Source::Desktop { device: None }, HALF);
+        let heard = |p: &Project| p.inputs.iter().map(|i| p.is_heard(i)).collect::<Vec<_>>();
+        assert_eq!(heard(&p), [true, true]);
+        p.layer_mut(layer).unwrap().visible = false;
+        assert_eq!(heard(&p), [true, false]);
+        p.layer_mut(layer).unwrap().visible = true;
+        p.add_scene();
+        assert_eq!(heard(&p), [true, false]);
+        assert_eq!(Project::parse(&serde_json::to_vec(&p).unwrap()).unwrap(), p);
+    }
+
+    #[test]
+    fn what_is_pasted_is_the_same_or_another_one() {
+        let mut p = Project::new((1920, 1080));
+        let id = p.add_input(color(1), HALF);
+        p.layer_mut(id).unwrap().flip.0 = true;
+        let (layer, input) = (p.layer(id).unwrap().clone(), p.inputs[0].clone());
+        assert_eq!(layer.window((100, 100)), Rect::new(1.0, 0.0, -1.0, 1.0));
+        p.add_scene();
+        let same = p.paste(&layer, &input, false);
+        assert!(p.inputs.len() == 1 && p.layer(same).unwrap().flip.0 && same != id);
+        p.paste(&layer, &input, true);
+        assert_eq!(p.inputs[1].name, "Color Source 2");
+        p.remove_input(input.id);
+        p.paste(&layer, &input, false);
+        assert_eq!(p.inputs.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Color Source 2", "Color Source"]);
+    }
+
+    #[test]
     fn another_canvas_keeps_the_shapes() {
         let mut p = Project::new((1920, 1080));
-        let id = p.add_input(color(1), Rect::new(0.0, 0.0, 1920.0, 1080.0)).unwrap();
+        let id = p.add_input(color(1), Rect::new(0.0, 0.0, 1920.0, 1080.0));
         p.resize((1080, 1920));
         assert_eq!(p.layer(id).unwrap().place, Rect::new(0.0, 656.25, 1080.0, 607.5));
     }

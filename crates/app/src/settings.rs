@@ -15,7 +15,9 @@ use rusty_win::h264::{Quality, Settings as Encoding};
 use rusty_win::{ask, clock, secret};
 use serde::{Deserialize, Serialize};
 
+use crate::library::{self, FIRST, Shelf};
 use crate::stream::Goal;
+use crate::ui::Layout;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,16 +111,103 @@ pub struct Settings {
     pub folder: PathBuf,
     /// Of recordings, from 0 to 100.
     pub quality: u32,
-    /// The window is left out of what displays show.
-    pub hidden: bool,
+}
+
+/// What the user set for the program itself, whatever the profile.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// The names of the profile and of the scene collection that are used.
+    pub profile: String,
+    pub collection: String,
     /// How large the window was, and whether it was maximized.
     pub window: (u32, u32, bool),
+    pub layout: Layout,
+    pub theme: String,
+    /// How large everything in the window is, in hundredths.
+    pub zoom: u32,
+    /// The window is left out of what displays show.
+    pub hidden: bool,
+    pub on_top: bool,
+    pub toolbar: bool,
+    pub status_bar: bool,
+    pub source_icons: bool,
+    /// The scenes are shown as pictures.
+    pub scene_grid: bool,
+    /// The channels of the mixer stand beside each other.
+    pub mixer_upright: bool,
+    pub snap: Snap,
+    pub ask_start_stream: bool,
+    pub ask_stop_stream: bool,
+    pub ask_stop_record: bool,
+    /// Begins to record when a stream begins.
+    pub record_streams: bool,
+    /// Goes on recording when the stream ends.
+    pub keep_recording: bool,
+}
+
+/// What the edges of a source snap to on the canvas.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snap {
+    pub on: bool,
+    pub edges: bool,
+    pub centre: bool,
+    pub sources: bool,
+    /// How near it has to be, in units of the window.
+    pub reach: f32,
+}
+
+impl Default for Snap {
+    fn default() -> Self {
+        Self { on: true, edges: true, centre: true, sources: true, reach: 8.0 }
+    }
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            profile: FIRST.into(),
+            collection: FIRST.into(),
+            window: (1280, 800, false),
+            layout: Layout::default(),
+            theme: crate::look::TONES[0].name.into(),
+            zoom: 100,
+            hidden: false,
+            on_top: false,
+            toolbar: true,
+            status_bar: true,
+            source_icons: true,
+            scene_grid: false,
+            mixer_upright: true,
+            snap: Snap::default(),
+            ask_start_stream: false,
+            ask_stop_stream: false,
+            ask_stop_record: false,
+            record_streams: false,
+            keep_recording: false,
+        }
+    }
+}
+
+impl Prefs {
+    /// Makes what was edited by hand right.
+    fn mended(mut self) -> Self {
+        self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
+        self.zoom = self.zoom.clamp(75, 200);
+        self.layout = self.layout.mended();
+        self.snap.reach = if self.snap.reach.is_finite() { self.snap.reach.clamp(1.0, 50.0) } else { 8.0 };
+        for name in [&mut self.profile, &mut self.collection] {
+            *name = library::clean(name).unwrap_or_else(|| FIRST.into());
+        }
+        self
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
-        Self { fps: 60, destinations: Vec::new(), stream_height: 0, stream_rate: 6000, folder, quality: 65, hidden: false, window: (1280, 800, false) }
+        Self { fps: 60, destinations: Vec::new(), stream_height: 0, stream_rate: 6000, folder, quality: 65 }
     }
 }
 
@@ -131,7 +220,6 @@ impl Settings {
         if self.stream_height > 0 {
             self.stream_height = self.stream_height.max(120);
         }
-        self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
         let mut seen = std::collections::HashSet::new();
         self.destinations.retain(|d| seen.insert(d.id));
         self
@@ -193,20 +281,46 @@ fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<St
 }
 
 /// What was saved the last time, or what a new user begins with.
-pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Project, Settings), String> {
-    let project = read(&home.join("project.json"), Project::parse, trouble)?.unwrap_or_else(|| {
-        let mut project = Project::new((1920, 1080));
-        // Not a microphone: nobody is listened to who did not ask for it.
-        project.add_input(Source::Desktop { device: None }, project.whole());
-        project
-    });
-    let settings = read(&home.join("settings.json"), |bytes| serde_json::from_slice::<Settings>(bytes).ok(), trouble)?.unwrap_or_default();
-    Ok((project, settings.mended()))
+pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Prefs, Project, Settings), String> {
+    let prefs = read(&prefs_file(home), |bytes| serde_json::from_slice::<Prefs>(bytes).ok(), trouble)?.unwrap_or_default().mended();
+    let project = load_scenes(home, &prefs.collection, trouble)?;
+    let settings = load_profile(home, &prefs.profile, trouble)?;
+    Ok((prefs, project, settings))
+}
+
+fn prefs_file(home: &Path) -> PathBuf {
+    home.join("rustyobs.json")
+}
+
+/// What a new scene collection has.
+pub fn new_scenes() -> Project {
+    let mut project = Project::new((1920, 1080));
+    // Not a microphone: nobody is listened to who did not ask for it.
+    project.add_global("Desktop Audio", Source::Desktop { device: None });
+    project
+}
+
+pub fn load_scenes(home: &Path, name: &str, trouble: &mut Vec<String>) -> Result<Project, String> {
+    Ok(read(&Shelf::Scenes.file(home, name), Project::parse, trouble)?.unwrap_or_else(new_scenes))
+}
+
+pub fn load_profile(home: &Path, name: &str, trouble: &mut Vec<String>) -> Result<Settings, String> {
+    Ok(read(&Shelf::Profiles.file(home, name), parse_profile, trouble)?.unwrap_or_default().mended())
+}
+
+pub fn parse_profile(bytes: &[u8]) -> Option<Settings> {
+    serde_json::from_slice(bytes).ok()
+}
+
+enum Job {
+    Write(PathBuf, Vec<u8>),
+    /// Everything before it is written: says so.
+    Done(Sender<()>),
 }
 
 /// Writes in the background, and finishes before it is gone.
 pub struct Saver {
-    todo: Option<Sender<(PathBuf, Vec<u8>)>>,
+    todo: Option<Sender<Job>>,
     worker: Option<JoinHandle<()>>,
     home: PathBuf,
     trouble: Arc<Mutex<Option<String>>>,
@@ -214,7 +328,7 @@ pub struct Saver {
 
 impl Saver {
     pub fn new(home: PathBuf) -> Self {
-        let (todo, next) = channel::<(PathBuf, Vec<u8>)>();
+        let (todo, next) = channel::<Job>();
         let trouble: Arc<Mutex<Option<String>>> = Arc::default();
         let told = trouble.clone();
         let worker = thread::spawn(move || {
@@ -224,7 +338,12 @@ impl Saver {
                 *told.lock().unwrap() = done.as_ref().err().map(|e| format!("{} cannot be saved: {e}", file.display()));
                 if done.is_ok() { failed.remove(&file) } else { failed.insert(file, data) };
             };
-            next.into_iter().for_each(|(file, data)| write(file, data));
+            for job in next {
+                match job {
+                    Job::Write(file, data) => write(file, data),
+                    Job::Done(tell) => _ = tell.send(()),
+                }
+            }
             // The last chance for what is still only here.
             std::mem::take(&mut failed).into_iter().for_each(|(file, data)| _ = write_whole(&file, &data).map_err(|e| *told.lock().unwrap() = Some(format!("{} cannot be saved: {e}", file.display()))));
         });
@@ -236,12 +355,29 @@ impl Saver {
         self.trouble.lock().unwrap().take()
     }
 
-    pub fn save(&self, project: &Project, settings: &Settings) {
-        let Some(todo) = &self.todo else { return };
-        if let (Ok(project), Ok(settings)) = (serde_json::to_vec_pretty(project), serde_json::to_vec_pretty(settings)) {
-            _ = todo.send((self.home.join("project.json"), project));
-            _ = todo.send((self.home.join("settings.json"), settings));
+    pub fn save(&self, prefs: &Prefs, project: &Project, settings: &Settings) {
+        self.write(prefs_file(&self.home), prefs);
+        self.write(Shelf::Scenes.file(&self.home, &prefs.collection), project);
+        self.write(Shelf::Profiles.file(&self.home, &prefs.profile), settings);
+    }
+
+    pub fn write(&self, file: PathBuf, what: &impl Serialize) {
+        if let (Some(todo), Ok(data)) = (&self.todo, serde_json::to_vec_pretty(what)) {
+            _ = todo.send(Job::Write(file, data));
         }
+    }
+
+    /// Waits until everything is written.
+    pub fn wait(&self) {
+        let (tell, told) = channel();
+        if let Some(todo) = &self.todo {
+            _ = todo.send(Job::Done(tell));
+            _ = told.recv();
+        }
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 }
 
@@ -272,23 +408,25 @@ mod tests {
         settings.destinations[0].sealed = secret::seal("sk_secret").unwrap();
         let mut project = Project::new((1280, 720));
         project.add_scene();
-        Saver::new(home.clone()).save(&project, &settings);
-        let text = fs::read_to_string(home.join("settings.json")).unwrap();
-        assert!(!text.contains("sk_secret"));
+        let prefs = Prefs { profile: "Fast".into(), collection: "Show".into(), ..Prefs::default() };
+        Saver::new(home.clone()).save(&prefs, &project, &settings);
+        let file = Shelf::Profiles.file(&home, "Fast");
+        assert!(!fs::read_to_string(&file).unwrap().contains("sk_secret"));
         let mut trouble = Vec::new();
-        assert_eq!(load(&home, &mut trouble).unwrap(), (project, settings.clone()));
+        assert_eq!(load(&home, &mut trouble).unwrap(), (prefs, project, settings.clone()));
         let goal = settings.destinations[0].goal().unwrap();
         assert_eq!((goal.key.as_str(), goal.address.encrypted), ("sk_secret", true));
         // Damaged: kept, and said.
-        fs::write(home.join("settings.json"), "{ not json").unwrap();
-        assert_eq!(load(&home, &mut trouble).unwrap().1, Settings::default());
-        let kept = fs::read_dir(&home).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("settings.damaged"));
+        fs::write(&file, "{ not json").unwrap();
+        assert_eq!(load(&home, &mut trouble).unwrap().2, Settings::default());
+        let kept = fs::read_dir(Shelf::Profiles.folder(&home)).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("Fast.damaged"));
         assert!(trouble.len() == 1 && kept);
+        assert_eq!(Shelf::Profiles.names(&home, FIRST), [FIRST], "it is not in the list");
         // Held by another program: nothing is taken for new, and nothing is written over.
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(home.join("project.json")).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(Shelf::Scenes.file(&home, "Show")).unwrap();
         assert!(load(&home, &mut trouble).unwrap_err().contains("cannot be read"));
         drop(held);
-        assert_eq!(load(&home, &mut trouble).unwrap().0.scenes.len(), 2);
+        assert_eq!(load(&home, &mut trouble).unwrap().1.scenes.len(), 2);
         fs::remove_dir_all(home).unwrap();
     }
 

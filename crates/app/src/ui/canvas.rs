@@ -1,17 +1,33 @@
-//! The canvas: what is recorded and streamed, and on it the layers to move, size, turn and crop.
+//! The preview: what is recorded and streamed, and on it the layers to move, size, turn and crop.
 
-use egui::{Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
 use rusty_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
-use rusty_core::project::{Crop, Id, Layer, Project, Size, Source};
-use rusty_win::desk;
+use rusty_core::project::{Crop, Id, Layer, Project, Size};
 
-use super::{Desk, PROGRAM, context_menu, quiet, show_picture};
-use crate::look::{self, BONE, GLOW, PATINA, RAISED, RUST};
+use super::{Desk, PROGRAM, context_menu, show_picture};
+use crate::look::tone;
+use crate::settings::Snap;
 
-/// How near an edge comes to a guide, in units of the window, before it jumps there.
-const REACH: f32 = 7.0;
+/// Around what is chosen, and around what the mouse is over.
+const CHOSEN: Color32 = Color32::from_rgb(0xFF, 0x32, 0x42);
+const OVER: Color32 = Color32::from_rgb(0x4C, 0x8D, 0xFF);
+/// Lines that something snapped to.
+const SNAPPED: Color32 = Color32::from_rgb(0x46, 0xD1, 0x7B);
+/// How high the strip below the preview is.
+const BAR: f32 = 30.0;
 /// How far from the box its handle for turning is.
 const STEM: f32 = 24.0;
+
+/// How the preview is looked at.
+#[derive(Default)]
+pub(super) struct Look {
+    /// Pixels of the window for one of the canvas; none to fit it in.
+    pub zoom: Option<f32>,
+    /// How far its middle is from that of the preview.
+    pub pan: Vec2,
+    /// Nothing can be moved with the mouse.
+    pub locked: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Grip {
@@ -162,22 +178,52 @@ impl Sight {
 }
 
 impl Desk {
-    pub(super) fn canvas(&mut self, ui: &mut Ui) {
-        let room = ui.available_rect_before_wrap();
-        let (w, h) = (self.project.canvas.0 as f32, self.project.canvas.1 as f32);
-        let inner = room.shrink2(vec2(6.0, 6.0));
-        let scale = (inner.width() / w).min(inner.height() / h).max(0.01);
-        let sight = Sight { rect: Rect::from_center_size(inner.center(), vec2(w, h) * scale), scale };
-        let response = ui.allocate_rect(room, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Canvas"));
-        show_picture(ui, sight.rect, PROGRAM, self.view.program.is_some());
-        // The tally: it is lit while others see or a file gets what is on the canvas.
-        let lit = ui.ctx().animate_bool(response.id.with("tally"), self.on_air());
-        ui.painter().rect_stroke(sight.rect, CornerRadius::same(2), Stroke::new(3.0, RAISED.lerp_to_gamma(RUST, lit)), StrokeKind::Outside);
-        if self.project.scene().layers.is_empty() {
-            self.empty(ui, sight.rect);
+    pub(super) fn preview(&mut self, ui: &mut Ui) {
+        let mut room = ui.available_rect_before_wrap();
+        if self.prefs.toolbar {
+            let bar = room.with_min_y(room.bottom() - BAR);
+            room.max.y = bar.top() - 4.0;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| self.toolbar(ui));
         }
-        self.handle(ui, sight, &response);
+        ui.scope_builder(egui::UiBuilder::new().id_salt("canvas").max_rect(room), |ui| self.canvas(ui, room));
+    }
+
+    /// Where the canvas is, after the wheel and the middle button have had their way.
+    fn sight(&mut self, ui: &Ui, room: Rect, response: &egui::Response) -> Sight {
+        let size = vec2(self.project.canvas.0 as f32, self.project.canvas.1 as f32);
+        let inner = room.shrink(4.0);
+        let fits = (inner.width() / size.x).min(inner.height() / size.y).max(0.01);
+        let pixel = ui.ctx().pixels_per_point();
+        let mut scale = self.sight.zoom.map_or(fits, |z| z / pixel);
+        let wheel = ui.input(|i| i.smooth_scroll_delta().y + i.zoom_delta().ln() * 400.0);
+        if wheel != 0.0 && response.contains_pointer() && (self.sight.zoom.is_some() || ui.input(|i| i.modifiers.ctrl)) {
+            let new = (scale * (wheel / 400.0).exp()).clamp(fits.min(0.05), 16.0);
+            // What is under the mouse stays there.
+            let at = response.hover_pos().unwrap_or(inner.center()) - inner.center();
+            self.sight.pan = at - (at - self.sight.pan) * (new / scale);
+            (scale, self.sight.zoom) = (new, Some(new * pixel));
+        }
+        if self.sight.zoom.is_none() {
+            self.sight.pan = Vec2::ZERO;
+        } else if response.dragged_by(egui::PointerButton::Middle) {
+            self.sight.pan += response.drag_delta();
+        }
+        let most = (size * scale + inner.size()) / 2.0 - vec2(40.0, 40.0);
+        self.sight.pan = self.sight.pan.clamp(-most, most);
+        Sight { rect: Rect::from_center_size(inner.center() + self.sight.pan, size * scale), scale }
+    }
+
+    fn canvas(&mut self, ui: &mut Ui, room: Rect) {
+        let response = ui.allocate_rect(room, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Preview"));
+        let sight = self.sight(ui, room, &response);
+        ui.set_clip_rect(room);
+        show_picture(ui, sight.rect, PROGRAM, self.view.program.is_some());
+        if self.sight.locked {
+            self.drag = None;
+        } else {
+            self.handle(ui, sight, &response);
+        }
         if response.has_focus() {
             self.focused = true;
             let arrows = egui::EventFilter { horizontal_arrows: self.chosen.is_some(), vertical_arrows: self.chosen.is_some(), ..Default::default() };
@@ -185,15 +231,21 @@ impl Desk {
         }
         let mouse = response.hover_pos().or(response.interact_pointer_pos());
         context_menu(ui, &response).show(|ui| match self.chosen {
-            Some(id) => self.layer_menu(ui, id),
+            Some(id) => self.source_menu(ui, id),
             None => {
-                ui.label(quiet("Nothing is chosen here."));
+                if ui.button("Add Source").clicked() {
+                    self.add_source();
+                }
+                ui.checkbox(&mut self.sight.locked, "Lock Preview");
             }
         });
+        if self.sight.locked {
+            return;
+        }
         let Some(id) = self.chosen else { return };
-        let Some(layer) = self.project.layer(id).filter(|l| l.visible) else { return };
+        let Some(layer) = self.project.layer(id).filter(|l| l.visible && self.has_picture(l)) else { return };
         let drawn = layer.drawn(self.size_of(layer));
-        let color = if layer.locked { GLOW } else { PATINA };
+        let color = if layer.locked { tone().warn } else { CHOSEN };
         let painter = ui.painter_at(room);
         outline(&painter, sight, &drawn, Stroke::new(1.5, color));
         if layer.locked {
@@ -201,38 +253,11 @@ impl Desk {
         }
         let (foot, knob) = sight.stem(&drawn);
         painter.line_segment([foot, knob], Stroke::new(1.5, color));
-        painter.circle(knob, 5.0, BONE, Stroke::new(1.5, color));
+        painter.circle_filled(knob, 5.0, color);
         for handle in Handle::ALL {
             let hot = self.drag.as_ref().map_or_else(|| mouse.is_some_and(|m| m.distance(sight.to(handle.on(&drawn))) < 9.0), |d| d.grip == Grip::Side(handle));
-            // Chamfered, as everything here that can be held.
-            let (c, r) = (sight.to(handle.on(&drawn)), if hot { 6.0 } else { 4.5 });
-            let k = r * 0.45;
-            let corners = [(-r, -k), (-k, -r), (k, -r), (r, -k), (r, k), (k, r), (-k, r), (-r, k)].map(|(x, y)| c + vec2(x, y));
-            painter.add(Shape::convex_polygon(corners.to_vec(), BONE, Stroke::new(1.5, color)));
+            painter.rect_filled(Rect::from_center_size(sight.to(handle.on(&drawn)), Vec2::splat(if hot { 11.0 } else { 8.0 })), 0, color);
         }
-    }
-
-    /// Whether anything is recorded or streamed right now.
-    fn on_air(&self) -> bool {
-        use crate::reel::Phase;
-        let on = |status: &crate::reel::Told| matches!(status.lock().unwrap().phase, Phase::On | Phase::Again);
-        self.recording.as_ref().is_some_and(|r| on(&r.status)) || self.broadcast.as_ref().is_some_and(|b| b.channels.iter().any(|c| on(&c.status)))
-    }
-
-    fn empty(&mut self, ui: &mut Ui, rect: Rect) {
-        let middle = Rect::from_center_size(rect.center(), vec2(rect.width().min(380.0), 90.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| {
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("This scene is empty").font(look::strong(18.0)));
-                ui.label(quiet("Add what it should show with the plus at Sources, or drop a picture here."));
-                ui.add_space(4.0);
-                if ui.button("Show the main display").clicked()
-                    && let Some(display) = desk::displays().into_iter().find(|d| d.primary)
-                {
-                    self.add(Source::Display { device: display.device, cursor: true }, None);
-                }
-            });
-        });
     }
 
     /// How large the picture of a layer is, as the stage has it.
@@ -243,11 +268,11 @@ impl Desk {
     /// The topmost layer at a point that can be taken.
     fn under(&self, at: Point) -> Option<Id> {
         let layers = self.project.scene().layers.iter().rev();
-        layers.filter(|l| l.visible && !l.locked).find(|l| l.drawn(self.size_of(l)).contains(at)).map(|l| l.id)
+        layers.filter(|l| l.visible && !l.locked && self.has_picture(l)).find(|l| l.drawn(self.size_of(l)).contains(at)).map(|l| l.id)
     }
 
     fn grip(&self, sight: Sight, at: Pos2) -> Option<Grip> {
-        let layer = self.project.layer(self.chosen?).filter(|l| l.visible && !l.locked)?;
+        let layer = self.project.layer(self.chosen?).filter(|l| l.visible && !l.locked && self.has_picture(l))?;
         let drawn = layer.drawn(self.size_of(layer));
         if at.distance(sight.stem(&drawn).1) < 10.0 {
             return Some(Grip::Turn);
@@ -290,22 +315,22 @@ impl Desk {
                 Some(Grip::Body) => ui.set_cursor_icon(CursorIcon::Move),
                 None => {
                     if let Some(layer) = self.under(sight.from(at)).and_then(|id| self.project.layer(id)) {
-                        outline(&ui.painter_at(response.rect), sight, &layer.drawn(self.size_of(layer)), Stroke::new(1.0, BONE.gamma_multiply(0.7)));
+                        outline(&ui.painter_at(response.rect), sight, &layer.drawn(self.size_of(layer)), Stroke::new(1.0, OVER));
                     }
                 }
             }
             return;
         }
         let (Some(drag), Some(at)) = (&self.drag, mouse) else { return };
-        let held = ui.input(|i| Held { free: i.modifiers.shift, cut: i.modifiers.alt, loose: i.modifiers.ctrl });
-        let (across, down) = lines(&self.project, drag.layer, |l| self.size_of(l));
-        let (new, hits) = dragged(drag, sight.from(at), self.size_of(&drag.start), (&across, &down), REACH / sight.scale, held);
+        let held = ui.input(|i| Held { free: i.modifiers.shift, cut: i.modifiers.alt, loose: i.modifiers.ctrl || !self.prefs.snap.on });
+        let (across, down) = lines(&self.project, drag.layer, self.prefs.snap, |l| self.size_of(l));
+        let (new, hits) = dragged(drag, sight.from(at), self.size_of(&drag.start), (&across, &down), self.prefs.snap.reach / sight.scale, held);
         ui.set_cursor_icon(match drag.grip {
             Grip::Side(handle) => cursor(handle, new.degrees),
             Grip::Turn => CursorIcon::Grabbing,
             Grip::Body => CursorIcon::Move,
         });
-        let line = Stroke::new(1.0, GLOW);
+        let line = Stroke::new(1.0, SNAPPED);
         if let Some(x) = hits.0 {
             ui.painter().vline(sight.to((x, 0.0)).x, sight.rect.y_range(), line);
         }
@@ -316,62 +341,13 @@ impl Desk {
             *layer = new;
         }
     }
-
-    /// What can be done with a layer, here and in the list of the sources.
-    pub(super) fn layer_menu(&mut self, ui: &mut Ui, id: Id) {
-        let Some(layer) = self.project.layer(id).cloned() else { return };
-        let whole = self.project.whole();
-        let (mut place, mut stretch, mut degrees) = (layer.place, layer.stretch, layer.degrees);
-        ui.add_enabled_ui(!layer.locked, |ui| {
-            if ui.button("Fit to the canvas").clicked() {
-                (place, stretch, degrees) = (whole, false, 0.0);
-            }
-            if ui.button("Stretch to the canvas").clicked() {
-                (place, stretch, degrees) = (whole, true, 0.0);
-            }
-            if ui.button("Original size").clicked()
-                && let Some(size) = self.size_of(&layer)
-            {
-                let left = layer.crop.window(size);
-                (place, stretch) = (Room::around(place.centre(), left.w * size.0 as f32, left.h * size.1 as f32), false);
-            }
-            if ui.button("To the middle").clicked() {
-                place = Room::around(whole.centre(), place.w, place.h);
-            }
-            if ui.button("Turn by a quarter").clicked() {
-                degrees = (degrees + 90.0) % 360.0;
-            }
-        });
-        ui.separator();
-        let layers = &self.project.scene().layers;
-        let (at, last) = (layers.iter().position(|l| l.id == id).unwrap_or(0), layers.len() - 1);
-        for (name, to, can) in [("To the front", last, at < last), ("Forward", at + 1, at < last), ("Backward", at.saturating_sub(1), at > 0), ("To the back", 0, at > 0)] {
-            if ui.add_enabled(can, egui::Button::new(name)).clicked() {
-                self.project.move_layer(id, to);
-            }
-        }
-        ui.separator();
-        let (mut visible, mut locked) = (layer.visible, layer.locked);
-        if ui.button(if visible { "Hide" } else { "Show" }).clicked() {
-            visible = !visible;
-        }
-        if ui.button(if locked { "Unlock" } else { "Lock" }).clicked() {
-            locked = !locked;
-        }
-        if let Some(layer) = self.project.layer_mut(id) {
-            (layer.place, layer.stretch, layer.degrees, layer.visible, layer.locked) = (place, stretch, degrees, visible, locked);
-        }
-        if ui.add_enabled(!locked, egui::Button::new("Remove")).clicked() {
-            self.remove_layer(id);
-        }
-    }
 }
 
 /// The edges that the other layers of the scene have, and the canvas.
-fn lines(project: &Project, but: Id, size_of: impl Fn(&Layer) -> Option<Size>) -> (Vec<f32>, Vec<f32>) {
-    let others: Vec<Room> = project.scene().layers.iter().filter(|l| l.id != but && l.visible).map(|l| l.drawn(size_of(l)).bounds()).collect();
+fn lines(project: &Project, but: Id, to: Snap, size_of: impl Fn(&Layer) -> Option<Size>) -> (Vec<f32>, Vec<f32>) {
+    let others: Vec<Room> = project.scene().layers.iter().filter(|l| to.sources && l.id != but && l.visible && project.input(l.input).is_some_and(|i| !i.source.is_sound())).map(|l| l.drawn(size_of(l)).bounds()).collect();
     let (w, h) = (project.canvas.0 as f32, project.canvas.1 as f32);
-    (guides(w, others.iter().map(|b| (b.x, b.w))), guides(h, others.iter().map(|b| (b.y, b.h))))
+    (guides(w, to.edges, to.centre, others.iter().map(|b| (b.x, b.w))), guides(h, to.edges, to.centre, others.iter().map(|b| (b.y, b.h))))
 }
 
 fn outline(painter: &egui::Painter, sight: Sight, of: &Turned, stroke: Stroke) {
@@ -387,7 +363,7 @@ mod tests {
 
     fn drag(grip: Grip) -> Drag {
         let mut project = Project::new((1920, 1080));
-        let id = project.add_input(Source::Color { rgb: [0; 3] }, Room::new(100.0, 100.0, 800.0, 400.0)).unwrap();
+        let id = project.add_input(rusty_core::project::Source::Color { rgb: [0; 3] }, Room::new(100.0, 100.0, 800.0, 400.0));
         let start = project.layer(id).unwrap().clone();
         let from = match grip {
             Grip::Side(handle) => handle.on(&start.drawn(PICTURE)),

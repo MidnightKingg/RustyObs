@@ -1,14 +1,20 @@
-//! The mixer: for each sound how loud it is, and how loud it should be, on one scale.
+//! The mixer: for each sound how loud it is, and how loud it should be.
 
-use egui::{CornerRadius, Popup, Rect, Sense, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rusty_core::mix::{Frame, decibels, from_decibels};
-use rusty_core::project::{Id, LOUDEST, Source};
+use rusty_core::project::{Input, LOUDEST};
 
-use super::{Desk, Named, quiet, title};
-use crate::look::{self, BONE, GLOW, Icon, LICHEN, PATINA, RUST, SUNK};
+use super::docks::{hint, with_tools};
+use super::{Desk, Named};
+use crate::look::{self, Icon, tone};
 
-/// The scale: from here to `decibels(LOUDEST)`.
+/// The scale: from here to 0 dB for how loud it is, and to `LOUDEST` for the handle.
 const LEAST: f32 = -60.0;
+/// How wide a channel is that stands upright.
+const WIDE: f32 = 92.0;
+/// Good up to here, loud up to there, and nearly too loud above.
+const LOUD: f32 = -20.0;
+const HOT: f32 = -9.0;
 
 /// What the meter of a sound shows. It falls slower than the sound does, so that it can be read.
 #[derive(Clone, Copy, Default)]
@@ -38,131 +44,192 @@ impl Meter {
 }
 
 impl Desk {
-    pub(super) fn sound(&mut self, ui: &mut Ui) {
+    pub(super) fn mixer(&mut self, ui: &mut Ui) {
         let passed = ui.input(|i| i.stable_dt).min(0.5);
         let levels = self.studio.mixer.levels();
         self.meters.retain(|id, _| self.project.input(*id).is_some());
-        title(ui, "Sound", |ui| {
-            let add = look::icon_button(ui, Icon::Add, "Add a sound");
-            Popup::menu(&add).show(|ui| self.add_sound(ui));
-        });
-        let sounds: Vec<(Id, String)> = self.project.sounds().map(|i| (i.id, i.name.clone())).collect();
+        let sounds: Vec<Input> = self.project.sounds().filter(|i| self.project.is_heard(i)).cloned().collect();
+        for input in &sounds {
+            self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed);
+        }
+        let (list, tools) = with_tools(ui);
+        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
         if sounds.is_empty() {
-            ui.label(quiet("Nothing is heard yet. Add the desktop's sound or a microphone with the plus above."));
+            hint(ui, list, "Nothing is heard in this scene. Sounds for all scenes are in Settings under Audio.");
         }
-        egui::ScrollArea::vertical().id_salt("sounds").auto_shrink(false).show(ui, |ui| {
-            for (id, name) in sounds {
-                self.meters.entry(id).or_default().follow(levels.get(&id).copied().unwrap_or_default(), passed);
-                self.strip(ui, id, &name);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(4.0)), |ui| {
+            if self.prefs.mixer_upright {
+                egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.horizontal_top(|ui| sounds.iter().for_each(|input| self.upright(ui, input)));
+                });
+            } else {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| sounds.iter().for_each(|input| self.lying(ui, input)));
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            if look::icon_button(ui, Icon::Settings, "Audio Settings").clicked() {
+                self.open_settings();
+                self.dialogs.sheet.iter_mut().for_each(|s| s.page = super::settings::Page::Audio);
+            }
+            let more = look::icon_button(ui, Icon::More, "Mixer Menu");
+            Popup::menu(&more).show(|ui| _ = ui.checkbox(&mut self.prefs.mixer_upright, "Vertical Layout"));
+        });
+    }
+
+    /// A channel as high as the dock: name, level, handle, and buttons, from above.
+    fn upright(&mut self, ui: &mut Ui, input: &Input) {
+        let (rect, _) = ui.allocate_exact_size(vec2(WIDE, ui.available_height().max(120.0)), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
+        let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(input.id).max_rect(rect.shrink(5.0)).layout(egui::Layout::top_down(egui::Align::Center)));
+        inside.spacing_mut().item_spacing.y = 2.0;
+        self.sound_name(&mut inside, input, WIDE - 10.0);
+        let db = decibels(input.volume);
+        inside.label(egui::RichText::new(shown(db)).font(look::numbers(12.0)).color(tone().dim));
+        let room = inside.available_rect_before_wrap();
+        let track = Rect::from_min_max(room.min + vec2(4.0, 6.0), pos2(room.right() - 4.0, room.bottom() - 34.0));
+        let bars = track.with_max_x(track.left() + 14.0);
+        let meter = self.meters.get(&input.id).copied().unwrap_or_default();
+        draw_meter(ui.painter(), bars, meter, input.muted, true);
+        scale(ui.painter(), bars, true);
+        let slot = track.with_min_x(track.right() - 26.0);
+        self.volume(&mut inside, slot, input, true);
+        let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - 25.0), room.max);
+        inside.scope_builder(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space((foot.width() - 50.0) / 2.0);
+            self.sound_buttons(ui, input);
+        });
+    }
+
+    fn lying(&mut self, ui: &mut Ui, input: &Input) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
+        let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(input.id).max_rect(rect.shrink2(vec2(8.0, 3.0))));
+        let room = inside.max_rect();
+        inside.horizontal(|ui| {
+            self.sound_name(ui, input, room.width() - 70.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(shown(decibels(input.volume))).font(look::numbers(12.0)).color(tone().dim)));
+        });
+        let bars = Rect::from_min_size(pos2(room.left(), rect.top() + 26.0), vec2(room.width(), 8.0));
+        draw_meter(ui.painter(), bars, self.meters.get(&input.id).copied().unwrap_or_default(), input.muted, false);
+        scale(ui.painter(), bars, false);
+        let line = Rect::from_min_max(pos2(room.left(), rect.bottom() - 27.0), pos2(room.right(), rect.bottom() - 2.0));
+        self.volume(&mut inside, line.with_max_x(line.right() - 58.0), input, false);
+        let buttons = line.with_min_x(line.right() - 52.0);
+        inside.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            self.sound_buttons(ui, input);
+        });
+    }
+
+    fn sound_name(&mut self, ui: &mut Ui, input: &Input, width: f32) {
+        if self.name_field(ui, Named::Sound(input.id), width) {
+            return;
+        }
+        let trouble = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()).cloned();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+        look::short_text(ui.painter(), rect.left_center(), rect.width(), &input.name, egui::FontId::proportional(13.0), if trouble.is_some() { tone().warn } else { tone().text });
+        if response.double_clicked() {
+            self.rename(Named::Sound(input.id), &input.name);
+        }
+        response.on_hover_text(trouble.map_or_else(|| input.name.clone(), |why| format!("{}: {why}", input.name)));
+    }
+
+    fn sound_buttons(&mut self, ui: &mut Ui, input: &Input) {
+        let (icon, tip) = if input.muted { (Icon::Silent, "Unmute") } else { (Icon::Heard, "Mute") };
+        if look::icon_toggle(ui, icon, &format!("{tip} {}", input.name), if input.muted { tone().live } else { tone().dim }).clicked() {
+            self.project.input_mut(input.id).into_iter().for_each(|i| i.muted = !i.muted);
+        }
+        let more = look::icon_button(ui, Icon::More, &format!("More for {}", input.name));
+        Popup::menu(&more).show(|ui| {
+            if ui.button("Rename").clicked() {
+                self.rename(Named::Sound(input.id), &input.name);
+            }
+            if ui.button("Properties").clicked() {
+                self.open_properties(input.id);
+            }
+            if ui.button("Reset to 0 dB").clicked() {
+                self.project.input_mut(input.id).into_iter().for_each(|i| i.volume = 1.0);
+            }
+            if input.global {
+                ui.separator();
+                if ui.button("Remove").clicked() {
+                    self.project.remove_input(input.id);
+                }
             }
         });
     }
 
-    fn add_sound(&mut self, ui: &mut Ui) {
-        let found = self.devices.found();
-        let whole = self.project.whole();
-        let kinds = [("Desktop sound", &found.speakers, Source::Desktop { device: None }), ("Microphone", &found.microphones, Source::Microphone { device: None })];
-        for (name, devices, usual) in kinds {
-            ui.menu_button(name, |ui| {
-                if ui.button("The one Windows uses").clicked() {
-                    self.project.add_input(usual.clone(), whole);
-                }
-                for device in devices {
-                    if ui.button(&device.name).clicked() {
-                        self.project.add_input(on_device(&usual, Some(device.id.clone())), whole);
-                    }
-                }
-            });
+    fn volume(&mut self, ui: &mut Ui, room: Rect, input: &Input, upright: bool) {
+        let mut db = decibels(input.volume);
+        if fader(ui, room, &mut db, input.muted, &input.name, upright) {
+            self.project.input_mut(input.id).into_iter().for_each(|i| i.volume = from_decibels(db).min(LOUDEST));
         }
     }
+}
 
-    fn strip(&mut self, ui: &mut Ui, id: Id, name: &str) {
-        let Some(input) = self.project.input(id).cloned() else { return };
-        ui.horizontal(|ui| {
-            let (icon, tip) = if input.muted { (Icon::Silent, "Unmute") } else { (Icon::Heard, "Mute") };
-            if look::icon_toggle(ui, icon, &format!("{tip} {name}"), if input.muted { GLOW } else { LICHEN }).clicked()
-                && let Some(input) = self.project.input_mut(id)
-            {
-                input.muted = !input.muted;
-            }
-            let label = 128f32.min(ui.available_width() * 0.3);
-            if !self.name_field(ui, Named::Input(id), label) {
-                let (rect, response) = ui.allocate_exact_size(vec2(label, 26.0), Sense::click());
-                let trouble = self.troubles.1.get(&id).cloned();
-                look::short_text(ui.painter(), rect.left_center(), rect.width(), name, egui::FontId::proportional(14.0), if trouble.is_some() { GLOW } else { BONE });
-                if response.double_clicked() {
-                    self.rename(Named::Input(id), name);
-                }
-                response.on_hover_text(trouble.map_or_else(|| name.to_owned(), |why| format!("{name}: {why}")));
-            }
-            let wide = ui.available_width() - 92.0;
-            let mut db = decibels(input.volume);
-            if fader(ui, wide, &mut db, self.meters.get(&id).copied().unwrap_or_default(), input.muted, name)
-                && let Some(input) = self.project.input_mut(id)
-            {
-                input.volume = from_decibels(db).min(LOUDEST);
-            }
-            let text = if db <= LEAST { "off".to_owned() } else if db == 0.0 { "0.0".to_owned() } else { format!("{db:+.1}") };
-            ui.add_sized([44.0, 26.0], egui::Label::new(egui::RichText::new(text).font(look::numbers(15.0)).color(LICHEN)));
-            let more = look::icon_button(ui, Icon::More, &format!("More for {name}"));
-            Popup::menu(&more).show(|ui| self.sound_menu(ui, id, name, &input.source));
-        });
-    }
+fn shown(db: f32) -> String {
+    if db <= LEAST { "-inf dB".to_owned() } else { format!("{db:.1} dB") }
+}
 
-    fn sound_menu(&mut self, ui: &mut Ui, id: Id, name: &str, source: &Source) {
-        let found = self.devices.found();
-        if ui.button("Rename").clicked() {
-            self.rename(Named::Input(id), name);
-        }
-        ui.menu_button("Device", |ui| {
-            let (list, mine) = match source {
-                Source::Desktop { device } => (&found.speakers, device),
-                Source::Microphone { device } => (&found.microphones, device),
-                _ => return,
+/// Where `db` is on a scale that ends at `most`.
+fn along(room: Rect, upright: bool, db: f32, most: f32) -> f32 {
+    if upright { egui::remap_clamp(db, LEAST..=most, room.bottom()..=room.top()) } else { egui::remap_clamp(db, LEAST..=most, room.left()..=room.right()) }
+}
+
+/// Left and right as two bars beside each other, with the loudest of the last moments.
+fn draw_meter(painter: &egui::Painter, room: Rect, meter: Meter, muted: bool, upright: bool) {
+    let parts = [(LEAST, LOUD, Color32::from_rgb(0x3F, 0xBF, 0x5F)), (LOUD, HOT, Color32::from_rgb(0xE0, 0xC0, 0x3A)), (HOT, 0.0, Color32::from_rgb(0xE5, 0x4B, 0x4B))];
+    for (side, level) in meter.level.iter().enumerate() {
+        let half = |from: f32, long: f32| if side == 0 { from..=from + long / 2.0 - 1.0 } else { from + long / 2.0 + 1.0..=from + long };
+        for (from, until, color) in parts {
+            let color = if muted { tone().dim } else { color };
+            let part = |from: f32, to: f32| {
+                let (a, b) = (along(room, upright, from, 0.0), along(room, upright, to, 0.0));
+                if upright { Rect::from_x_y_ranges(half(room.left(), room.width()), b..=a) } else { Rect::from_x_y_ranges(a..=b, half(room.top(), room.height())) }
             };
-            let choices = std::iter::once((None, "The one Windows uses")).chain(list.iter().map(|d| (Some(d.id.clone()), d.name.as_str())));
-            for (choice, name) in choices {
-                if ui.selectable_label(*mine == choice, name).clicked()
-                    && let Some(input) = self.project.input_mut(id)
-                {
-                    input.source = on_device(source, choice);
-                }
+            painter.rect_filled(part(from, until), 0, color.gamma_multiply(0.22));
+            let to = decibels(*level).min(until);
+            if to > from {
+                painter.rect_filled(part(from, to), 0, color);
             }
-        });
-        if ui.button("Back to 0 dB").clicked()
-            && let Some(input) = self.project.input_mut(id)
-        {
-            input.volume = 1.0;
         }
-        ui.separator();
-        if ui.button("Remove").clicked() {
-            self.project.remove_input(id);
-        }
+    }
+    if decibels(meter.peak) > LEAST {
+        let (at, stroke) = (along(room, upright, decibels(meter.peak), 0.0), Stroke::new(1.5, tone().text));
+        _ = if upright { painter.hline(room.x_range(), at, stroke) } else { painter.vline(at, room.y_range(), stroke) };
     }
 }
 
-/// The same kind of sound from another device.
-fn on_device(source: &Source, device: Option<String>) -> Source {
-    if let Source::Desktop { .. } = source { Source::Desktop { device } } else { Source::Microphone { device } }
+/// The numbers beside a meter.
+fn scale(painter: &egui::Painter, room: Rect, upright: bool) {
+    let long = if upright { room.height() } else { room.width() };
+    let every = if long < 110.0 { 20 } else if long < 190.0 { 10 } else { 5 };
+    for db in (0..=60).step_by(every) {
+        let at = along(room, upright, -(db as f32), 0.0);
+        let (place, align) = if upright { (pos2(room.right() + 5.0, at), egui::Align2::LEFT_CENTER) } else { (pos2(at.clamp(room.left() + 6.0, room.right() - 6.0), room.bottom() + 1.0), egui::Align2::CENTER_TOP) };
+        painter.text(place, align, -db, look::numbers(9.5), tone().dim);
+    }
 }
 
-/// The level as two bars, left above right, and on them a handle for the volume. Returns whether it was
-/// moved.
-fn fader(ui: &mut Ui, wide: f32, db: &mut f32, meter: Meter, muted: bool, name: &str) -> bool {
+/// A handle for the volume. Returns whether it was moved.
+fn fader(ui: &mut Ui, room: Rect, db: &mut f32, muted: bool, name: &str, upright: bool) -> bool {
     let most = decibels(LOUDEST);
-    let (rect, response) = ui.allocate_exact_size(vec2(wide.max(60.0), 26.0), Sense::click_and_drag());
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 9.0));
-    let along = |db: f32| egui::remap_clamp(db, LEAST..=most, track.left()..=track.right());
+    let response = ui.interact(room, ui.scope_id().with("volume"), Sense::click_and_drag());
+    let track = if upright { Rect::from_center_size(room.center(), vec2(4.0, room.height() - 12.0)) } else { Rect::from_center_size(room.center(), vec2(room.width() - 12.0, 4.0)) };
     let mut moved = false;
     if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked()) {
-        let to = egui::remap_clamp(at.x, track.left()..=track.right(), LEAST..=most);
+        let to = if upright { egui::remap_clamp(at.y, track.bottom()..=track.top(), LEAST..=most) } else { egui::remap_clamp(at.x, track.left()..=track.right(), LEAST..=most) };
         // It stays at 0 easily: that is the sound as it comes.
         *db = if to.abs() < 0.8 { 0.0 } else { (to * 10.0).round() / 10.0 };
         moved = true;
     }
     if response.has_focus() {
-        let steps = ui.input(|i| i.key_pressed(egui::Key::ArrowRight) as i32 - i.key_pressed(egui::Key::ArrowLeft) as i32);
-        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let key = |key| ui.input(|i| i32::from(i.key_pressed(key)));
+        let steps = key(ArrowRight) + key(ArrowUp) - key(ArrowLeft) - key(ArrowDown);
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
         if steps != 0 {
             *db = (*db + steps as f32).clamp(LEAST, most);
             moved = true;
@@ -175,30 +242,14 @@ fn fader(ui: &mut Ui, wide: f32, db: &mut f32, meter: Meter, muted: bool, name: 
     let value = f64::from(*db);
     response.widget_info(|| egui::WidgetInfo::slider(true, value, format!("Volume of {name}")));
     let painter = ui.painter();
-    painter.rect_filled(track.expand(1.5), CornerRadius::same(2), SUNK);
-    for (side, level) in meter.level.iter().enumerate() {
-        let bar = Rect::from_min_size(track.min + vec2(0.0, side as f32 * 5.0), vec2(track.width(), 4.0));
-        let to = along(decibels(*level));
-        // Good up to -9, loud up to 0, and too loud above: that is cut off.
-        for (from, until, color) in [(LEAST, -9.0, PATINA), (-9.0, 0.0, GLOW), (0.0, most, RUST)] {
-            let part = Rect::from_x_y_ranges(along(from)..=to.min(along(until)), bar.y_range());
-            if part.width() > 0.0 {
-                painter.rect_filled(part, 0, color);
-            }
-        }
-    }
-    if decibels(meter.peak) > LEAST {
-        let color = if meter.peak >= 1.0 { RUST } else { BONE };
-        painter.vline(along(decibels(meter.peak)), track.y_range(), egui::Stroke::new(1.5, color));
-    }
-    let zero = along(0.0);
-    for y in [track.top() - 4.0, track.bottom() + 2.0] {
-        painter.vline(zero, y..=y + 2.0, egui::Stroke::new(1.0, LICHEN));
-    }
+    let at = along(track, upright, *db, most);
+    painter.rect_filled(track, CornerRadius::same(2), tone().raised);
+    let below = if upright { track.with_min_y(at) } else { track.with_max_x(at) };
+    painter.rect_filled(below, CornerRadius::same(2), if muted { tone().dim } else { tone().select });
     let hot = response.hovered() || response.dragged() || response.has_focus();
-    let handle = Rect::from_center_size(pos2(along(*db), track.center().y), vec2(8.0, 20.0));
-    painter.rect_filled(handle.expand(1.5), CornerRadius::same(4), look::PANEL);
-    painter.rect_filled(handle, CornerRadius::same(3), if muted { LICHEN.gamma_multiply(0.6) } else if hot { egui::Color32::WHITE } else { BONE });
-    response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let handle = if upright { Rect::from_center_size(pos2(track.center().x, at), vec2(22.0, 11.0)) } else { Rect::from_center_size(pos2(at, track.center().y), vec2(11.0, 20.0)) };
+    painter.rect_filled(handle.expand(1.0), CornerRadius::same(4), tone().sunk);
+    painter.rect_filled(handle, CornerRadius::same(3), if hot { tone().text } else { tone().dim });
+    response.on_hover_cursor(if upright { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
     moved
 }

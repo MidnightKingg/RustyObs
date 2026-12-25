@@ -46,6 +46,7 @@ impl Live {
         let kind = match source {
             Source::Color { rgb } => Kind::Color(*rgb),
             Source::Text(text) => draw::text(gpu, text).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still),
+            Source::Picture { file } if file.as_os_str().is_empty() => Kind::Missing("No image is chosen yet.".into()),
             Source::Picture { file } => {
                 written = std::fs::metadata(file).and_then(|m| m.modified()).ok();
                 draw::picture(gpu, file).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still)
@@ -175,7 +176,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("rustyobs-cover-{}.bmp", std::process::id()));
         std::fs::write(&file, bmp(2)).unwrap();
         let mut project = Project::new((64, 36));
-        project.add_input(Source::Picture { file: file.clone() }, project.whole()).unwrap();
+        project.add_input(Source::Picture { file: file.clone() }, project.whole());
         let sources = Sources::start(&Gpu::new().unwrap());
         sources.follow(Arc::new(project));
         let wide = || sources.open().values().next().and_then(|live| if let Look::Picture(p) = live.look() { Some(p.size.0) } else { None });

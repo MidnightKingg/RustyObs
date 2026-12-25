@@ -64,7 +64,7 @@ impl Mixer {
                 Source::Microphone { device } => (Kind::Microphone, device.clone().unwrap_or_default()),
                 _ => continue,
             };
-            let volume = if input.muted { 0.0 } else { input.volume };
+            let volume = if input.muted || !project.is_heard(input) { 0.0 } else { input.volume };
             if let Some(at) = old.iter().position(|s| s.id == input.id && s.device == device) {
                 sounds.push(Sound { volume, ..old.swap_remove(at) });
                 continue;

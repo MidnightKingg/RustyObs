@@ -114,8 +114,9 @@ impl Handle {
 }
 
 /// Edges to snap to on one axis: those of the canvas, its middle, and those of the other boxes.
-pub fn guides(canvas: f32, others: impl Iterator<Item = (f32, f32)>) -> Vec<f32> {
-    [0.0, canvas / 2.0, canvas].into_iter().chain(others.flat_map(|(from, long)| [from, from + long])).collect()
+pub fn guides(canvas: f32, edges: bool, centre: bool, others: impl Iterator<Item = (f32, f32)>) -> Vec<f32> {
+    let own = [(edges, 0.0), (centre, canvas / 2.0), (edges, canvas)];
+    own.into_iter().filter(|(on, _)| *on).map(|(_, at)| at).chain(others.flat_map(|(from, long)| [from, from + long])).collect()
 }
 
 /// How far to move something whose edges are `edges` so that the nearest of them lies on a guide, and that
@@ -183,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_nearest_guide_wins() {
-        let guides = guides(1920.0, [(300.0, 100.0)].into_iter());
+        let guides = guides(1920.0, true, true, [(300.0, 100.0)].into_iter());
         assert_eq!(snap(&[6.0, 206.0], &guides, 10.0), Some((-6.0, 0.0)));
         assert_eq!(snap(&[296.0, 955.0], &guides, 10.0), Some((4.0, 300.0)));
         assert_eq!(snap(&[500.0], &guides, 10.0), None);

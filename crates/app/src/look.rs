@@ -1,121 +1,198 @@
-//! How RustyObs looks: machine enamel, and rust where something runs. Colours, type, icons, and the few
-//! controls that the interface library does not have.
+//! How RustyObs looks: colours, letters, icons, and the few controls that the interface library does not
+//! have.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::epaint::CornerRadiusF32;
-use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
 
-pub const ENAMEL: Color32 = Color32::from_rgb(0x1F, 0x2E, 0x2C);
-pub const PANEL: Color32 = Color32::from_rgb(0x2A, 0x3C, 0x39);
-pub const RAISED: Color32 = Color32::from_rgb(0x38, 0x50, 0x4B);
-pub const HOVER: Color32 = Color32::from_rgb(0x45, 0x61, 0x5B);
-/// Below the panels: fields, and the room around the canvas.
-pub const SUNK: Color32 = Color32::from_rgb(0x17, 0x23, 0x21);
-pub const BONE: Color32 = Color32::from_rgb(0xEC, 0xE6, 0xD6);
-pub const LICHEN: Color32 = Color32::from_rgb(0x9D, 0xB0, 0xA6);
-pub const RUST: Color32 = Color32::from_rgb(0xC9, 0x56, 0x2B);
-pub const EMBER: Color32 = Color32::from_rgb(0xDB, 0x69, 0x3B);
-pub const GLOW: Color32 = Color32::from_rgb(0xF6, 0xAA, 0x44);
-pub const PATINA: Color32 = Color32::from_rgb(0x6F, 0xB8, 0xA2);
+/// The colours of a theme.
+pub struct Tone {
+    pub name: &'static str,
+    /// Between the docks, and around the canvas.
+    pub window: Color32,
+    pub panel: Color32,
+    pub raised: Color32,
+    pub hover: Color32,
+    /// Below the panels: lists and fields.
+    pub sunk: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    /// Behind what is chosen.
+    pub select: Color32,
+    /// Around what has the focus or is chosen on the canvas.
+    pub line: Color32,
+    pub live: Color32,
+    pub warn: Color32,
+    pub good: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub const TONES: [Tone; 4] = [
+    Tone {
+        name: "Dark",
+        window: rgb(0x1A1C23),
+        panel: rgb(0x262932),
+        raised: rgb(0x3B3F4C),
+        hover: rgb(0x4B5060),
+        sunk: rgb(0x17191F),
+        text: rgb(0xF2F3F6),
+        dim: rgb(0xA6ABB8),
+        select: rgb(0x2C52C2),
+        line: rgb(0x6C92FF),
+        live: rgb(0xCB2A44),
+        warn: rgb(0xF2B134),
+        good: rgb(0x2E9E55),
+    },
+    Tone {
+        name: "Black",
+        window: rgb(0x000000),
+        panel: rgb(0x121317),
+        raised: rgb(0x282B34),
+        hover: rgb(0x3A3E4A),
+        sunk: rgb(0x050507),
+        text: rgb(0xF2F3F6),
+        dim: rgb(0x9CA1AE),
+        select: rgb(0x2C52C2),
+        line: rgb(0x6C92FF),
+        live: rgb(0xCB2A44),
+        warn: rgb(0xF2B134),
+        good: rgb(0x2E9E55),
+    },
+    // Machine enamel, and iron that glows.
+    Tone {
+        name: "Enamel",
+        window: rgb(0x1F2E2C),
+        panel: rgb(0x2A3C39),
+        raised: rgb(0x38504B),
+        hover: rgb(0x45615B),
+        sunk: rgb(0x172321),
+        text: rgb(0xECE6D6),
+        dim: rgb(0x9DB0A6),
+        select: rgb(0x3E7367),
+        line: rgb(0x6FB8A2),
+        live: rgb(0xC9562B),
+        warn: rgb(0xF6AA44),
+        good: rgb(0x3E8E6E),
+    },
+    Tone {
+        name: "Light",
+        window: rgb(0xCDD0D6),
+        panel: rgb(0xEBEDF0),
+        raised: rgb(0xD3D7DE),
+        hover: rgb(0xBFC5D0),
+        sunk: rgb(0xFFFFFF),
+        text: rgb(0x16181D),
+        dim: rgb(0x555B68),
+        select: rgb(0xA9C1FF),
+        line: rgb(0x2F5FE0),
+        live: rgb(0xD23A52),
+        warn: rgb(0x9A6200),
+        good: rgb(0x57BE7D),
+    },
+];
+
+static TONE: AtomicUsize = AtomicUsize::new(0);
+
+/// The theme that is chosen.
+pub fn tone() -> &'static Tone {
+    &TONES[TONE.load(Ordering::Relaxed).min(TONES.len() - 1)]
+}
 
 pub fn numbers(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("numbers".into()))
+    FontId::monospace(size)
 }
 
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-pub fn dress(ctx: &egui::Context) {
+/// The letters. Windows' own are what the user's other programs have.
+pub fn letters(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
-    let all: [(&str, &[u8]); 4] = [
-        ("regular", include_bytes!("../../../assets/fonts/Barlow-Regular.ttf")),
-        ("medium", include_bytes!("../../../assets/fonts/Barlow-Medium.ttf")),
-        ("strong", include_bytes!("../../../assets/fonts/Barlow-SemiBold.ttf")),
-        ("numbers", include_bytes!("../../../assets/fonts/BarlowCondensed-Medium.ttf")),
-    ];
-    for (name, data) in all {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(data)));
-    }
-    // What Barlow lacks, such as Cyrillic or Greek in a window's title, Windows has.
-    let mut others = Vec::new();
-    for file in ["segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] {
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        if let Ok(data) = std::fs::read(std::path::Path::new(&windows).join("Fonts").join(file)) {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let folder = std::path::Path::new(&windows).join("Fonts");
+    // Only the last one is always there. The others have what it lacks, such as Cyrillic in a window's title.
+    for file in ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] {
+        if let Ok(data) = std::fs::read(folder.join(file)) {
             fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(data)));
-            others.push(file.to_owned());
         }
     }
-    for (family, first) in [
-        (FontFamily::Proportional, "medium"),
-        (FontFamily::Monospace, "numbers"),
-        (FontFamily::Name("regular".into()), "regular"),
-        (FontFamily::Name("strong".into()), "strong"),
-        (FontFamily::Name("numbers".into()), "numbers"),
-    ] {
-        fonts.families.insert(family, std::iter::once(first.to_owned()).chain(others.iter().cloned()).collect());
+    fonts.font_data.insert("Barlow".into(), Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Barlow-Medium.ttf"))));
+    for (family, first) in [(FontFamily::Proportional, "segoeui.ttf"), (FontFamily::Monospace, "segoeui.ttf"), (FontFamily::Name("strong".into()), "seguisb.ttf")] {
+        let order = [first, "Barlow", "segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"];
+        let mut there: Vec<String> = Vec::new();
+        for name in order {
+            if fonts.font_data.contains_key(name) && !there.iter().any(|t| t == name) {
+                there.push(name.into());
+            }
+        }
+        fonts.families.insert(family, there);
     }
     ctx.set_fonts(fonts);
+}
+
+/// Puts the theme with this name on.
+pub fn dress(ctx: &egui::Context, theme: &str) {
+    TONE.store(TONES.iter().position(|t| t.name == theme).unwrap_or(0), Ordering::Relaxed);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(style);
 }
 
 fn style(style: &mut egui::Style) {
+    let t = tone();
     style.text_styles = [
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(12.5, FontFamily::Name("regular".into()))),
-        (TextStyle::Heading, strong(16.0)),
-        (TextStyle::Monospace, numbers(15.0)),
+        (TextStyle::Body, FontId::proportional(13.0)),
+        (TextStyle::Button, FontId::proportional(13.0)),
+        (TextStyle::Small, FontId::proportional(12.0)),
+        (TextStyle::Heading, strong(15.0)),
+        (TextStyle::Monospace, FontId::monospace(13.0)),
     ]
     .into();
-    style.drag_value_text_style = TextStyle::Monospace;
     let s = &mut style.spacing;
-    s.item_spacing = vec2(8.0, 6.0);
-    s.button_padding = vec2(10.0, 4.0);
-    s.interact_size = vec2(36.0, 26.0);
-    s.menu_margin = Margin::same(6);
+    s.item_spacing = vec2(6.0, 5.0);
+    s.button_padding = vec2(10.0, 3.0);
+    s.interact_size = vec2(36.0, 24.0);
+    s.menu_margin = Margin::same(5);
     s.slider_rail_height = 4.0;
     s.combo_width = 80.0;
     s.scroll = egui::style::ScrollStyle::thin();
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.5;
     let v = &mut style.visuals;
-    v.dark_mode = true;
-    v.weak_text_color = Some(LICHEN);
-    v.panel_fill = ENAMEL;
-    v.window_fill = PANEL;
-    v.window_stroke = Stroke::new(1.0, HOVER);
-    v.window_corner_radius = CornerRadius::same(5);
-    v.menu_corner_radius = CornerRadius::same(5);
-    v.extreme_bg_color = SUNK;
-    v.faint_bg_color = PANEL;
-    v.hyperlink_color = PATINA;
-    v.warn_fg_color = GLOW;
-    v.error_fg_color = GLOW;
-    v.selection.bg_fill = Color32::from_rgb(0x3E, 0x73, 0x67);
-    v.selection.stroke = Stroke::new(1.0, BONE);
-    v.text_cursor.stroke = Stroke::new(1.5, PATINA);
+    v.dark_mode = t.window.r() < 128;
+    v.weak_text_color = Some(t.dim);
+    v.panel_fill = t.window;
+    v.window_fill = t.panel;
+    v.window_stroke = Stroke::new(1.0, t.hover);
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(4);
+    v.extreme_bg_color = t.sunk;
+    v.faint_bg_color = t.panel;
+    v.hyperlink_color = t.line;
+    v.warn_fg_color = t.warn;
+    v.error_fg_color = t.warn;
+    v.selection.bg_fill = t.select;
+    v.selection.stroke = Stroke::new(1.0, t.text);
+    v.text_cursor.stroke = Stroke::new(1.5, t.line);
     for (widget, fill, edge) in [
-        (&mut v.widgets.noninteractive, PANEL, Color32::from_rgb(0x36, 0x4B, 0x47)),
-        (&mut v.widgets.inactive, RAISED, Color32::TRANSPARENT),
-        (&mut v.widgets.hovered, HOVER, Color32::TRANSPARENT),
-        (&mut v.widgets.active, HOVER, PATINA),
-        (&mut v.widgets.open, HOVER, Color32::TRANSPARENT),
+        (&mut v.widgets.noninteractive, t.panel, t.raised),
+        (&mut v.widgets.inactive, t.raised, Color32::TRANSPARENT),
+        (&mut v.widgets.hovered, t.hover, Color32::TRANSPARENT),
+        (&mut v.widgets.active, t.hover, t.line),
+        (&mut v.widgets.open, t.hover, Color32::TRANSPARENT),
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
         widget.bg_stroke = Stroke::new(1.0, edge);
-        widget.fg_stroke = Stroke::new(1.0, BONE);
+        widget.fg_stroke = Stroke::new(1.0, t.text);
         widget.corner_radius = CornerRadius::same(4);
         widget.expansion = 0.0;
     }
-}
-
-/// A plate that a part of the window is on.
-pub fn plate() -> Frame {
-    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(10))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,6 +218,13 @@ pub enum Icon {
     More,
     Folder,
     Warning,
+    Close,
+    Up,
+    Down,
+    Filters,
+    Pause,
+    Play,
+    Application,
 }
 
 /// Draws an icon in the middle of `rect`, 16 units large.
@@ -245,69 +329,86 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.0, -2.0), (0.0, 2.0)]);
             filled(&[(-0.9, 3.4), (0.9, 3.4), (0.9, 5.0), (-0.9, 5.0)]);
         }
+        Icon::Close => {
+            line(&[(-3.8, -3.8), (3.8, 3.8)]);
+            line(&[(3.8, -3.8), (-3.8, 3.8)]);
+        }
+        Icon::Up => line(&[(-5.0, 2.5), (0.0, -2.5), (5.0, 2.5)]),
+        Icon::Down => line(&[(-5.0, -2.5), (0.0, 2.5), (5.0, -2.5)]),
+        Icon::Filters => {
+            for (y, knob) in [(-4.5, 2.5), (0.0, -2.5), (4.5, 1.0)] {
+                line(&[(-6.5, y), (6.5, y)]);
+                painter.circle_filled(p(knob, y), 2.2, color);
+            }
+        }
+        Icon::Pause => {
+            filled(&[(-4.5, -5.5), (-1.5, -5.5), (-1.5, 5.5), (-4.5, 5.5)]);
+            filled(&[(1.5, -5.5), (4.5, -5.5), (4.5, 5.5), (1.5, 5.5)]);
+        }
+        Icon::Play => filled(&[(-4.0, -6.0), (6.0, 0.0), (-4.0, 6.0)]),
+        Icon::Application => {
+            for (x, y) in [(-6.0, -6.0), (1.0, -6.0), (-6.0, 1.0), (1.0, 1.0)] {
+                frame(x, y, 5.0, 5.0);
+            }
+        }
     }
 }
 
-/// The mark, as in `assets/logo.svg`, in a square.
-pub fn mark(painter: &Painter, rect: Rect) {
+/// The mark, as in `assets/logo.svg`, in a square on `ground`.
+pub fn mark(painter: &Painter, rect: Rect, ground: Color32) {
+    const RUST: Color32 = rgb(0xC9562B);
     let scale = rect.width() / 256.0;
     let p = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
     painter.add(Shape::convex_polygon(vec![p(120.0, 140.0), p(160.0, 128.0), p(210.0, 212.0), p(163.0, 212.0)], RUST, Stroke::NONE));
     let nut = (0..6).map(|n| (n as f32 * 60.0).to_radians()).map(|a| p(138.0 + 70.0 * a.cos(), 106.0 + 70.0 * a.sin())).collect();
     painter.add(Shape::convex_polygon(nut, RUST, Stroke::NONE));
-    painter.circle_filled(p(138.0, 106.0), 36.0 * scale, ENAMEL);
-    painter.rect_filled(Rect::from_min_max(p(52.0, 45.0), p(90.0, 212.0)), CornerRadiusF32::same(6.0 * scale), BONE);
-    painter.circle_filled(p(138.0, 106.0), 18.0 * scale, GLOW);
+    painter.circle_filled(p(138.0, 106.0), 36.0 * scale, ground);
+    painter.rect_filled(Rect::from_min_max(p(52.0, 45.0), p(90.0, 212.0)), CornerRadiusF32::same(6.0 * scale), rgb(0xECE6D6));
+    painter.circle_filled(p(138.0, 106.0), 18.0 * scale, rgb(0xF6AA44));
 }
 
 /// A button that is only an icon. `tip` says what it does, also to screen readers.
 pub fn icon_button(ui: &mut Ui, what: Icon, tip: &str) -> Response {
-    icon_toggle(ui, what, tip, LICHEN)
+    icon_toggle(ui, what, tip, tone().dim)
 }
 
 pub fn icon_toggle(ui: &mut Ui, what: Icon, tip: &str, color: Color32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     if ui.is_rect_visible(rect) {
         let hot = enabled && (response.hovered() || response.has_focus());
         if hot {
-            ui.painter().rect_filled(rect, CornerRadius::same(4), RAISED);
+            ui.painter().rect_filled(rect, CornerRadius::same(4), tone().raised);
         }
-        let color = if !enabled { color.gamma_multiply(0.4) } else if hot && color == LICHEN { BONE } else { color };
+        let color = if !enabled { color.gamma_multiply(0.4) } else if hot && color == tone().dim { tone().text } else { color };
         icon(ui.painter(), rect, what, color);
     }
     response.on_hover_text(tip)
 }
 
-/// The two large buttons. One that is `on` is rust all over; one that `leads` is too, but calmer.
-pub fn large_button(ui: &mut Ui, width: f32, text: &str, on: bool, leads: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
+/// A button as wide as there is room. `fill`: what it is on, if that is not a button's usual colour.
+pub fn wide_button(ui: &mut Ui, width: f32, text: &str, fill: Option<Color32>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     let hot = enabled && response.hovered();
-    let (fill, ink) = match (enabled, on || leads, hot) {
-        (false, ..) => (RAISED.gamma_multiply(0.6), LICHEN),
-        (_, true, false) => (RUST, Color32::WHITE),
-        (_, true, true) => (EMBER, Color32::WHITE),
-        (_, false, false) => (RAISED, BONE),
-        (_, false, true) => (HOVER, BONE),
+    let ink = if !enabled { tone().dim } else if fill.is_some() { Color32::WHITE } else { tone().text };
+    let ground = match fill {
+        _ if !enabled => tone().raised.gamma_multiply(0.6),
+        Some(fill) => if hot { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill },
+        None => if hot { tone().hover } else { tone().raised },
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), fill);
+    painter.rect_filled(rect, CornerRadius::same(4), ground);
     if response.has_focus() {
-        painter.rect_stroke(rect.expand(2.0), CornerRadius::same(7), Stroke::new(1.5, PATINA), StrokeKind::Middle);
+        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, tone().line), StrokeKind::Inside);
     }
-    let galley = painter.layout_no_wrap(text.into(), strong(16.0), ink);
-    let mark = if on || !leads { 18.0 } else { 0.0 };
-    let from = rect.center() - vec2((galley.size().x + mark) / 2.0, galley.size().y / 2.0);
-    if on {
-        painter.rect_filled(Rect::from_center_size(pos2(from.x + 5.0, rect.center().y), Vec2::splat(10.0)), CornerRadius::same(1), ink);
-    } else if !leads {
-        painter.circle_filled(pos2(from.x + 5.0, rect.center().y), 5.5, if enabled { EMBER } else { ink });
-    }
-    painter.galley(from + vec2(mark, 0.0), galley, ink);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(13.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 8.0);
+    let galley = painter.layout_job(job);
+    painter.galley(Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
+    response
 }
 
 /// A switch.
@@ -321,11 +422,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, name));
     let along = ui.ctx().animate_bool(response.id, *on);
     let radius = rect.height() / 2.0;
-    ui.painter().rect_filled(rect, CornerRadiusF32::same(radius), if *on { PATINA.gamma_multiply(0.8) } else { SUNK });
-    let edge = if response.has_focus() { PATINA } else { HOVER };
+    ui.painter().rect_filled(rect, CornerRadiusF32::same(radius), if *on { tone().select } else { tone().sunk });
+    let edge = if response.has_focus() { tone().line } else { tone().hover };
     ui.painter().rect_stroke(rect, CornerRadiusF32::same(radius), Stroke::new(1.0, edge), StrokeKind::Inside);
     let knob = pos2(egui::lerp(rect.left() + radius..=rect.right() - radius, along), rect.center().y);
-    ui.painter().circle_filled(knob, radius - 4.0, if *on { Color32::WHITE } else { LICHEN });
+    ui.painter().circle_filled(knob, radius - 4.0, if *on { Color32::WHITE } else { tone().dim });
     response
 }
 

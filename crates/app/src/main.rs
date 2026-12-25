@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod feed;
+mod library;
 mod look;
 mod mixer;
 mod record;
@@ -30,11 +31,12 @@ use rusty_win::show::{Brush, Surface};
 use rusty_win::{ask, desk, say};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{StartCause, WindowEvent};
+use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId, WindowLevel};
 
 use crate::stage::Studio;
 use crate::ui::Desk;
@@ -76,6 +78,9 @@ struct Open {
     waiting: Arc<AtomicBool>,
     /// Where the mouse was last.
     pointer: PhysicalPosition<f64>,
+    ctrl: bool,
+    /// Whether it is on top of the others, and fills the display.
+    shown_as: (bool, bool),
     since: Instant,
 }
 
@@ -84,9 +89,9 @@ impl Open {
         let cannot = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
         let home = settings::home();
         let mut notices = Vec::new();
-        let (project, settings) = settings::load(&home, &mut notices)?;
+        let saved = settings::load(&home, &mut notices)?;
         notices.extend(std::env::var(AGAIN).ok());
-        let (begin, (w, h, maximized)) = (desk::begin(), settings.window);
+        let (begin, (w, h, maximized)) = (desk::begin(), saved.0.window);
         let icon = Icon::from_resource(1, None).ok();
         let look = Window::default_attributes().with_title(TITLE).with_visible(false).with_window_icon(icon);
         let look = look.with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(900, 600)).with_maximized(maximized).with_active(begin == Begin::InFront);
@@ -95,8 +100,6 @@ impl Open {
             Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
             _ => return Err("The window cannot be opened.".into()),
         };
-        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-        desk::dress(handle, rgb(look::ENAMEL), rgb(look::BONE));
 
         let graphics = |e| cannot("RustyObs needs a graphics card with Direct3D 11", &say(&e));
         let gpu = Gpu::new().map_err(graphics)?;
@@ -105,7 +108,10 @@ impl Open {
         let brush = Brush::new(&gpu).map_err(graphics)?;
 
         let ctx = egui::Context::default();
-        look::dress(&ctx);
+        look::letters(&ctx);
+        look::dress(&ctx, &saved.0.theme);
+        // The size is a setting, and Ctrl with plus and minus is not one.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let later = proxy.clone();
         ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
         let scale = window.scale_factor() as f32;
@@ -119,13 +125,13 @@ impl Open {
                 _ = new.send_event(Event::Drawn);
             }
         };
-        let studio = Studio::start(&gpu, &project, settings.fps, drawn).map_err(graphics)?;
-        let desk = Desk::new(studio, project, settings, home, handle, notices);
+        let studio = Studio::start(&gpu, &saved.1, saved.2.fps, drawn).map_err(graphics)?;
+        let desk = Desk::new(studio, saved, home, handle, notices);
         window.set_visible(true);
         if begin == Begin::Minimized {
             window.set_minimized(true);
         }
-        Ok(Self { window, gpu, surface, brush, textures: Default::default(), ctx, state, desk, waiting, pointer: Default::default(), since: Instant::now() })
+        Ok(Self { window, gpu, surface, brush, textures: Default::default(), ctx, state, desk, waiting, pointer: Default::default(), since: Instant::now(), ctrl: false, shown_as: (false, false) })
     }
 
     fn seen(&self) -> bool {
@@ -139,8 +145,14 @@ impl Open {
         self.state.handle_platform_output(&self.window, std::mem::take(&mut out.platform_output));
         let (surface, brush) = (&mut self.surface, &mut self.brush);
         let size = surface.size();
-        let background = egui::Rgba::from(look::ENAMEL).to_array();
+        let background = egui::Rgba::from(look::tone().window).to_array();
         let drawn = self.textures.draw(&self.gpu, &self.ctx, out, size, &self.desk.pictures, |scale, pieces| surface.draw(brush, background, scale, pieces));
+        let wanted = (self.desk.prefs.on_top, self.desk.full_screen);
+        if wanted != self.shown_as {
+            self.shown_as = wanted;
+            self.window.set_window_level(if wanted.0 { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+            self.window.set_fullscreen(wanted.1.then_some(Fullscreen::Borderless(None)));
+        }
         if self.desk.closed() {
             self.end(events);
         } else if drawn.is_err() {
@@ -171,9 +183,9 @@ impl Open {
     fn keep_size(&mut self) {
         let size: LogicalSize<u32> = self.window.inner_size().to_logical(self.window.scale_factor());
         let (maximized, seen) = (self.window.is_maximized(), self.seen());
-        let window = &mut self.desk.settings.window;
+        let window = &mut self.desk.prefs.window;
         window.2 = maximized;
-        if !maximized && seen {
+        if !maximized && seen && !self.desk.full_screen {
             (window.0, window.1) = (size.width, size.height);
         }
     }
@@ -259,6 +271,8 @@ impl ApplicationHandler<Event> for App {
                 _ = open.state.on_window_event(&open.window, &WindowEvent::CursorMoved { device_id, position: open.pointer });
             }
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
+            WindowEvent::ModifiersChanged(held) => open.ctrl = held.state().control_key(),
+            WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, physical_key: PhysicalKey::Code(KeyCode::KeyV), repeat: false, .. }, .. } => open.desk.pasting |= open.ctrl,
             _ => {}
         }
         if answer.repaint {
