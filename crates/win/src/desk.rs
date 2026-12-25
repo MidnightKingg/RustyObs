@@ -106,7 +106,9 @@ fn program(process: u32) -> Option<String> {
 /// The window of `program` with this title or, since titles change with what is open, any of its windows.
 pub fn find_window(list: &[Window], program: &str, title: &str) -> Option<isize> {
     let mut same = list.iter().filter(|w| w.program.eq_ignore_ascii_case(program));
-    same.clone().find(|w| w.title == title).or_else(|| same.next()).map(|w| w.handle)
+    // Of apps from the store, Windows only says that they are in its frame: another would be another app.
+    let frame = program.eq_ignore_ascii_case("ApplicationFrameHost.exe");
+    same.clone().find(|w| w.title == title).or_else(|| same.next().filter(|_| !frame)).map(|w| w.handle)
 }
 
 pub fn display_is_there(handle: isize) -> bool {
@@ -135,9 +137,13 @@ pub fn hide_from_capture(handle: isize, hide: bool) {
 
 /// Whether this is the first RustyObs with this `name`; it is until it ends.
 pub fn only_one(name: &str) -> bool {
-    let first = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) };
-    // The handle is kept: Windows closes it with the program.
-    first.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+    let Ok(first) = (unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }) else { return false };
+    let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if taken {
+        // Kept, it would still be there once the other has ended. The first one's is closed by Windows.
+        _ = unsafe { CloseHandle(first) };
+    }
+    !taken
 }
 
 /// How the window should begin, as a shortcut or another program asks for it.
@@ -183,6 +189,9 @@ mod tests {
         assert_eq!(find_window(&list, "Game.exe", "Level 1"), Some(2));
         assert_eq!(find_window(&list, "game.exe", "Level 9"), Some(1));
         assert_eq!(find_window(&list, "gone.exe", "Level 1"), None);
+        let apps = [window(4, "ApplicationFrameHost.exe", "Mail"), window(5, "ApplicationFrameHost.exe", "Calculator")];
+        assert_eq!(find_window(&apps, "ApplicationFrameHost.exe", "Calculator"), Some(5));
+        assert_eq!(find_window(&apps[..1], "ApplicationFrameHost.exe", "Calculator"), None, "mail is nobody's business");
     }
 
     #[test]

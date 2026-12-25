@@ -1,6 +1,7 @@
 //! Displays and windows, captured by Windows itself (Windows.Graphics.Capture).
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rusty_core::project::Size;
 use windows::Foundation::TypedEventHandler;
@@ -30,6 +31,8 @@ pub enum Target {
 #[derive(Default)]
 struct Shared {
     latest: Mutex<Option<Picture>>,
+    /// How large it is now, if that is more than the pictures of the pool.
+    outgrown: Mutex<Option<SizeInt32>>,
 }
 
 /// Captures until it is dropped.
@@ -42,11 +45,26 @@ pub struct Capture {
 
 unsafe impl Send for Capture {}
 
-struct Free<T>(T);
-unsafe impl<T> Send for Free<T> {}
-
 impl Capture {
+    /// Waits a moment for the first picture, so that nothing blinks where another capture was.
     pub fn start(gpu: &Gpu, target: Target, cursor: bool) -> Result<Self> {
+        let mut size = None;
+        loop {
+            let this = Self::open(gpu, target, cursor, size)?;
+            let until = Instant::now() + Duration::from_millis(100);
+            // One that is minimized has none.
+            while this.picture().is_none() && this.outgrown().is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // Windows does not always say at first how large it is.
+            match this.outgrown() {
+                Some(larger) if size.is_none() => size = Some(larger),
+                _ => return Ok(this),
+            }
+        }
+    }
+
+    fn open(gpu: &Gpu, target: Target, cursor: bool, size: Option<SizeInt32>) -> Result<Self> {
         com();
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = unsafe {
@@ -57,31 +75,27 @@ impl Capture {
         };
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&gpu.device().cast::<IDXGIDevice>()?)? }.cast()?;
         let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let first = item.Size()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 2, first)?;
+        let size = size.map_or_else(|| item.Size(), Ok)?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         _ = session.SetIsCursorCaptureEnabled(cursor);
         // The yellow line around it; Windows 10 always draws it.
         _ = session.SetIsBorderRequired(false);
         let shared = Arc::new(Shared::default());
-        let (gpu, device, hears, made) = (gpu.clone(), Free(device), shared.clone(), Mutex::new(first));
+        let (gpu, hears) = (gpu.clone(), shared.clone());
         pool.FrameArrived(&TypedEventHandler::new(move |pool: Ref<Direct3D11CaptureFramePool>, _| {
-            let device = &device;
-            let pool = pool.ok()?;
-            // How large the pool's pictures are.
-            let mut size = made.lock().unwrap();
-            let frame = pool.TryGetNextFrame()?;
+            let frame = pool.ok()?.TryGetNextFrame()?;
             let now = frame.ContentSize()?;
-            let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
-            // What is larger than the pool's pictures is cut off in this one, and right in the next.
-            let seen = (now.Width.min(size.Width).max(1) as u32, now.Height.min(size.Height).max(1) as u32);
-            hears.keep(&gpu, &texture, seen)?;
-            frame.Close()?;
-            if (now.Width, now.Height) != (size.Width, size.Height) && now.Width > 0 && now.Height > 0 {
-                *size = SizeInt32 { Width: now.Width, Height: now.Height };
-                pool.Recreate(&device.0, format, 2, *size)?;
+            if now.Width > size.Width || now.Height > size.Height {
+                // Larger than the pool's pictures: this one is cut off. The pool could be made anew here, but
+                // that can lock up with a capture that is opened or closed at the same time, and what is not
+                // drawn again stays cut off. So all of it is opened anew: `ended`.
+                *hears.outgrown.lock().unwrap() = Some(now);
+            } else {
+                let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
+                hears.keep(&gpu, &texture, (now.Width.max(1) as u32, now.Height.max(1) as u32))?;
             }
-            Ok(())
+            frame.Close()
         }))?;
         session.StartCapture()?;
         Ok(Self { pool, session, shared, target })
@@ -92,13 +106,18 @@ impl Capture {
         self.shared.latest.lock().unwrap().clone()
     }
 
-    /// The window was closed, or the display is gone.
+    fn outgrown(&self) -> Option<SizeInt32> {
+        *self.shared.outgrown.lock().unwrap()
+    }
+
+    /// The window was closed, the display is gone, or it has become larger: it has to be opened anew.
     pub fn ended(&self) -> bool {
         // Asked, not told: Windows has an event for it, which does not come to a thread without messages.
-        match self.target {
-            Target::Display(handle) => !desk::display_is_there(handle),
-            Target::Window(handle) => !desk::window_is_there(handle),
-        }
+        let there = match self.target {
+            Target::Display(handle) => desk::display_is_there(handle),
+            Target::Window(handle) => desk::window_is_there(handle),
+        };
+        !there || self.outgrown().is_some()
     }
 }
 
@@ -130,12 +149,54 @@ impl Shared {
 mod tests {
     use super::*;
 
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    fn window() -> HWND {
+        unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -30_000, -30_000, 64, 64, None, None, None, None).unwrap() }
+    }
+
+    fn resize(window: HWND, wide: i32, high: i32) {
+        unsafe { SetWindowPos(window, None, 0, 0, wide, high, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER).unwrap() };
+    }
+
+    #[test]
+    #[ignore = "opens a window for a moment, beside all displays"]
+    fn a_window_that_grows_is_captured_whole() {
+        let (gpu, window) = (Gpu::new().unwrap(), window());
+        let target = Target::Window(window.0 as isize);
+        let small = Capture::start(&gpu, target, false).unwrap();
+        assert_eq!(small.picture().unwrap().size, (64, 64));
+        resize(window, 300, 200);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !small.ended() {
+            assert!(Instant::now() < until, "nobody says that it has grown");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(small.picture().unwrap().size, (64, 64), "a part is not taken for the whole");
+        assert_eq!(Capture::start(&gpu, target, false).unwrap().picture().unwrap().size, (300, 200));
+        // One is opened and closed all the time while the other changes its size: that must not lock up.
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut kept = Capture::start(&gpu, target, false).unwrap();
+        for n in 0.. {
+            if Instant::now() > until {
+                break;
+            }
+            resize(window, 100 + n * 37 % 500, 100 + n * 53 % 400);
+            drop(Capture::start(&gpu, target, false).unwrap());
+            if kept.ended() {
+                kept = Capture::start(&gpu, target, false).unwrap();
+            }
+        }
+        unsafe { DestroyWindow(window).unwrap() };
+    }
+
     /// Looks at the size only.
     #[test]
     #[ignore = "opens a window for a moment, beside all displays"]
     fn a_window_that_was_closed_has_ended() {
-        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE};
-        let window = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -30_000, -30_000, 64, 64, None, None, None, None).unwrap() };
+        let window = window();
         let capture = Capture::start(&Gpu::new().unwrap(), Target::Window(window.0 as isize), false).unwrap();
         assert!(!capture.ended());
         unsafe { DestroyWindow(window).unwrap() };

@@ -137,9 +137,19 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
         let mut open = HashMap::new();
         let mut changed = false;
         for input in project.inputs.iter().filter(|i| !i.source.is_sound()) {
-            let kept = old.get(&input.id).filter(|live| live.source == input.source && !live.stale());
-            changed |= kept.is_none();
-            open.insert(input.id, kept.cloned().unwrap_or_else(|| Arc::new(Live::open(gpu, &input.source))));
+            let had = old.get(&input.id).filter(|live| live.source == input.source);
+            let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
+                let new = Arc::new(Live::open(gpu, &input.source));
+                match had {
+                    // Another program writes the picture just now. The old one is shown until it is done.
+                    Some(had) if matches!((&had.kind, &new.kind), (Kind::Still(_), Kind::Missing(_))) => had.clone(),
+                    _ => {
+                        changed = true;
+                        new
+                    }
+                }
+            });
+            open.insert(input.id, live);
         }
         if changed || open.len() != old.len() {
             *out.lock().unwrap() = Arc::new(open);
@@ -152,5 +162,38 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_is_being_written_stays_as_it_was() {
+        let bmp = |wide: u8| [&b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0"[..], &[wide, 0, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0], &[0; 24], &[255; 64][..usize::from(wide) * 4]].concat();
+        let file = std::env::temp_dir().join(format!("rustyobs-cover-{}.bmp", std::process::id()));
+        std::fs::write(&file, bmp(2)).unwrap();
+        let mut project = Project::new((64, 36));
+        project.add_input(Source::Picture { file: file.clone() }, project.whole()).unwrap();
+        let sources = Sources::start(&Gpu::new().unwrap());
+        sources.follow(Arc::new(project));
+        let wide = || sources.open().values().next().and_then(|live| if let Look::Picture(p) = live.look() { Some(p.size.0) } else { None });
+        let becomes = |what: u32| {
+            let until = Instant::now() + Duration::from_secs(3);
+            while wide() != Some(what) {
+                assert!(Instant::now() < until, "it is {:?} and not {what}", wide());
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        becomes(2);
+        std::fs::write(&file, b"BM").unwrap();
+        for _ in 0..60 {
+            thread::sleep(Duration::from_millis(10));
+            assert_eq!(wide(), Some(2));
+        }
+        std::fs::write(&file, bmp(3)).unwrap();
+        becomes(3);
+        std::fs::remove_file(file).unwrap();
     }
 }

@@ -17,8 +17,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+    WICBitmapTransformFlipHorizontal, WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0, WICBitmapTransformRotate90, WICBitmapTransformRotate180,
+    WICBitmapTransformRotate270, WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{Error, HSTRING, Interface, Result};
 use windows_numerics::Vector2;
@@ -29,6 +32,27 @@ use crate::gpu::{Gpu, Picture};
 /// The largest side Direct3D 11 takes.
 const LARGEST: u32 = 16_384;
 
+/// How a photo has to be turned to stand upright: cameras do not turn the picture, but say how they were
+/// held.
+fn turn(photo: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
+    let held = || unsafe {
+        let mut value = PROPVARIANT::default();
+        photo.GetMetadataQueryReader()?.GetMetadataByName(windows::core::w!("System.Photo.Orientation"), &mut value)?;
+        u16::try_from(&value)
+    };
+    // First mirrored, then turned.
+    match held().unwrap_or(1) {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        6 => WICBitmapTransformRotate90,
+        7 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0,
+    }
+}
+
 /// Reads the first picture of a file, blue first; with `only_size`, nothing but how large it is.
 fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
     com();
@@ -36,8 +60,13 @@ fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(file), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let first = decoder.GetFrame(0)?;
+        let turn = turn(&first);
         let mut size = (0, 0);
         first.GetSize(&mut size.0, &mut size.1)?;
+        let on_its_side = turn.0 & WICBitmapTransformRotate90.0 != 0;
+        if on_its_side {
+            size = (size.1, size.0);
+        }
         if size.0.max(size.1) > LARGEST || size.0.min(size.1) == 0 {
             return Err(Error::new(E_FAIL, format!("the picture is {}×{}, more than {LARGEST} on a side", size.0, size.1)));
         }
@@ -47,7 +76,14 @@ fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
         let converter = factory.CreateFormatConverter()?;
         converter.Initialize(&first, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
-        converter.CopyPixels(std::ptr::null(), size.0 * 4, &mut pixels)?;
+        if turn == WICBitmapTransformRotate0 {
+            converter.CopyPixels(std::ptr::null(), size.0 * 4, &mut pixels)?;
+        } else {
+            let turner = factory.CreateBitmapFlipRotator()?;
+            // Read whole first: turned, it would be read anew for each row.
+            turner.Initialize(&factory.CreateBitmapFromSource(&converter, WICBitmapCacheOnLoad)?, turn)?;
+            turner.CopyPixels(std::ptr::null(), size.0 * 4, &mut pixels)?;
+        }
         Ok((size, pixels))
     }
 }
@@ -183,6 +219,23 @@ mod tests {
         bmp.extend([0, 0, 255, 255, 255, 0, 0, 255]);
         std::fs::write(&file, bmp).unwrap();
         assert_eq!(picture(&gpu, &file).unwrap().size, (2, 1));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_photo_stands_upright() {
+        let file = std::env::temp_dir().join(format!("rusty-win-photo-{}.tif", std::process::id()));
+        // Two by two grey pixels, and how the camera was held.
+        for (held, upright) in [(1, [0, 85, 170, 255]), (2, [85, 0, 255, 170]), (3, [255, 170, 85, 0]), (4, [170, 255, 0, 85]), (5, [0, 170, 85, 255]), (6, [170, 0, 255, 85]), (7, [255, 85, 170, 0]), (8, [85, 255, 0, 170])] {
+            let mut tiff = b"II*\0\x08\0\0\0\x0A\0".to_vec();
+            for (tag, value) in [(256u16, 2u32), (257, 2), (258, 8), (259, 1), (262, 1), (273, 134), (274, held), (277, 1), (278, 2), (279, 4)] {
+                tiff.extend([&tag.to_le_bytes()[..], &[3, 0, 1, 0, 0, 0], &value.to_le_bytes()].concat());
+            }
+            tiff.extend([0, 0, 0, 0, 0, 85, 170, 255]);
+            std::fs::write(&file, tiff).unwrap();
+            let (size, pixels) = decode(&file, false).unwrap();
+            assert_eq!((size, pixels.chunks(4).map(|p| p[0]).collect::<Vec<_>>()), ((2, 2), upright.to_vec()), "held {held}");
+        }
         std::fs::remove_file(file).unwrap();
     }
 

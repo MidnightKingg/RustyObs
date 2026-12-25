@@ -27,7 +27,11 @@ pub fn say(e: &Error) -> String {
 
 /// COM for the thread it is made on.
 pub(crate) fn com() {
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
+    // For as long as the program runs: once the last thread with COM has ended, Windows takes its libraries
+    // out of memory, also the one for captures while a thread of its own is still in it.
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
     // Already started in another way is as good.
     _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 }

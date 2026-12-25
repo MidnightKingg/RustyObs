@@ -41,7 +41,11 @@ impl Gpu {
 
     fn on(kind: D3D_DRIVER_TYPE) -> Result<Self> {
         let (mut device, mut context) = (None, None);
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if kind != D3D_DRIVER_TYPE_WARP {
+            // The processor has no encoder to share pictures with, and refuses this.
+            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        }
         let levels = [D3D_FEATURE_LEVEL_11_0];
         unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))? };
         let (device, context) = (device.ok_or_else(Error::empty)?, context.ok_or_else(Error::empty)?);
@@ -267,4 +271,17 @@ pub(crate) fn over(gpu: &Gpu) -> Result<ID3D11BlendState> {
     let mut state = None;
     unsafe { gpu.device().CreateBlendState(&desc, Some(&mut state))? };
     state.ok_or_else(Error::empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_processor_does_where_there_is_no_card() {
+        let gpu = Gpu::on(D3D_DRIVER_TYPE_WARP).unwrap();
+        let canvas = gpu.canvas((64, 36)).unwrap();
+        crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty()).unwrap();
+        assert_eq!(gpu.read(&canvas).unwrap().len(), 64 * 36 * 4);
+    }
 }
