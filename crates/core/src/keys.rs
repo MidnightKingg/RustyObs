@@ -1,0 +1,174 @@
+//! Hotkeys: which keys do what, also while another program is in front.
+
+use serde::{Deserialize, Serialize};
+
+use crate::project::Id;
+
+/// The keys that are held with another one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Held {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+impl Held {
+    fn all(self) -> [bool; 4] {
+        [self.ctrl, self.alt, self.shift, self.win]
+    }
+
+    fn count(self) -> usize {
+        self.all().into_iter().filter(|h| *h).count()
+    }
+
+    fn is_in(self, held: Self) -> bool {
+        self.all().into_iter().zip(held.all()).all(|(wanted, there)| there || !wanted)
+    }
+}
+
+/// Keys that are pressed together.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Combo {
+    /// Windows' number for it. The buttons of the mouse have one too.
+    pub key: u16,
+    #[serde(flatten)]
+    pub held: Held,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    StartStream,
+    StopStream,
+    StartRecording,
+    StopRecording,
+    Pause,
+    Unpause,
+    SplitFile,
+    AddChapter,
+    StartReplay,
+    StopReplay,
+    SaveReplay,
+    StartStudioMode,
+    StopStudioMode,
+    Transition,
+    Screenshot,
+    ScreenshotSource,
+    ResetStats,
+    /// One of the quick transitions.
+    Quick(Id),
+    Scene(Id),
+    /// A source in a scene.
+    Show(Id),
+    Hide(Id),
+    Mute(Id),
+    Unmute(Id),
+    /// As long as it is held.
+    PushToMute(Id),
+    PushToTalk(Id),
+}
+
+impl Act {
+    /// Those that belong to no scene and no source.
+    pub const GENERAL: [Self; 17] = [
+        Self::StartStream,
+        Self::StopStream,
+        Self::StartRecording,
+        Self::StopRecording,
+        Self::Pause,
+        Self::Unpause,
+        Self::SplitFile,
+        Self::AddChapter,
+        Self::StartReplay,
+        Self::StopReplay,
+        Self::SaveReplay,
+        Self::StartStudioMode,
+        Self::StopStudioMode,
+        Self::Transition,
+        Self::Screenshot,
+        Self::ScreenshotSource,
+        Self::ResetStats,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StartStream => "Start Streaming",
+            Self::StopStream => "Stop Streaming",
+            Self::StartRecording => "Start Recording",
+            Self::StopRecording => "Stop Recording",
+            Self::Pause => "Pause Recording",
+            Self::Unpause => "Unpause Recording",
+            Self::SplitFile => "Split Recording File",
+            Self::AddChapter => "Add Chapter Marker",
+            Self::StartReplay => "Start Replay Buffer",
+            Self::StopReplay => "Stop Replay Buffer",
+            Self::SaveReplay => "Save Replay",
+            Self::StartStudioMode => "Enable Studio Mode",
+            Self::StopStudioMode => "Disable Studio Mode",
+            Self::Transition => "Transition",
+            Self::Screenshot => "Screenshot Output",
+            Self::ScreenshotSource => "Screenshot Selected Source",
+            Self::ResetStats => "Reset Stats",
+            Self::Quick(_) => "Quick Transition",
+            Self::Scene(_) => "Switch to Scene",
+            Self::Show(_) => "Show",
+            Self::Hide(_) => "Hide",
+            Self::Mute(_) => "Mute",
+            Self::Unmute(_) => "Unmute",
+            Self::PushToMute(_) => "Push-to-mute",
+            Self::PushToTalk(_) => "Push-to-talk",
+        }
+    }
+
+    /// What of a scene, a source or a transition it is for.
+    pub fn of(self) -> Option<Id> {
+        match self {
+            Self::Quick(id) | Self::Scene(id) | Self::Show(id) | Self::Hide(id) | Self::Mute(id) | Self::Unmute(id) | Self::PushToMute(id) | Self::PushToTalk(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// One thing that keys do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Hotkey {
+    pub act: Act,
+    pub combo: Combo,
+}
+
+/// What it does that `key` is pressed while others are `held`. More of them may be held, as in a game,
+/// unless there is something else that wants just these.
+pub fn pressed<'a>(all: impl Iterator<Item = &'a Hotkey>, key: u16, held: Held) -> Vec<Act> {
+    let fit: Vec<&Hotkey> = all.filter(|h| h.combo.key == key && h.combo.held.is_in(held)).collect();
+    let most = fit.iter().map(|h| h.combo.held.count()).max();
+    fit.iter().filter(|h| Some(h.combo.held.count()) == most).map(|h| h.act).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_do_what_wants_most_of_them() {
+        let (ctrl, shift) = (Held { ctrl: true, ..Held::default() }, Held { shift: true, ..Held::default() });
+        let both = Held { shift: true, ..ctrl };
+        let hot = |act, key, held| Hotkey { act, combo: Combo { key, held } };
+        let all = [hot(Act::StartStream, 1, ctrl), hot(Act::StopStream, 1, ctrl), hot(Act::Transition, 1, both), hot(Act::PushToTalk(5), 2, Held::default())];
+        let press = |key, held| pressed(all.iter(), key, held);
+        assert_eq!(press(1, ctrl), [Act::StartStream, Act::StopStream], "one key for both");
+        assert_eq!(press(1, both), [Act::Transition]);
+        assert!(press(1, shift).is_empty() && press(3, ctrl).is_empty());
+        assert_eq!(press(2, shift), [Act::PushToTalk(5)], "also while running");
+    }
+
+    #[test]
+    fn a_hotkey_is_saved_as_text() {
+        let hot = Hotkey { act: Act::Scene(3), combo: Combo { key: 0x70, held: Held { ctrl: true, ..Held::default() } } };
+        let text = serde_json::to_string(&hot).unwrap();
+        assert_eq!(text, r#"{"act":{"scene":3},"combo":{"key":112,"ctrl":true,"alt":false,"shift":false,"win":false}}"#);
+        assert_eq!(serde_json::from_str::<Hotkey>(&text).unwrap(), hot);
+        assert_eq!(serde_json::from_str::<Combo>(r#"{"key":7}"#).unwrap(), Combo { key: 7, held: Held::default() });
+    }
+}

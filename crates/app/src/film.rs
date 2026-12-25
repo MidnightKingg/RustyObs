@@ -14,6 +14,8 @@ use rusty_core::{AudioFormat, Codec, Container, Packet, VideoFormat};
 use rusty_win::encode::Settings as Encoding;
 use rusty_win::ffmpeg::{Ffmpeg, Run};
 
+use crate::settings::{Naming, Split};
+
 /// How long FFmpeg may take for what it still has when the recording ends.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -24,6 +26,23 @@ pub struct Take {
     pub file: Container,
     /// Who writes the file if not RustyObs, and what it is told about the pictures.
     pub through: Option<(Arc<Ffmpeg>, Vec<String>)>,
+    /// A bit for each track of sound that is in it.
+    pub tracks: u8,
+    pub naming: Naming,
+    pub split: Split,
+}
+
+impl Default for Take {
+    fn default() -> Self {
+        Self { encoding: Encoding::default(), file: Container::default(), through: None, tracks: 1, naming: Naming::default(), split: Split::default() }
+    }
+}
+
+impl Take {
+    /// What a file that begins now is called, without its ending.
+    pub fn name(&self, before: &str, after: &str) -> String {
+        self.naming.name(before, after, self.encoding.fps, self.encoding.size)
+    }
 }
 
 /// A file that is on the disk, and not only on its way there, after each piece: it has to be there after a
@@ -76,10 +95,10 @@ impl Film {
     }
 
     /// `new`: the empty file that is at `path`.
-    pub fn begin(take: &Take, new: File, path: &Path, video: &VideoFormat, audio: &AudioFormat) -> io::Result<Self> {
+    pub fn begin(take: &Take, new: File, path: &Path, video: &VideoFormat, audio: &[AudioFormat]) -> io::Result<Self> {
         let Some((ffmpeg, picture)) = &take.through else {
             return Ok(match take.file {
-                Container::Mp4 => Self::Mp4(Mp4::new(Lasting(new), vec![Track::Video(video.clone()), Track::Audio(audio.clone())])?),
+                Container::Mp4 => Self::Mp4(Mp4::new(Lasting(new), std::iter::once(Track::Video(video.clone())).chain(audio.iter().cloned().map(Track::Audio)).collect())?),
                 _ => Self::Mkv(Mkv::new(Lasting(new), video, audio)?),
             });
         };
@@ -107,12 +126,21 @@ impl Film {
         Ok(Self::Ffmpeg(Piped { to: Mkv::new(to, video, audio)?, run, file: path.to_owned(), size: (Instant::now(), 0) }))
     }
 
-    /// Track 0 has the pictures, track 1 the sound.
+    /// Track 0 has the pictures, those after it the sounds.
     pub fn push(&mut self, track: usize, packet: Packet) -> io::Result<()> {
         match self {
             Self::Mp4(film) => film.push(track, packet),
             Self::Mkv(film) => film.push(track, packet),
             Self::Ffmpeg(film) => film.to.push(track, packet),
+        }
+    }
+
+    /// Marks in it, if it can have some: when in milliseconds, and their names.
+    pub fn chapters(&mut self) -> Option<&mut Vec<(i64, String)>> {
+        match self {
+            Self::Mp4(film) => Some(&mut film.chapters),
+            Self::Mkv(film) => Some(&mut film.chapters),
+            Self::Ffmpeg(_) => None,
         }
     }
 

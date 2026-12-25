@@ -20,6 +20,7 @@ pub(super) fn icon_of(source: &Source) -> Icon {
         Source::Color { .. } => Icon::Color,
         Source::Desktop { .. } => Icon::Heard,
         Source::Microphone { .. } => Icon::Microphone,
+        Source::Program { .. } => Icon::Application,
     }
 }
 

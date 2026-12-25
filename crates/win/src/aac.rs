@@ -45,7 +45,7 @@ impl Aac {
             let config = vec![0x11, 0x90];
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self { transform, format: AudioFormat { config, bitrate }, given: 0, made: 0 })
+            Ok(Self { transform, format: AudioFormat { name: String::new(), config, bitrate }, given: 0, made: 0 })
         }
     }
 

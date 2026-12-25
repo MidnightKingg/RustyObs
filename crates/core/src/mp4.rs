@@ -7,6 +7,8 @@ use crate::{AudioFormat, Codec, PICTURE_CLOCK, Packet, RATE, VideoFormat};
 
 /// Of the times in the file's head.
 const CLOCK: u32 = 1000;
+/// How much room there is in the head for chapters, which are known at the end.
+const ROOM: usize = 8192;
 
 pub enum Track {
     Video(VideoFormat),
@@ -40,6 +42,10 @@ pub struct Mp4<W: Write + Seek> {
     at: u64,
     /// Where the length of the whole is written at the end.
     lengths: Vec<(u64, Option<usize>)>,
+    /// Marks that players can jump to: when in milliseconds, and their names.
+    pub chapters: Vec<(i64, String)>,
+    /// Where the room for them is.
+    room: u64,
 }
 
 /// A box: its length, its name, and what `fill` puts in it.
@@ -88,7 +94,7 @@ impl<W: Write + Seek> Mp4<W> {
             u32s(b, &[0x200]);
             b.extend(b"isomiso6mp41");
         });
-        let mut lengths = Vec::new();
+        let (mut lengths, mut room) = (Vec::new(), 0);
         boxed(&mut head, b"moov", |b| {
             full(b, b"mvhd", 0, 0, |b| {
                 u32s(b, &[0, 0, CLOCK]);
@@ -99,7 +105,9 @@ impl<W: Write + Seek> Mp4<W> {
             });
             for (n, track) in tracks.iter().enumerate() {
                 boxed(b, b"trak", |b| {
-                    full(b, b"tkhd", 0, 3, |b| {
+                    // Of the sounds the first is on: a player should not play all at once.
+                    let first = tracks[..n].iter().all(|t| matches!(t, Track::Video(_)) != matches!(track, Track::Video(_)));
+                    full(b, b"tkhd", 0, if first { 3 } else { 2 }, |b| {
                         u32s(b, &[0, 0, n as u32 + 1, 0]);
                         lengths.push((b.len() as u64, Some(n)));
                         u32s(b, &[0, 0, 0]);
@@ -119,13 +127,15 @@ impl<W: Write + Seek> Mp4<W> {
                     full(b, b"trex", 0, 0, |b| u32s(b, &[n, 1, 0, 0, 0]));
                 }
             });
+            room = b.len() as u64;
+            boxed(b, b"free", |b| b.extend([0; ROOM - 8]));
         });
         out.write_all(&head)?;
         let tracks = tracks.into_iter().map(|track| {
             let usual = if let Track::Video(v) = &track { PICTURE_CLOCK / v.fps.max(1) } else { 1024 };
             Writing { track, waiting: Vec::new(), usual, end: 0 }
         });
-        Ok(Self { out, tracks: tracks.collect(), pieces: 0, index: Vec::new(), at: head.len() as u64, lengths })
+        Ok(Self { out, tracks: tracks.collect(), pieces: 0, index: Vec::new(), at: head.len() as u64, lengths, chapters: Vec::new(), room })
     }
 
     /// The packets of a track come in the order of their times, which start near 0.
@@ -240,21 +250,56 @@ impl<W: Write + Seek> Mp4<W> {
             self.out.seek(SeekFrom::Start(at))?;
             self.out.write_all(&value.to_be_bytes())?;
         }
+        if !self.chapters.is_empty() {
+            self.out.seek(SeekFrom::Start(self.room))?;
+            self.out.write_all(&marks(&self.chapters))?;
+        }
         self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
         Ok(self.out)
     }
 }
 
+/// The chapters as Nero wrote them, which most players know, and what is left of the room.
+fn marks(chapters: &[(i64, String)]) -> Vec<u8> {
+    let mut list = Vec::new();
+    let mut count = 0u8;
+    for (time, title) in chapters {
+        let title = &title.as_bytes()[..title.floor_char_boundary(255)];
+        if count == u8::MAX || list.len() + title.len() + 64 > ROOM {
+            break;
+        }
+        list.extend((*time as u64 * 10_000).to_be_bytes());
+        list.push(title.len() as u8);
+        list.extend(title);
+        count += 1;
+    }
+    let mut out = Vec::new();
+    boxed(&mut out, b"udta", |b| {
+        full(b, b"chpl", 1, 0, |b| {
+            u32s(b, &[0]);
+            b.push(count);
+            b.extend(list);
+        });
+    });
+    let left = ROOM - out.len() - 8;
+    boxed(&mut out, b"free", |b| b.extend(std::iter::repeat_n(0, left)));
+    out
+}
+
 fn media(b: &mut Vec<u8>, track: &Track) {
     // "und": no language.
     full(b, b"mdhd", 0, 0, |b| u32s(b, &[0, 0, track.clock(), 0, 0x55C4_0000]));
-    let (kind, name): (&[u8; 4], &[u8]) = if matches!(track, Track::Video(_)) { (b"vide", b"Picture\0") } else { (b"soun", b"Sound\0") };
+    let (kind, name) = match track {
+        Track::Video(_) => (b"vide", "Picture"),
+        Track::Audio(a) => (b"soun", if a.name.is_empty() { "Sound" } else { &a.name }),
+    };
     full(b, b"hdlr", 0, 0, |b| {
         u32s(b, &[0]);
         b.extend(kind);
         u32s(b, &[0, 0, 0]);
-        b.extend(name);
+        b.extend(name.as_bytes());
+        b.push(0);
     });
     boxed(b, b"minf", |b| {
         match track {
@@ -337,7 +382,7 @@ mod tests {
 
     fn formats() -> Vec<Track> {
         let video = VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 1000 };
-        vec![Track::Video(video), Track::Audio(AudioFormat { config: vec![0x11, 0x90], bitrate: 160_000 })]
+        vec![Track::Video(video), Track::Audio(AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate: 160_000 })]
     }
 
     fn packet(time: i64, key: bool, data: &[u8]) -> Packet {
@@ -410,6 +455,22 @@ mod tests {
         }
         let foot = int(inside(&file, &["mfra", "mfro"]), 4) as usize;
         assert_eq!(&file[file.len() - foot + 4..file.len() - foot + 8], b"mfra");
+    }
+
+    #[test]
+    fn chapters_have_room_in_the_head() {
+        for count in [2usize, 3000] {
+            let mut file = Mp4::new(Cursor::new(Vec::new()), formats()).unwrap();
+            file.push(0, packet(0, true, &[1])).unwrap();
+            file.chapters = (0..count).map(|n| (n as i64 * 1500, format!("Chapter {n}"))).collect();
+            let file = file.finish().unwrap().into_inner();
+            let moov = inside(&file, &["moov"]);
+            let list = inside(moov, &["udta", "chpl"]);
+            assert_eq!((list[0], usize::from(list[8])), (1, count.min(255)));
+            assert_eq!((&list[9..17], list[17], &list[18..27]), (&0u64.to_be_bytes()[..], 9, &b"Chapter 0"[..]));
+            assert_eq!(&list[27..35], 15_000_000u64.to_be_bytes());
+            assert_eq!(boxes(&file).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["ftyp", "moov", "moof", "mdat", "mfra"]);
+        }
     }
 
     #[test]

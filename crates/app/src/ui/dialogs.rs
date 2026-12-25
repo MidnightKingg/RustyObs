@@ -83,8 +83,9 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 8] {
+fn kinds() -> [Source; 9] {
     [
+        Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
         Source::Color { rgb: [0x5C, 0x8B, 0xFF] },
@@ -235,7 +236,7 @@ impl Desk {
     }
 
     pub(super) fn add_source(&mut self) {
-        let kind = kinds()[3].clone();
+        let kind = kinds()[4].clone();
         self.dialogs.adding = Some(Adding { name: String::new(), kind, old: None, visible: true });
     }
 
@@ -368,6 +369,10 @@ impl Desk {
             Source::Window { cursor, .. } => {
                 let (program, title) = found.windows.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
                 (Source::Window { program, title, cursor: *cursor }, whole)
+            }
+            Source::Program { .. } => {
+                let (program, title) = found.windows.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
+                (Source::Program { program, title }, whole)
             }
             Source::Webcam { .. } => {
                 let (w, h) = (whole.w / 3.0, whole.h / 3.0);

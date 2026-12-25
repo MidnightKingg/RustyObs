@@ -123,22 +123,10 @@ impl Desk {
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
             }
             Source::Window { program, title, cursor } => {
-                let mine = if program.is_empty() { "Choose a window".to_owned() } else { format!("[{program}]: {title}") };
-                choose(ui, "Window", &mine, &mut |ui| {
-                    ui.set_max_width(460.0);
-                    for window in &found.windows {
-                        let label = format!("[{}]: {}", window.program, window.title);
-                        if ui.add(egui::Button::selectable(window.program == *program && window.title == *title, label).truncate()).clicked() {
-                            program.clone_from(&window.program);
-                            title.clone_from(&window.title);
-                        }
-                    }
-                    if found.windows.is_empty() {
-                        ui.label(quiet("No window is open."));
-                    }
-                });
+                choose_window(ui, &found.windows, program, title);
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
             }
+            Source::Program { program, title } => choose_window(ui, &found.windows, program, title),
             Source::Webcam { device } => {
                 let mine = found.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 choose(ui, "Device", mine, &mut |ui| {
@@ -189,6 +177,24 @@ impl Desk {
     }
 }
 
+fn choose_window(ui: &mut Ui, windows: &[rusty_win::desk::Window], program: &mut String, title: &mut String) {
+    let mine = if program.is_empty() { "Choose a window".to_owned() } else { format!("[{program}]: {title}") };
+    let mut list = |ui: &mut Ui| {
+        ui.set_max_width(460.0);
+        for window in windows {
+            let label = format!("[{}]: {}", window.program, window.title);
+            if ui.add(egui::Button::selectable(window.program == *program && window.title == *title, label).truncate()).clicked() {
+                program.clone_from(&window.program);
+                title.clone_from(&window.title);
+            }
+        }
+        if windows.is_empty() {
+            ui.label(quiet("No window is open."));
+        }
+    };
+    field(ui, "Window", |ui| ComboBox::from_id_salt("window").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, &mut list).response);
+}
+
 /// Which device a sound comes from.
 pub(super) fn device_choice(ui: &mut Ui, list: &[rusty_win::sound::Device], device: &mut Option<String>) {
     let mine = match device {
@@ -213,7 +219,7 @@ fn usual(source: &Source) -> Source {
         Source::Text(text) => Source::Text(Text { text: text.text.clone(), ..Text::default() }),
         Source::Color { .. } => Source::Color { rgb: [0x5C, 0x8B, 0xFF] },
         Source::Desktop { .. } | Source::Microphone { .. } => on_device(source, None),
-        Source::Webcam { .. } | Source::Picture { .. } => source.clone(),
+        Source::Webcam { .. } | Source::Picture { .. } | Source::Program { .. } => source.clone(),
     }
 }
 

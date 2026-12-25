@@ -191,7 +191,7 @@ impl Stand {
 
     /// Ends the recording and takes its file away.
     fn over(&mut self) {
-        let file = self.desk.recording.as_ref().unwrap().file.clone();
+        let file = self.desk.recording.as_ref().unwrap().file();
         self.desk.finish();
         std::fs::remove_file(&file).unwrap();
         _ = std::fs::remove_dir(file.parent().unwrap());
@@ -347,7 +347,7 @@ fn closing_asks_while_something_is_recorded() {
     s.wait(2);
     s.click("Stop and Exit");
     assert!(s.desk.closed());
-    let file = s.desk.recording.as_ref().unwrap().file.clone();
+    let file = s.desk.recording.as_ref().unwrap().file();
     s.desk.project.add_scene();
     s.desk.finish();
     s.desk.saver = Saver::new(PathBuf::new());
@@ -1110,7 +1110,7 @@ fn pictures_of_the_window() {
         s.desk.meters.entry(*id).or_default().show_for_test(level);
     }
     s.frame(Some(&to.join("window.ppm")));
-    let file = s.desk.recording.as_ref().unwrap().file.clone();
+    let file = s.desk.recording.as_ref().unwrap().file();
     s.desk.finish();
     std::fs::remove_file(file).unwrap();
 }

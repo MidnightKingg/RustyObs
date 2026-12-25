@@ -5,16 +5,16 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use native_tls::{HandshakeError, TlsConnector};
 use rusty_core::rtmp::{Address, Kind, Publisher};
-use rusty_core::{Codec, PICTURE_CLOCK, RATE, flv};
+use rusty_core::{Codec, flv};
 use rusty_win::encode::Settings;
 
-use crate::feed::{Cue, Item, Ready};
+use crate::feed::{Cue, Item, millis, since};
 use crate::reel::{Kit, Phase, Told, tell};
 
 /// How long a platform may take to answer or to take what it is sent.
@@ -33,23 +33,30 @@ pub struct Goal {
     pub encoding: Settings,
     pub address: Address,
     pub key: String,
+    /// The track of sound that is heard there.
+    pub track: usize,
+    /// By how much viewers see everything later.
+    pub delay: Duration,
 }
 
 pub struct Channel {
     pub id: u64,
     pub status: Told,
     stop: Arc<AtomicBool>,
+    leave: Arc<AtomicBool>,
 }
 
 pub struct Broadcast {
     kit: Kit,
     pub channels: Vec<Channel>,
     pub since: Instant,
+    /// Since when it only sends what viewers have not seen yet.
+    pub leaving: Option<Instant>,
 }
 
 impl Broadcast {
     pub fn start(kit: Kit, goals: Vec<Goal>) -> Self {
-        let mut this = Self { kit, channels: Vec::new(), since: Instant::now() };
+        let mut this = Self { kit, channels: Vec::new(), since: Instant::now(), leaving: None };
         goals.into_iter().for_each(|goal| this.add(goal));
         this
     }
@@ -57,14 +64,20 @@ impl Broadcast {
     /// Goes to one more, or tries again one that had ended.
     pub fn add(&mut self, goal: Goal) {
         self.remove(goal.id);
-        let (status, stop): (Told, Arc<AtomicBool>) = Default::default();
+        let (status, stop, leave): (Told, Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
         tell(&status, |s| s.phase = Phase::Starting);
-        self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone() });
+        self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone(), leave: leave.clone() });
         let kit = self.kit.clone();
-        thread::spawn(move || match kit.reel(&goal.encoding) {
-            Ok((_reel, items)) => Sender { items, goal, status, stop, cue: Cue::default() }.run(),
+        thread::spawn(move || match kit.reel(&goal.encoding, 1 << goal.track) {
+            Ok((_reel, items)) => Sender { items, goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
             Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why))),
         });
+    }
+
+    /// Ends when viewers have seen everything up to now. Dropped, it ends at once.
+    pub fn leave(&mut self) {
+        self.leaving.get_or_insert_with(Instant::now);
+        self.channels.iter().for_each(|c| c.leave.store(true, Ordering::Relaxed));
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -173,7 +186,11 @@ struct Sender {
     goal: Goal,
     status: Told,
     stop: Arc<AtomicBool>,
+    /// Nothing new is sent any more.
+    leave: Arc<AtomicBool>,
     cue: Cue,
+    /// What waits because of the delay, and since when.
+    late: VecDeque<(Instant, Item)>,
 }
 
 enum End {
@@ -199,6 +216,7 @@ struct Tag {
 impl Sender {
     fn run(mut self) {
         let (mut pause, mut was_live) = (Duration::from_secs(1), false);
+        self.gather();
         let trouble = loop {
             let end = match self.connect() {
                 Ok(publisher) => {
@@ -241,6 +259,47 @@ impl Sender {
         Publisher::open(dial(&self.goal.address, &self.stop)?, &self.goal.address, &self.goal.key, self.goal.encoding.codec, PATIENCE)
     }
 
+    /// The next that comes, when it is its time.
+    fn receive(&mut self, patience: Duration) -> Result<Item, RecvTimeoutError> {
+        let (until, delay) = (Instant::now() + patience, self.goal.delay);
+        if delay.is_zero() {
+            return if self.leave.load(Ordering::Relaxed) { Err(RecvTimeoutError::Disconnected) } else { self.items.recv_timeout(patience) };
+        }
+        loop {
+            let ended = self.take_in();
+            let now = Instant::now();
+            let wait = self.late.front().map(|(came, _)| (*came + delay).saturating_duration_since(now));
+            match wait {
+                Some(Duration::ZERO) => return self.late.pop_front().map(|(_, item)| item).ok_or(RecvTimeoutError::Timeout),
+                None if ended => return Err(RecvTimeoutError::Disconnected),
+                _ if now >= until => return Err(RecvTimeoutError::Timeout),
+                _ => thread::sleep(wait.unwrap_or(patience).min(until - now).min(Duration::from_millis(5))),
+            }
+        }
+    }
+
+    /// Lets what has come wait for its time. Returns whether nothing comes any more.
+    fn take_in(&mut self) -> bool {
+        loop {
+            if self.leave.load(Ordering::Relaxed) {
+                return true;
+            }
+            match self.items.try_recv() {
+                Ok(item) => self.late.push_back((Instant::now(), item)),
+                Err(e) => return e == TryRecvError::Disconnected,
+            }
+        }
+    }
+
+    /// With a delay there is nothing to send at first, and no platform waits for long. It connects a moment
+    /// before.
+    fn gather(&mut self) {
+        let before = Duration::from_secs(2);
+        while self.goal.delay > before && !self.stopped() && !self.take_in() && self.late.front().is_none_or(|(came, _)| came.elapsed() + before < self.goal.delay) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits before the next try. What comes meanwhile is not sent.
     fn rest(&mut self, long: Duration) -> Result<(), End> {
         let until = Instant::now() + long;
@@ -248,7 +307,7 @@ impl Sender {
             if self.stopped() {
                 return Err(End::Over);
             }
-            match self.items.recv_timeout(Duration::from_millis(50)) {
+            match self.receive(Duration::from_millis(50)) {
                 Ok(item) => _ = self.cue.next(item).map_err(End::Failed)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(End::Over),
@@ -270,7 +329,7 @@ impl Sender {
 
     fn send_all(&mut self, to: &mut Publisher<Box<dyn Both>>) -> Result<(), End> {
         // What came while it connected is old.
-        while let Ok(item) = self.items.try_recv() {
+        while let Ok(item) = self.receive(Duration::ZERO) {
             self.cue.next(item).map_err(End::Failed)?;
         }
         self.cue.again();
@@ -278,28 +337,30 @@ impl Sender {
         let (mut introduced, mut skipping) = (false, false);
         while !self.stopped() {
             to.listen()?;
-            let mut next = match self.items.recv_timeout(Duration::from_millis(20)) {
+            let mut next = match self.receive(Duration::from_millis(20)) {
                 Ok(item) => Some(item),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             };
             while let Some(item) = next {
-                for ready in self.cue.next(item).map_err(End::Failed)? {
-                    match ready {
-                        Ready::Picture(p) => {
-                            skipping &= !p.key;
-                            if skipping {
-                                tell(&self.status, |s| s.lost += 1);
-                            } else {
-                                pictures.push_back(Tag { time: (p.time * 1000 / i64::from(PICTURE_CLOCK)) as u32, key: p.key, body: flv::video(self.cue.formats.as_ref().map_or(Codec::H264, |(video, _)| video.codec), &p.data, p.key) });
-                            }
-                        }
-                        Ready::Sound(p) => sounds.push_back(Tag { time: (p.time * 1000 / i64::from(RATE)) as u32, key: true, body: flv::audio(&p.data) }),
+                for (track, p) in self.cue.next(item).map_err(End::Failed)? {
+                    let time = millis(track, since(track, p.time, self.cue.start.unwrap_or(p.time))) as u32;
+                    if track > 0 {
+                        sounds.push_back(Tag { time, key: true, body: flv::audio(&p.data) });
+                        continue;
+                    }
+                    skipping &= !p.key;
+                    if skipping {
+                        tell(&self.status, |s| s.lost += 1);
+                    } else {
+                        pictures.push_back(Tag { time, key: p.key, body: flv::video(self.cue.formats.as_ref().map_or(Codec::H264, |(video, _)| video.codec), &p.data, p.key) });
                     }
                 }
-                next = self.items.try_recv().ok();
+                next = self.receive(Duration::ZERO).ok();
             }
-            if let (false, true, Some((video, audio))) = (introduced, self.cue.began(), &self.cue.formats) {
+            if let (false, true, Some((video, audio))) = (introduced, self.cue.start.is_some(), &self.cue.formats)
+                && let Some(audio) = audio.first()
+            {
                 to.send(Kind::Data, 0, &flv::describe(video, audio))?;
                 if let Some(head) = flv::video_header(video) {
                     to.send(Kind::Video, 0, &head)?;
@@ -336,9 +397,10 @@ fn catch_up(pictures: &mut VecDeque<Tag>, skipping: &mut bool) -> u64 {
     pictures.drain(..keep.unwrap_or(pictures.len())).count() as u64
 }
 
-/// The next to be sent: the earlier one, once both are known. One that comes alone does not wait for long.
+/// The next to be sent: the earlier one, once both are known. One that comes alone does not wait for long;
+/// but sound is up to a second late if one of the sounds is put earlier.
 fn in_order(pictures: &mut VecDeque<Tag>, sounds: &mut VecDeque<Tag>) -> Option<(Kind, Tag)> {
-    let alone = |list: &VecDeque<Tag>| list.back().is_some_and(|last| last.time - list[0].time > 500);
+    let alone = |list: &VecDeque<Tag>| list.back().is_some_and(|last| last.time - list[0].time > 1500);
     let picture_first = match (pictures.front(), sounds.front()) {
         (Some(p), Some(s)) => p.time <= s.time,
         (Some(_), None) if alone(pictures) => true,
@@ -362,7 +424,7 @@ mod tests {
         let (mut pictures, mut sounds) = (tags([0, 33, 66], &[0]), tags([0, 21, 42], &[]));
         let sent: Vec<u32> = std::iter::from_fn(|| in_order(&mut pictures, &mut sounds)).map(|(_, tag)| tag.time).collect();
         assert_eq!(sent, [0, 0, 21, 33, 42], "the last picture waits for the sound before it");
-        let mut many = tags((0..30).map(|n| n * 33), &[0]);
+        let mut many = tags((0..50).map(|n| n * 33), &[0]);
         assert!(in_order(&mut many, &mut VecDeque::new()).is_some(), "without any sound it goes on");
     }
 
@@ -381,7 +443,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into() }, status: Told::default(), stop: Arc::default(), cue: Cue::default() }
+        Sender { items: feed.listen(1), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
     }
 
     fn greet(client: &mut TcpStream) {
@@ -397,7 +459,7 @@ mod tests {
         use rusty_core::{AudioFormat, Packet, VideoFormat};
         let feed = Feed::default();
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
-        feed.audio(AudioFormat { config: vec![1, 2], bitrate: 0 });
+        feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
         let sender = sender(&feed, "key", |mut client| {
             greet(&mut client);
             // All answers at once: it does not look at what is asked.
@@ -417,7 +479,7 @@ mod tests {
         // Ten seconds of film each second, 40 MB of it.
         for n in 0..3000i64 {
             feed.send(Item::Picture(Packet { data: vec![0; 70_000].into(), time: n * 1500, key: n % 120 == 0 }));
-            feed.send(Item::Sound(Packet { data: vec![0; 100].into(), time: n * 800, key: true }));
+            feed.sound(0, &Packet { data: vec![0; 100].into(), time: n * 800, key: true });
             thread::sleep(Duration::from_micros(1500));
         }
         let told = status.lock().unwrap().clone();
@@ -445,6 +507,24 @@ mod tests {
         worker.join().unwrap();
         assert!(since.elapsed() < Duration::from_secs(1) && status.lock().unwrap().phase == Phase::Off);
         assert!(!told.recv().unwrap().windows(7).any(|w| w == b"publish"));
+    }
+
+    #[test]
+    fn with_a_delay_everything_comes_later_and_all_of_it() {
+        let feed = Feed::default();
+        let mut sender = sender(&feed, "key", |_| {});
+        sender.goal.delay = Duration::from_millis(300);
+        let begun = Instant::now();
+        (0..3).for_each(|n| feed.send(Item::Picture(rusty_core::Packet { data: [].into(), time: n, key: true })));
+        assert!(sender.receive(Duration::from_millis(20)).is_err_and(|e| e == RecvTimeoutError::Timeout));
+        assert!(matches!(sender.receive(Duration::from_secs(5)), Ok(Item::Picture(p)) if p.time == 0));
+        assert!((300..600).contains(&begun.elapsed().as_millis()));
+        // It should end: what waits still comes, but nothing new.
+        sender.leave.store(true, Ordering::Relaxed);
+        feed.send(Item::Failed(String::new()));
+        let rest: Vec<Item> = std::iter::from_fn(|| sender.receive(Duration::from_secs(5)).ok()).collect();
+        assert!(matches!(&rest[..], [Item::Picture(_), Item::Picture(_)]), "{rest:?}");
+        assert_eq!(sender.receive(Duration::ZERO).err(), Some(RecvTimeoutError::Disconnected));
     }
 
     #[test]

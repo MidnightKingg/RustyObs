@@ -4,6 +4,7 @@ use rusty_core::project::Size;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -89,6 +90,40 @@ fn window(window: HWND) -> Option<Window> {
         }
         Some(Window { handle: window.0 as isize, program: program(process)?, title: String::from_utf16_lossy(&title[..long]) })
     }
+}
+
+/// The process of a window. Of a program that is several, the first, which began the others.
+pub fn process_of(window: isize) -> Option<u32> {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(HWND(window as _), Some(&mut process)) };
+    let all = processes();
+    let mut found = all.iter().find(|p| p.th32ProcessID == process)?;
+    // Not for ever: numbers are used again, so there can be a ring.
+    for _ in 0..16 {
+        let Some(parent) = all.iter().find(|p| p.th32ProcessID == found.th32ParentProcessID && p.szExeFile == found.szExeFile) else { break };
+        found = parent;
+    }
+    Some(found.th32ProcessID)
+}
+
+fn processes() -> Vec<PROCESSENTRY32W> {
+    let mut all = Vec::new();
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut one = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut one);
+        while more.is_ok() {
+            all.push(one);
+            more = Process32NextW(list, &mut one);
+        }
+        _ = CloseHandle(list);
+    }
+    // What is after the end of a name is left from another.
+    for one in &mut all {
+        let long = one.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+        one.szExeFile[long..].fill(0);
+    }
+    all
 }
 
 fn program(process: u32) -> Option<String> {

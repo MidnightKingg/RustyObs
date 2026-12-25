@@ -9,11 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusty_core::project::{Project, Size, Source, write_whole};
+use rusty_core::project::{ALL_TRACKS, Project, Size, Source, write_whole};
 use rusty_core::rtmp::Address;
 use rusty_core::codec::{Recorded, Wish, recorded, streamed};
-use rusty_core::{Codec, Container, Effort, Quality};
+use rusty_core::keys::Hotkey;
+use rusty_core::naming::{USUAL, file_name};
+use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Settings as Encoding};
+use rusty_win::ffmpeg::Ffmpeg;
 use rusty_win::{ask, clock, secret};
 use serde::{Deserialize, Serialize};
 
@@ -218,7 +221,95 @@ impl Destination {
             return Err(format!("{title}: the stream key is missing."));
         }
         let key = secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?;
-        Ok(Goal { id: self.id, encoding, address, key })
+        Ok(Goal { id: self.id, encoding, address, key, track: 0, delay: Duration::ZERO })
+    }
+}
+
+/// One of the tracks that sounds are mixed into.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    /// What players call it in a recording; empty for nothing.
+    pub name: String,
+    /// In thousand bits a second.
+    pub rate: u32,
+}
+
+/// Those that Windows' encoder can make.
+pub const SOUND_RATES: [u32; 4] = [96, 128, 160, 192];
+
+impl Default for Track {
+    fn default() -> Self {
+        Self { name: String::new(), rate: 160 }
+    }
+}
+
+/// What files are called.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Naming {
+    pub pattern: String,
+    pub no_spaces: bool,
+}
+
+impl Default for Naming {
+    fn default() -> Self {
+        Self { pattern: USUAL.into(), no_spaces: false }
+    }
+}
+
+impl Naming {
+    pub fn name(&self, before: &str, after: &str, fps: u32, size: Size) -> String {
+        let parts = [before.trim(), self.pattern.trim(), after.trim()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>();
+        self.tidy(&file_name(&parts.join(" "), clock::date(), fps, size))
+    }
+
+    pub fn tidy(&self, name: &str) -> String {
+        if self.no_spaces { name.replace(' ', "_") } else { name.into() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    #[default]
+    Time,
+    Size,
+    Hand,
+}
+
+/// When a recording goes on in another file.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Split {
+    pub on: bool,
+    pub by: By,
+    pub minutes: u32,
+    pub megabytes: u32,
+}
+
+impl Default for Split {
+    fn default() -> Self {
+        Self { on: false, by: By::Time, minutes: 15, megabytes: 2000 }
+    }
+}
+
+/// The replay buffer.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replays {
+    pub on: bool,
+    pub seconds: u32,
+    /// The most memory it may take.
+    pub megabytes: u32,
+    /// What the names of its files begin and end with.
+    pub prefix: String,
+    pub suffix: String,
+}
+
+impl Default for Replays {
+    fn default() -> Self {
+        Self { on: false, seconds: 20, megabytes: 512, prefix: "Replay".into(), suffix: String::new() }
     }
 }
 
@@ -241,6 +332,19 @@ pub struct Settings {
     pub steady: bool,
     /// From 0 to 100.
     pub quality: u32,
+    pub tracks: [Track; TRACKS],
+    /// Which of them viewers of the stream hear, counted from 0.
+    pub stream_track: usize,
+    /// Which of them are in recordings, a bit for each.
+    pub record_tracks: u8,
+    pub naming: Naming,
+    pub split: Split,
+    pub replay: Replays,
+    /// By how many seconds viewers see everything later; 0 for as soon as it can be.
+    pub delay: u32,
+    /// The id of the device on which the user hears what is monitored; empty for the one Windows uses.
+    pub monitor: String,
+    pub hotkeys: Vec<Hotkey>,
 }
 
 /// What the user set for the program itself, whatever the profile.
@@ -365,7 +469,27 @@ impl Prefs {
 impl Default for Settings {
     fn default() -> Self {
         let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
-        Self { fps: 60, height: 0, destinations: Vec::new(), stream: Coding::default(), folder, record: Coding { rate: 40_000, ..Coding::default() }, file: Container::Mp4, record_stream: false, steady: false, quality: 65 }
+        Self {
+            fps: 60,
+            height: 0,
+            destinations: Vec::new(),
+            stream: Coding::default(),
+            folder,
+            record: Coding { rate: 40_000, ..Coding::default() },
+            file: Container::Mp4,
+            record_stream: false,
+            steady: false,
+            quality: 65,
+            tracks: Default::default(),
+            stream_track: 0,
+            record_tracks: 1,
+            naming: Naming::default(),
+            split: Split::default(),
+            replay: Replays::default(),
+            delay: 0,
+            monitor: String::new(),
+            hotkeys: Vec::new(),
+        }
     }
 }
 
@@ -375,6 +499,20 @@ impl Settings {
         self.fps = self.fps.clamp(10, 240);
         self.quality = self.quality.clamp(20, 95);
         mend_height(&mut self.height);
+        for track in &mut self.tracks {
+            track.rate = SOUND_RATES.into_iter().min_by_key(|r| r.abs_diff(track.rate)).unwrap_or(160);
+        }
+        self.stream_track = self.stream_track.min(TRACKS - 1);
+        self.record_tracks &= ALL_TRACKS;
+        if self.record_tracks == 0 {
+            self.record_tracks = 1;
+        }
+        self.split.minutes = self.split.minutes.clamp(1, 24 * 60);
+        self.split.megabytes = self.split.megabytes.clamp(20, 1_000_000);
+        self.replay.seconds = self.replay.seconds.clamp(1, 6 * 3600);
+        self.replay.megabytes = self.replay.megabytes.clamp(16, 65_536);
+        self.delay = self.delay.min(MOST_DELAY);
+        self.hotkeys.retain(|h| h.act.of().is_none());
         let own = self.destinations.iter_mut().filter_map(|d| if let Way::Own(own) = &mut d.way { Some(own) } else { None });
         for coding in std::iter::once(&mut self.stream).chain(own) {
             coding.mend();
@@ -445,7 +583,8 @@ impl Settings {
         if !platform.takes(coding.codec) {
             return Err(format!("{} does not take {}. Choose another codec for it: Settings, Stream.", destination.title(), coding.codec.name()));
         }
-        destination.goal(self.encoding(&coding, canvas, platform.fps(self.fps)))
+        let goal = destination.goal(self.encoding(&coding, canvas, platform.fps(self.fps)))?;
+        Ok(Goal { track: self.stream_track, delay: Duration::from_secs(self.delay.into()), ..goal })
     }
 
     /// How a recording is made, or why it cannot be.
@@ -480,7 +619,11 @@ impl Settings {
         }
         // As they are, and the same whatever is chosen: FFmpeg does the rest.
         let plain = Encoding { codec: Codec::Raw, size, fps, ..Encoding::default() };
-        Ok(Take { encoding: plain, file: self.file, through: Some((ffmpeg.clone(), picture)) })
+        Ok(self.take(plain, Some((ffmpeg.clone(), picture))))
+    }
+
+    fn take(&self, encoding: Encoding, through: Option<(Arc<Ffmpeg>, Vec<String>)>) -> Take {
+        Take { encoding, file: self.file, through, tracks: self.record_tracks, naming: self.naming.clone(), split: self.split.clone() }
     }
 
     /// A recording of what an encoder makes, as it is.
@@ -496,12 +639,14 @@ impl Settings {
             }
             Some((ffmpeg.clone(), picture))
         };
-        Ok(Take { encoding, file: self.file, through })
+        Ok(self.take(encoding, through))
     }
 }
 
 /// How long a file may be held by another program.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
+/// In seconds. What waits is in memory.
+const MOST_DELAY: u32 = 900;
 
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {

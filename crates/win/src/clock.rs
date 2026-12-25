@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use rusty_core::RATE;
+use rusty_core::naming::{Date, USUAL, file_name};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -37,10 +38,14 @@ pub fn now() -> i64 {
     counter() - start
 }
 
+pub fn date() -> Date {
+    let t = unsafe { GetLocalTime() };
+    Date { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
+}
+
 /// The date and the time of day, as a file name: `2026-01-31 18-05-09`.
 pub fn today() -> String {
-    let t = unsafe { GetLocalTime() };
-    format!("{:04}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    file_name(USUAL, date(), 0, (0, 0))
 }
 
 /// How long this program has kept processors busy, and how much memory it has for itself.

@@ -8,13 +8,14 @@
 use std::collections::VecDeque;
 
 use crate::RATE;
+use crate::project::LATEST;
 
 pub type Frame = [f32; 2];
 
 /// Further off than this, a piece is put where it belongs at once: the device slept, or it is another one.
 const LOST: i64 = RATE as i64 / 20;
-/// What a line keeps at most, if nobody takes it.
-const MOST: usize = RATE as usize * 2;
+/// What a line keeps at most, if nobody takes it: as much as a sound can be put later, and a little more.
+const MOST: usize = RATE as usize * (LATEST as usize / 1000 + 2);
 /// The strongest it is stretched.
 const STRETCH: f64 = 0.004;
 
@@ -52,6 +53,11 @@ pub struct Line {
 impl Line {
     fn end(&self) -> i64 {
         self.start + self.waiting.len() as i64
+    }
+
+    /// How many samples are there.
+    pub fn waits(&self) -> usize {
+        self.waiting.len()
     }
 
     /// `piece` was recorded from position `at` on.
@@ -152,21 +158,40 @@ fn between(four: &[Frame; 4], t: f32) -> Frame {
 pub struct Gain(f32);
 
 impl Gain {
-    /// Adds `block` to `mix` on the way to `target`, and returns how loud its loudest samples are, left
-    /// and right.
-    pub fn add(&mut self, block: &[Frame], target: f32, mix: &mut [Frame]) -> Frame {
+    /// Makes `block` as loud as it should be, on the way to `target`, and returns how loud its loudest
+    /// samples are then, left and right.
+    pub fn apply(&mut self, block: &mut [Frame], target: f32) -> Frame {
         let step = (target - self.0) / block.len().max(1) as f32;
         let mut peak: Frame = [0.0; 2];
-        for (from, to) in block.iter().zip(mix) {
+        for frame in block {
             self.0 += step;
-            for side in 0..2 {
-                let sample = from[side] * self.0;
-                to[side] += sample;
-                peak[side] = peak[side].max(sample.abs());
+            for (sample, peak) in frame.iter_mut().zip(&mut peak) {
+                *sample *= self.0;
+                *peak = peak.max(sample.abs());
             }
         }
         self.0 = target;
         peak
+    }
+}
+
+pub fn add(mix: &mut [Frame], block: &[Frame]) {
+    for (to, from) in mix.iter_mut().zip(block) {
+        (to[0], to[1]) = (to[0] + from[0], to[1] + from[1]);
+    }
+}
+
+/// Left and right as they are wanted: both sides alike, and one of them quieter.
+pub fn set_sides(block: &mut [Frame], balance: f32, mono: bool) {
+    if !mono && balance == 0.5 {
+        return;
+    }
+    let (left, right) = ((2.0 - 2.0 * balance).min(1.0), (2.0 * balance).min(1.0));
+    for [l, r] in block {
+        if mono {
+            (*l, *r) = ((*l + *r) / 2.0, (*l + *r) / 2.0);
+        }
+        (*l, *r) = (*l * left, *r * right);
     }
 }
 
@@ -283,11 +308,33 @@ mod tests {
 
     #[test]
     fn a_new_volume_comes_without_a_step() {
-        let (mut gain, mut mix) = (Gain(1.0), [[0.0; 2]; 480]);
-        let peak = gain.add(&[[1.0, 0.5]; 480], 0.0, &mut mix);
-        assert!(roughest(&mix) < 0.01 && mix[479][0].abs() < 1e-5);
+        let (mut gain, mut block) = (Gain(1.0), [[1.0, 0.5]; 480]);
+        let peak = gain.apply(&mut block, 0.0);
+        assert!(roughest(&block) < 0.01 && block[479][0].abs() < 1e-5);
         assert!(peak[0] > 0.99 && peak[1] < 0.5);
-        assert_eq!(gain.add(&[[1.0; 2]; 480], 0.0, &mut mix), [0.0; 2]);
+        assert_eq!(gain.apply(&mut [[1.0; 2]; 480], 0.0), [0.0; 2]);
+    }
+
+    #[test]
+    fn a_sound_can_be_on_one_side() {
+        let on = |balance, mono| {
+            let mut block = [[1.0, 0.5]];
+            set_sides(&mut block, balance, mono);
+            block[0]
+        };
+        assert_eq!([on(0.5, false), on(0.5, true), on(0.0, false), on(1.0, true), on(0.75, false)], [[1.0, 0.5], [0.75, 0.75], [1.0, 0.0], [0.0, 0.75], [0.5, 0.5]]);
+    }
+
+    #[test]
+    fn a_sound_can_be_put_seconds_later() {
+        let mut line = Line::default();
+        let mut out = [[0.0; 2]; 480];
+        for n in 0..2100i64 {
+            // 20 seconds, the most there can be.
+            line.feed(&[[0.5; 2]; 480], (n + 2000) * 480);
+            line.take((n - 6) * 480, &mut out);
+            assert_eq!(out[240][0], if n >= 2006 { 0.5 } else { 0.0 }, "{n}");
+        }
     }
 
     #[test]

@@ -96,7 +96,7 @@ impl Live {
                 None => Kind::Missing(format!("{program} is not running.")),
             },
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
-            Source::Desktop { .. } | Source::Microphone { .. } => Kind::Missing(String::new()),
+            Source::Desktop { .. } | Source::Microphone { .. } | Source::Program { .. } => Kind::Missing(String::new()),
         };
         Self { source: source.clone(), kind, opened: Instant::now(), written: at }
     }

@@ -6,54 +6,81 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::RATE;
 use rusty_core::effects::Chain;
 use rusty_core::filter::Filter;
-use rusty_core::mix::{Frame, Gain, Line};
-use rusty_core::project::{Id, Project, Source};
+use rusty_core::mix::{Frame, Gain, Line, add, set_sides};
+use rusty_core::project::{Audio, Id, Monitor, Project, Push, Source};
 use rusty_core::transition::{Pace, Program};
+use rusty_core::{AudioFormat, RATE, TRACKS};
 use rusty_win::aac::Aac;
 use rusty_win::clock::{moment, now, sample};
-use rusty_win::sound::{Kind, Listener};
+use rusty_win::sound::{Listener, Player};
 
 use crate::feed::{Feed, Item};
+use crate::settings::Track;
 
 /// What is mixed at once: 10 ms.
 const BLOCK: usize = 480;
 /// How long a sound may take from the device to here. What comes later is not heard.
 const LATE: i64 = RATE as i64 * 60 / 1000;
-/// Of the sound, for streams and recordings alike.
-const BITRATE: u32 = 160_000;
+
+type Block = [Frame; BLOCK];
 
 struct Sound {
     id: Id,
-    device: (Kind, String),
+    source: Source,
     line: Arc<Mutex<Line>>,
     gain: Gain,
     volume: f32,
     /// How much of it before and after the transition that runs.
     heard: (f32, f32),
     filters: Vec<Filter>,
+    audio: Audio,
     chain: Chain,
     listener: Option<Listener>,
+}
+
+/// What is set for all sounds.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Tuning {
+    pub tracks: [Track; TRACKS],
+    /// The device on which the user hears what is monitored; empty for the one that Windows uses.
+    pub monitor: String,
+}
+
+/// A key that is held for a sound, or when it was let go.
+#[derive(Clone, Copy)]
+enum Key {
+    Held,
+    Free(i64),
 }
 
 #[derive(Default)]
 struct Shared {
     sounds: Mutex<Vec<Sound>>,
+    tuning: Mutex<Tuning>,
+    /// Plays what the user monitors, if that is anything, and on which device it should.
+    player: Mutex<Option<(String, Player)>>,
+    /// For push-to-talk, and for push-to-mute.
+    keys: Mutex<HashMap<(Id, bool), Key>>,
     /// How far the transition is, if one runs.
     pace: Mutex<Option<Pace>>,
     feeds: Mutex<Vec<Arc<Feed>>>,
     /// The loudest of each sound since it was last asked.
     levels: Mutex<HashMap<Id, Frame>>,
-    /// Up to where it is mixed.
-    at: AtomicI64,
+    /// How much later than now it is mixed, beside `LATE`: some sounds are put earlier.
+    more: AtomicI64,
     stop: AtomicBool,
 }
 
 pub struct Mixer {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
+}
+
+/// How many samples that is.
+fn samples(millis: impl Into<i64>) -> i64 {
+    millis.into() * i64::from(RATE) / 1000
 }
 
 impl Mixer {
@@ -69,22 +96,44 @@ impl Mixer {
         *self.shared.pace.lock().unwrap() = program.passing.as_ref().map(|p| p.pace);
         let mut old = std::mem::take(&mut *sounds);
         for input in project.sounds() {
-            let device = match &input.source {
-                Source::Desktop { device } => (Kind::Desktop, device.clone().unwrap_or_default()),
-                Source::Microphone { device } => (Kind::Microphone, device.clone().unwrap_or_default()),
-                _ => continue,
-            };
             let volume = if input.muted { 0.0 } else { input.volume };
-            let (heard, filters) = (program.heard(input), input.filters.clone());
-            if let Some(at) = old.iter().position(|s| s.id == input.id && s.device == device) {
-                sounds.push(Sound { volume, heard, filters, ..old.swap_remove(at) });
+            let (heard, filters, audio) = (program.heard(input), input.filters.clone(), input.audio.clone());
+            if let Some(at) = old.iter().position(|s| s.id == input.id && s.source == input.source) {
+                sounds.push(Sound { volume, heard, filters, audio, ..old.swap_remove(at) });
                 continue;
             }
             let line: Arc<Mutex<Line>> = Arc::default();
             let into = line.clone();
-            let listener = Listener::start(device.0, device.1.clone(), move |piece, at| into.lock().unwrap().feed(piece, at));
-            sounds.push(Sound { id: input.id, device, line, gain: Gain::default(), volume, heard, filters, chain: Chain::default(), listener: Some(listener) });
+            let listener = Listener::start(input.source.clone(), move |piece, at| into.lock().unwrap().feed(piece, at));
+            sounds.push(Sound { id: input.id, source: input.source.clone(), line, gain: Gain::default(), volume, heard, filters, audio, chain: Chain::default(), listener: Some(listener) });
         }
+        let first = sounds.iter().map(|s| s.audio.offset).min().unwrap_or(0).min(0);
+        self.shared.more.store(samples(-first), Ordering::Relaxed);
+        let monitored = sounds.iter().any(|s| s.audio.monitor != Monitor::Off);
+        drop(sounds);
+        self.listen_to(monitored);
+    }
+
+    pub fn tune(&self, tuning: Tuning) {
+        *self.shared.tuning.lock().unwrap() = tuning;
+        let monitored = self.shared.player.lock().unwrap().is_some();
+        self.listen_to(monitored);
+    }
+
+    /// Opens the device for what is monitored, or closes it.
+    fn listen_to(&self, monitored: bool) {
+        let device = self.shared.tuning.lock().unwrap().monitor.clone();
+        let mut player = self.shared.player.lock().unwrap();
+        if !monitored {
+            *player = None;
+        } else if player.as_ref().is_none_or(|(on, _)| *on != device) {
+            *player = Some((device.clone(), Player::start(device)));
+        }
+    }
+
+    /// A key for a sound is held, or let go. `mute`: it is the one that makes it silent.
+    pub fn press(&self, id: Id, mute: bool, held: bool) {
+        self.shared.keys.lock().unwrap().insert((id, mute), if held { Key::Held } else { Key::Free(sample(now())) });
     }
 
     /// How loud each sound was since the last time, left and right.
@@ -98,6 +147,11 @@ impl Mixer {
         sounds.iter().filter_map(|s| Some((s.id, s.listener.as_ref()?.trouble()?))).collect()
     }
 
+    /// Why nothing that is monitored can be heard, if so.
+    pub fn monitor_trouble(&self) -> Option<String> {
+        self.shared.player.lock().unwrap().as_ref()?.1.trouble()
+    }
+
     pub fn tap(&self) -> Tap {
         Tap(self.shared.clone())
     }
@@ -106,8 +160,15 @@ impl Mixer {
     #[cfg(test)]
     pub fn fake(&self, id: Id) -> Arc<Mutex<Line>> {
         let line: Arc<Mutex<Line>> = Arc::default();
-        self.shared.sounds.lock().unwrap().push(Sound { id, device: (Kind::Microphone, String::new()), line: line.clone(), gain: Gain::default(), volume: 1.0, heard: (1.0, 1.0), filters: Vec::new(), chain: Chain::default(), listener: None });
+        self.shared.sounds.lock().unwrap().push(Sound { id, source: Source::Microphone { device: None }, line: line.clone(), gain: Gain::default(), volume: 1.0, heard: (1.0, 1.0), filters: Vec::new(), audio: Audio::default(), chain: Chain::default(), listener: None });
         line
+    }
+
+    #[cfg(test)]
+    pub fn change(&self, id: Id, with: impl FnOnce(&mut Audio)) {
+        if let Some(sound) = self.shared.sounds.lock().unwrap().iter_mut().find(|s| s.id == id) {
+            with(&mut sound.audio);
+        }
     }
 }
 
@@ -134,7 +195,7 @@ impl Tap {
     }
 }
 
-/// The encoder, and the position its first sample had.
+/// The encoder of a track, and the position its first sample had.
 struct Encoding {
     aac: Aac,
     from: i64,
@@ -144,74 +205,109 @@ struct Encoding {
 impl Shared {
     fn run(&self) {
         let mut at = sample(now()) - LATE;
-        let mut encoding: Option<Encoding> = None;
+        let mut encoders: [Option<Encoding>; TRACKS] = Default::default();
         while !self.stop.load(Ordering::Relaxed) {
-            let due = sample(now()) - LATE;
+            let late = LATE + self.more.load(Ordering::Relaxed);
+            let due = sample(now()) - late;
             if at + BLOCK as i64 > due {
                 thread::sleep(Duration::from_millis(4));
                 continue;
             }
-            if due - at > i64::from(RATE) {
+            if due - at > i64::from(RATE) * 2 {
                 // The computer slept. What was missed is left out, as the pictures of that time are.
                 at = due - BLOCK as i64;
-                encoding = None;
+                encoders = Default::default();
             }
-            let mix = self.mix(at);
-            self.encode(&mut encoding, at, &mix);
+            let feeds = self.feeds.lock().unwrap().clone();
+            let wanted = (0..TRACKS).filter(|t| feeds.iter().any(|f| f.wants(*t))).fold(0, |all, t| all | 1 << t);
+            let (mixes, own) = self.mix(at, wanted);
+            if let (Some((_, player)), Some(own)) = (&*self.player.lock().unwrap(), own) {
+                player.play(&own, at + BLOCK as i64 + late);
+            }
+            for (track, encoding) in encoders.iter_mut().enumerate() {
+                self.encode(track, encoding, at, &mixes[track], &feeds);
+            }
             at += BLOCK as i64;
-            self.at.store(at, Ordering::Release);
         }
     }
 
-    fn mix(&self, at: i64) -> [Frame; BLOCK] {
-        let mut mix = [[0.0; 2]; BLOCK];
+    /// What each of the tracks that are `wanted` has from `at` on, and what the user hears, if that is
+    /// anything.
+    fn mix(&self, at: i64, wanted: u8) -> ([Block; TRACKS], Option<Block>) {
+        let (mut mixes, mut own) = ([[[0.0; 2]; BLOCK]; TRACKS], None);
         let mut sounds = self.sounds.lock().unwrap();
         // As they came: a filter can go by another sound than its own.
-        let raw: Vec<(Id, [Frame; BLOCK])> = sounds.iter().map(|sound| {
+        let raw: Vec<(Id, Block)> = sounds.iter().map(|sound| {
             let mut block = [[0.0; 2]; BLOCK];
-            sound.line.lock().unwrap().take(at, &mut block);
+            sound.line.lock().unwrap().take(at - samples(sound.audio.offset), &mut block);
             (sound.id, block)
         }).collect();
         // Until the end of this piece.
         let along = self.pace.lock().unwrap().map_or(1.0, |p| p.along(moment(at + BLOCK as i64)));
+        let playing = self.player.lock().unwrap().as_ref().and_then(|(_, p)| p.device());
+        // What is played for the user comes back with all that this device plays.
+        let comes_back = |s: &Sound| playing.is_some() && matches!(s.source, Source::Desktop { .. }) && s.listener.as_ref().and_then(Listener::device) == playing;
+        let twice = sounds.iter().filter(|s| s.volume * s.heard.1 > 0.0 && comes_back(s)).fold(0, |all, s| all | s.audio.tracks);
         let mut levels = self.levels.lock().unwrap();
         for (sound, (_, block)) in sounds.iter_mut().zip(&raw) {
-            let mut block = *block;
+            let (mut block, audio) = (*block, &sound.audio);
             sound.chain.run(&sound.filters, &mut block, |id| raw.iter().find(|(i, _)| *i == id).map(|(_, b)| &b[..]));
+            set_sides(&mut block, audio.balance, audio.mono);
             let heard = sound.heard.0 + (sound.heard.1 - sound.heard.0) * along;
-            let peak = sound.gain.add(&block, sound.volume * heard, &mut mix);
+            let peak = sound.gain.apply(&mut block, if self.is_open(sound.id, audio, at) { sound.volume * heard } else { 0.0 });
             let level = levels.entry(sound.id).or_default();
             *level = [level[0].max(peak[0]), level[1].max(peak[1])];
+            let mut tracks = audio.tracks & wanted;
+            if audio.monitor != Monitor::Off && playing.is_some() && !comes_back(sound) {
+                add(own.get_or_insert([[0.0; 2]; BLOCK]), &block);
+                tracks &= !twice;
+            }
+            if audio.monitor != Monitor::Only {
+                (0..TRACKS).filter(|t| tracks >> t & 1 == 1).for_each(|t| add(&mut mixes[t], &block));
+            }
         }
-        mix
+        (mixes, own)
     }
 
-    fn encode(&self, encoding: &mut Option<Encoding>, at: i64, mix: &[Frame]) {
-        let feeds = self.feeds.lock().unwrap().clone();
+    /// Whether a sound is let through at `at`, by the keys that are held for it.
+    fn is_open(&self, id: Id, audio: &Audio, at: i64) -> bool {
+        let keys = self.keys.lock().unwrap();
+        let held = |mute, push: Push| match keys.get(&(id, mute)) {
+            Some(Key::Held) => true,
+            Some(Key::Free(since)) => at < since + samples(push.delay),
+            None => false,
+        };
+        !(audio.talk.on && !held(false, audio.talk) || audio.hush.on && held(true, audio.hush))
+    }
+
+    fn encode(&self, track: usize, encoding: &mut Option<Encoding>, at: i64, mix: &[Frame], feeds: &[Arc<Feed>]) {
+        let feeds: Vec<Arc<Feed>> = feeds.iter().filter(|f| f.wants(track)).cloned().collect();
         if feeds.is_empty() {
             *encoding = None;
             return;
         }
+        let failed = |e| feeds.iter().for_each(|f| f.send(Item::Failed(format!("The sound cannot be encoded: {}", rusty_win::say(&e)))));
+        let set = self.tuning.lock().unwrap().tracks[track].clone();
         if encoding.is_none() {
-            match Aac::new(BITRATE) {
+            match Aac::new(set.rate * 1000) {
                 Ok(aac) => *encoding = Some(Encoding { aac, from: at, feeds: Vec::new() }),
-                Err(e) => return feeds.iter().for_each(|f| f.send(Item::Failed(format!("The sound cannot be encoded: {}", rusty_win::say(&e))))),
+                Err(e) => return failed(e),
             }
         }
         let Some(Encoding { aac, from, feeds: known }) = encoding else { return };
         for feed in feeds.iter().filter(|f| !known.iter().any(|k| Arc::ptr_eq(k, f))) {
-            feed.audio(aac.format());
+            feed.audio(track, AudioFormat { name: set.name.trim().into(), ..aac.format() });
         }
-        *known = feeds;
+        known.clone_from(&feeds);
         match aac.encode(mix) {
             Ok(packets) => {
                 for mut packet in packets {
                     packet.time += *from;
-                    known.iter().for_each(|f| f.send(Item::Sound(packet.clone())));
+                    feeds.iter().for_each(|f| f.sound(track, &packet));
                 }
             }
             Err(e) => {
-                known.iter().for_each(|f| f.send(Item::Failed(format!("The sound cannot be encoded: {}", rusty_win::say(&e)))));
+                failed(e);
                 *encoding = None;
             }
         }
@@ -241,11 +337,39 @@ mod tests {
         for (line, side) in lines.iter().zip([[0.4, 0.0], [0.0, 0.4]]) {
             line.lock().unwrap().feed(&[side; 48_000 + 960], start);
         }
-        let ends: Vec<Frame> = (0..102).map(|n| mixer.shared.mix(start + n * 480)[479]).collect();
+        let ends: Vec<Frame> = (0..102).map(|n| mixer.shared.mix(start + n * 480, 1).0[0][479]).collect();
         let near = |at: usize, left: f32, right: f32| assert!((ends[at][0] - left).abs() < 0.005 && (ends[at][1] - right).abs() < 0.005, "{at}: {:?}", ends[at]);
         near(0, 0.4, 0.0);
         near(50, 0.2, 0.1);
         near(100, 0.0, 0.2);
         assert!(ends[..101].windows(2).all(|w| w[1][0] <= w[0][0] + 1e-4 && w[1][1] >= w[0][1] - 1e-4), "without steps back");
+    }
+
+    #[test]
+    fn each_sound_goes_where_it_should_and_when() {
+        let mixer = Mixer { shared: Arc::default(), worker: None };
+        let (voice, music) = (mixer.fake(1), mixer.fake(2));
+        mixer.change(1, |a| (a.tracks, a.offset, a.talk) = (0b11, 100, Push { on: true, delay: 50 }));
+        mixer.change(2, |a| (a.tracks, a.balance, a.hush) = (0b10, 0.0, Push { on: true, delay: 0 }));
+        for (line, long) in [(&voice, 48_000), (&music, 48_000)] {
+            line.lock().unwrap().feed(&vec![[0.25; 2]; long], 0);
+        }
+        // The last sample of 10 ms, in the first three tracks. The third is not wanted.
+        let at = |n: i64| {
+            let (mixes, own) = mixer.shared.mix(n * 480, 0b11);
+            assert!(own.is_none(), "nothing is monitored");
+            [0, 1, 2].map(|t: usize| mixes[t][479].map(|v| (v * 100.0).round() as i32))
+        };
+        assert_eq!(at(0), [[0, 0], [25, 0], [0, 0]], "nobody talks, and the music is on the left");
+        mixer.press(1, false, true);
+        assert_eq!(at(5), [[0, 0], [25, 0], [0, 0]], "it comes 100 ms later");
+        assert_eq!(at(12), [[25, 25], [50, 25], [0, 0]]);
+        mixer.press(2, true, true);
+        assert_eq!(at(14), [[25, 25], [25, 25], [0, 0]], "the music is silent as long as its key is held");
+        // Let go at 200 ms: the voice stays for 50 ms.
+        mixer.shared.keys.lock().unwrap().extend([((1, false), Key::Free(20 * 480)), ((2, true), Key::Free(20 * 480))]);
+        assert_eq!(at(22), [[25, 25], [50, 25], [0, 0]]);
+        assert_eq!(at(26), [[0, 0], [25, 0], [0, 0]]);
+        assert_eq!(mixer.levels()[&1], [0.25; 2]);
     }
 }

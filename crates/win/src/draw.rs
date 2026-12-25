@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use rusty_core::project::{Size, Text};
-use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
+use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory,
@@ -17,9 +17,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
     WICBitmapTransformFlipHorizontal, WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0, WICBitmapTransformRotate90, WICBitmapTransformRotate180,
-    WICBitmapTransformRotate270, WICDecodeMetadataCacheOnDemand,
+    WICBitmapEncoderNoCache, WICBitmapTransformRotate270, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -85,6 +85,31 @@ pub(crate) fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
             turner.CopyPixels(std::ptr::null(), size.0 * 4, &mut pixels)?;
         }
         Ok((size, pixels))
+    }
+}
+
+/// Writes a picture as a PNG.
+pub fn save(gpu: &Gpu, picture: &Picture, file: &Path) -> Result<()> {
+    com();
+    let (pixels, wide, high) = gpu.read_texture(&picture.texture, |data, pitch, desc| (data.chunks(pitch).flat_map(|row| &row[..desc.Width as usize * 4]).copied().collect::<Vec<u8>>(), desc.Width, desc.Height))?;
+    let (is, becomes) = if picture.opaque { (GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat24bppBGR) } else { (GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppBGRA) };
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let (mut frame, mut options) = (None, None);
+        encoder.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or_else(Error::empty)?;
+        frame.Initialize(options.as_ref())?;
+        frame.SetSize(wide, high)?;
+        let mut format = becomes;
+        frame.SetPixelFormat(&mut format)?;
+        let source = factory.CreateBitmapFromMemory(wide, high, &is, wide * 4, &pixels)?;
+        frame.WriteSource(&WICConvertBitmapSource(&format, &source)?, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()
     }
 }
 
@@ -205,6 +230,19 @@ mod tests {
         let pixels = gpu.read(&canvas).unwrap();
         let (white, blue) = (pixels.chunks(4).filter(|p| p[..3] == [255; 3]).count(), pixels.chunks(4).filter(|p| p[..3] == [255, 0, 0]).count());
         assert!(white > 100 && blue > white, "{white} and {blue}");
+    }
+
+    #[test]
+    fn a_picture_is_saved_and_read_again() {
+        let gpu = Gpu::new().unwrap();
+        let file = std::env::temp_dir().join(format!("rusty-win-save-{}.png", std::process::id()));
+        // Red, and a green of which half shows through: darkened by as much.
+        let pixels = [0, 0, 255, 255, 0, 128, 0, 128];
+        for (opaque, read) in [(false, pixels), (true, [0, 0, 255, 255, 0, 128, 0, 255])] {
+            save(&gpu, &Picture::from_pixels(&gpu, (2, 1), &pixels, opaque).unwrap(), &file).unwrap();
+            assert_eq!(decode(&file, false).unwrap(), ((2, 1), read.to_vec()), "{opaque}");
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

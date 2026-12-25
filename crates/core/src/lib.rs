@@ -8,9 +8,11 @@ pub mod effects;
 pub mod filter;
 pub mod flv;
 pub mod geometry;
+pub mod keys;
 pub mod mix;
 pub mod mkv;
 pub mod mp4;
+pub mod naming;
 pub mod project;
 pub mod rtmp;
 pub mod transition;
@@ -21,6 +23,9 @@ pub use video::VideoFormat;
 
 /// Sound is this many samples a second everywhere.
 pub const RATE: u32 = 48_000;
+
+/// A recording can have this many tracks of sound beside each other.
+pub const TRACKS: usize = 6;
 
 /// Something an encoder made. Times are in units of the track: 90 000 a second for pictures, `RATE` for
 /// sound.
@@ -40,6 +45,8 @@ pub const PICTURE_CLOCK: u32 = 90_000;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct AudioFormat {
+    /// What players call the track; empty for nothing.
+    pub name: String,
     /// The `AudioSpecificConfig`.
     pub config: Vec<u8>,
     pub bitrate: u32,

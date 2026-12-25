@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::{Filter, Kind};
+use crate::TRACKS;
 use crate::geometry::{Rect, Turned};
+use crate::keys::Hotkey;
 use crate::transition::{LONGEST, Quick, SHORTEST, Timed, Transition, Way};
 
 pub type Id = u32;
@@ -14,6 +16,13 @@ pub type Size = (u32, u32);
 
 /// The loudest an input can be made: 0 dB is 1.
 pub const LOUDEST: f32 = 4.0;
+/// The most a sound can be put earlier and later, in milliseconds.
+pub const EARLIEST: i32 = -950;
+pub const LATEST: i32 = 20_000;
+/// The longest a sound goes on after its key was let go.
+pub const LINGER: u32 = 5000;
+/// A bit for each track of sound.
+pub const ALL_TRACKS: u8 = (1 << TRACKS) - 1;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -29,11 +38,13 @@ pub enum Source {
     /// What the computer plays, on the default device or on this one.
     Desktop { device: Option<String> },
     Microphone { device: Option<String> },
+    /// What one program plays. Found again like a window.
+    Program { program: String, title: String },
 }
 
 impl Source {
     pub fn is_sound(&self) -> bool {
-        matches!(self, Self::Desktop { .. } | Self::Microphone { .. })
+        matches!(self, Self::Desktop { .. } | Self::Microphone { .. } | Self::Program { .. })
     }
 
     /// What one is called until it is given a name.
@@ -47,6 +58,7 @@ impl Source {
             Self::Color { .. } => "Color Source",
             Self::Desktop { .. } => "Audio Output Capture",
             Self::Microphone { .. } => "Audio Input Capture",
+            Self::Program { .. } => "Application Audio Capture",
         }
     }
 }
@@ -69,6 +81,59 @@ impl Default for Text {
     }
 }
 
+/// Whether the user hears a sound on the monitoring device, and whether others do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Monitor {
+    #[default]
+    Off,
+    /// Only the user.
+    Only,
+    Both,
+}
+
+/// Something a sound does while a key is held.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Push {
+    pub on: bool,
+    /// How many milliseconds it goes on after the key is let go.
+    pub delay: u32,
+}
+
+/// Where a sound goes, and when.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Audio {
+    /// The tracks it is in, a bit for each.
+    pub tracks: u8,
+    /// How many milliseconds it is put later.
+    pub offset: i32,
+    /// From 0, only on the left, to 1, only on the right.
+    pub balance: f32,
+    pub mono: bool,
+    pub monitor: Monitor,
+    pub talk: Push,
+    pub hush: Push,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self { tracks: ALL_TRACKS, offset: 0, balance: 0.5, mono: false, monitor: Monitor::Off, talk: Push::default(), hush: Push::default() }
+    }
+}
+
+impl Audio {
+    fn mend(&mut self) {
+        self.tracks &= ALL_TRACKS;
+        self.offset = self.offset.clamp(EARLIEST, LATEST);
+        self.balance = if self.balance.is_finite() { self.balance.clamp(0.0, 1.0) } else { 0.5 };
+        for push in [&mut self.talk, &mut self.hush] {
+            push.delay = push.delay.min(LINGER);
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Input {
     pub id: Id,
@@ -82,6 +147,8 @@ pub struct Input {
     /// A sound that is heard in every scene, and is in none.
     #[serde(default)]
     pub global: bool,
+    #[serde(default)]
+    pub audio: Audio,
     /// In the order they are done.
     #[serde(default)]
     pub filters: Vec<Filter>,
@@ -206,6 +273,9 @@ pub struct Project {
     /// The buttons of the Studio Mode.
     #[serde(default)]
     pub quick: Vec<Quick>,
+    /// Those for something in here. They stay when it is removed: that can be undone.
+    #[serde(default)]
+    pub hotkeys: Vec<Hotkey>,
     /// The highest number given: none is used again, a step to undo may still have it.
     #[serde(default)]
     last: Id,
@@ -213,7 +283,7 @@ pub struct Project {
 
 impl Project {
     pub fn new(canvas: Size) -> Self {
-        let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), last: 1 };
+        let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), hotkeys: Vec::new(), last: 1 };
         new.usual_transitions();
         new
     }
@@ -362,7 +432,7 @@ impl Project {
 
     fn new_input(&mut self, name: &str, source: Source) -> Id {
         let (id, name) = (self.next(), free_name(name, |n| self.inputs.iter().any(|i| i.name == n)));
-        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false, filters: Vec::new() });
+        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false, audio: Audio::default(), filters: Vec::new() });
         id
     }
 
@@ -484,8 +554,8 @@ impl Project {
         self.inputs.iter_mut().filter(|i| i.id == id).for_each(|i| i.name.clone_from(&name));
     }
 
-    /// Takes over what is no step that can be undone: which scene is on, how loud sounds are, and how scenes
-    /// follow each other. An undo while live changes the picture that was edited, not these.
+    /// Takes over what is no step that can be undone: which scene is on, how sounds are heard, how scenes
+    /// follow each other, and hotkeys. An undo while live changes the picture that was edited, not these.
     pub fn keep_from(&mut self, now: &Self) {
         if self.number_of(now.current).is_some() {
             self.current = now.current;
@@ -493,10 +563,12 @@ impl Project {
         for input in &mut self.inputs {
             if let Some(same) = now.input(input.id) {
                 (input.volume, input.muted) = (same.volume, same.muted);
+                input.audio.clone_from(&same.audio);
             }
         }
         self.transitions.clone_from(&now.transitions);
         self.quick.clone_from(&now.quick);
+        self.hotkeys.clone_from(&now.hotkeys);
         (self.transition, self.last) = (now.transition, now.last);
     }
 
@@ -543,6 +615,7 @@ impl Project {
         }
         for input in inputs {
             input.volume = if input.volume.is_finite() { input.volume.clamp(0.0, LOUDEST) } else { 1.0 };
+            input.audio.mend();
             if let Source::Text(text) = &mut input.source {
                 text.size = if text.size.is_finite() { text.size.clamp(4.0, 2000.0) } else { 96.0 };
             }
@@ -554,6 +627,7 @@ impl Project {
         for timed in own.chain(project.quick.iter_mut().map(|q| &mut q.timed)).chain([&mut project.transition]) {
             timed.millis = timed.millis.clamp(SHORTEST, LONGEST);
         }
+        project.hotkeys.retain(|h| h.act.of().is_some_and(|id| seen.contains(&id)));
         project.last = seen.iter().copied().max().unwrap_or(1).max(project.last);
         // 0 is none, and there have to be numbers left for what is new.
         if seen.contains(&0) || project.last > Id::MAX / 2 {

@@ -349,7 +349,7 @@ impl Desk {
         if let Some(recording) = &self.recording {
             let status = recording.status.lock().unwrap().clone();
             if status.phase == Phase::Off {
-                self.last_recording = status.since.map(|_| recording.file.clone());
+                self.last_recording = status.since.map(|_| recording.file());
                 self.recording = None;
                 if let Some(why) = status.trouble {
                     self.notice(why);

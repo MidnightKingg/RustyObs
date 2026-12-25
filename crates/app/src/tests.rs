@@ -17,7 +17,7 @@ use rusty_core::{Codec, Container, Quality};
 use rusty_win::encode::{Backend, Settings};
 
 use crate::film::Take;
-use crate::record::Recording;
+use crate::record::{Recording, Replay};
 use crate::reel::Phase;
 use crate::stage::{Studio, whole};
 use crate::stream::{Broadcast, Goal};
@@ -114,13 +114,13 @@ fn bright([r, g, b]: [u8; 3]) -> bool {
     u32::from(r) * 2 + u32::from(g) * 7 + u32::from(b) >= 1280
 }
 
-/// When the picture turns light and when the sound begins, in milliseconds.
+/// When the picture turns light and when the sound of the first track begins, in milliseconds.
 fn onsets(file: &Path) -> (Vec<f64>, Vec<f64>) {
     let white = pictures(file).windows(2).filter(|two| !bright(two[0].1) && bright(two[1].1)).map(|two| two[1].0).collect();
     let file = file.to_str().unwrap();
-    let first = run("ffprobe", &["-v", "error", "-select_streams", "a", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
+    let first = run("ffprobe", &["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
     let first: f64 = String::from_utf8(first).unwrap().trim().trim_end_matches(',').parse().unwrap();
-    let pcm = run("ffmpeg", &["-v", "error", "-i", file, "-vn", "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
+    let pcm = run("ffmpeg", &["-v", "error", "-i", file, "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
     let pcm: Vec<i16> = pcm.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     let (mut loud, mut quiet) = (Vec::new(), 48_000);
     for (n, value) in pcm.iter().enumerate() {
@@ -150,7 +150,7 @@ fn a_recording_is_whole_and_in_time() {
     let folder = Folder::new("record");
     let mut signal = Signal::new();
     signal.flash(Duration::from_millis(500));
-    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, through: None }, &folder.0);
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, ..Take::default() }, &folder.0);
     for _ in 0..8 {
         signal.flash(Duration::from_millis(1000));
     }
@@ -158,7 +158,7 @@ fn a_recording_is_whole_and_in_time() {
     wait_for("it ends", || recording.status.lock().unwrap().phase == Phase::Off);
     let status = recording.status.lock().unwrap().clone();
     assert_eq!((status.trouble, status.lost), (None, 0));
-    let (white, loud) = onsets(&recording.file);
+    let (white, loud) = onsets(&recording.file());
     println!("white {white:.1?}\nloud  {loud:.1?}");
     assert!(white.len() >= 7 && loud.len() >= white.len(), "{} and {}", white.len(), loud.len());
     for at in white {
@@ -166,11 +166,92 @@ fn a_recording_is_whole_and_in_time() {
         // The picture changes with the frame after: up to 17 ms, and a little until it is opened.
         assert!((-3.0..30.0).contains(&off), "the picture comes {off} ms after the sound");
     }
-    let info = String::from_utf8(run("ffprobe", &["-v", "error", "-show_entries", "stream=codec_name,profile,width,height,avg_frame_rate,color_space,color_range,sample_rate,duration", "-of", "default=nw=1", recording.file.to_str().unwrap()])).unwrap();
+    let info = String::from_utf8(run("ffprobe", &["-v", "error", "-show_entries", "stream=codec_name,profile,width,height,avg_frame_rate,color_space,color_range,sample_rate,duration", "-of", "default=nw=1", recording.file().to_str().unwrap()])).unwrap();
     println!("{info}");
     for part in ["codec_name=h264", "profile=High", "width=1280", "avg_frame_rate=60/1", "color_space=bt709", "color_range=tv", "codec_name=aac", "sample_rate=48000"] {
         assert!(info.contains(part), "{part} is missing in {info}");
     }
+}
+
+/// What FFmpeg says about a file, a word for each value.
+fn probe(file: &Path, args: &[&str]) -> Vec<String> {
+    let said = run("ffprobe", &[&["-v", "error", "-of", "csv=p=0"], args, &[file.to_str().unwrap()]].concat());
+    String::from_utf8(said).unwrap().split([',', '\r', '\n']).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+/// A recording that is paused and split by hand, with two tracks and a mark, and a replay of its end.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_recording_is_paused_split_and_marked_and_the_end_is_replayed() {
+    let folder = Folder::new("parts");
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    // A second sound, which is silent, in a track of its own.
+    signal.studio.mixer.fake(98);
+    signal.studio.mixer.change(98, |a| a.tracks = 0b100);
+    signal.studio.mixer.change(99, |a| a.tracks = 0b1);
+    let mut tuning = crate::mixer::Tuning::default();
+    (tuning.tracks[0].name, tuning.tracks[2].name, tuning.tracks[2].rate) = ("Voice".into(), "Music".into(), 96);
+    signal.studio.mixer.tune(tuning);
+    signal.flash(Duration::from_millis(500));
+    let encoding = Settings { fps: 30, ..signal.settings(Quality::Picture(60)) };
+    let recordings = [Container::Mp4, Container::Mkv].map(|file| Recording::start(signal.studio.kit(), Take { encoding: encoding.clone(), file, tracks: 0b101, ..Take::default() }, &folder.0));
+    let replays = crate::settings::Replays { seconds: 2, ..Default::default() };
+    let replay = Replay::start(signal.studio.kit(), Take { encoding: encoding.clone(), file: Container::Mp4, tracks: 0b101, ..Take::default() }, replays, &folder.0).unwrap();
+    // Seconds: 3 before the pause, 2 in it, 2 after it, and 3 in the other file.
+    for n in 0..10 {
+        match n {
+            3 => recordings.iter().for_each(|r| r.pause(true)),
+            5 => recordings.iter().for_each(|r| r.pause(false)),
+            7 => recordings.iter().for_each(Recording::split),
+            9 => recordings.iter().for_each(Recording::mark),
+            _ => {}
+        }
+        signal.flash(Duration::from_millis(1000));
+        assert_eq!(recordings[0].paused(), (3..5).contains(&n));
+    }
+    let paused = recordings[0].status.lock().unwrap().long();
+    assert!((7.0..8.6).contains(&paused.as_secs_f32()), "without the pause it is {paused:?} long");
+    replay.save();
+    recordings.iter().for_each(Recording::stop);
+    for recording in &recordings {
+        wait_for("it ends", || recording.status.lock().unwrap().phase == Phase::Off);
+        let status = recording.status.lock().unwrap().clone();
+        assert_eq!((status.trouble, status.lost), (None, 0));
+        let files = recording.files();
+        assert_eq!(files.len(), 2, "{files:?}");
+        let long = files.iter().map(|f| {
+            assert_eq!(probe(f, &["-select_streams", "a", "-show_entries", "stream=codec_name,sample_rate"]), ["aac", "48000", "aac", "48000"]);
+            let names = probe(f, &["-select_streams", "a", "-show_entries", "stream_tags=title,handler_name"]);
+            assert!(names.iter().any(|n| n == "Voice") && names.iter().any(|n| n == "Music"), "{names:?}");
+            let check = Command::new("ffmpeg").args(["-v", "error", "-i", f.to_str().unwrap(), "-map", "0", "-f", "null", "-"]).output().unwrap();
+            assert!(check.stderr.is_empty(), "{}", String::from_utf8_lossy(&check.stderr));
+            let (white, loud) = onsets(f);
+            println!("white {white:.0?} loud {loud:.0?}");
+            assert!(white.len() >= 2 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
+            // At most a moment between two pictures, also where it was paused.
+            let times: Vec<f64> = pictures(f).into_iter().map(|(at, _)| at).collect();
+            assert!(times.windows(2).all(|two| (30.0..37.0).contains(&(two[1] - two[0]))), "a hole");
+            times[times.len() - 1]
+        }).collect::<Vec<_>>();
+        assert!((4300.0..5300.0).contains(&long[0]) && (2700.0..3400.0).contains(&long[1]), "{long:?}");
+        let marks = probe(&files[1], &["-show_chapters", "-show_entries", "chapter=start_time:chapter_tags=title"]);
+        let at: f64 = marks[2].parse().unwrap();
+        assert!(marks[1] == "Start" && marks[3] == "Chapter 1" && (1.7..2.3).contains(&at), "{marks:?}");
+    }
+    let mut saved = Vec::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while saved.is_empty() && Instant::now() < until {
+        saved = replay.saved();
+        sleep(Duration::from_millis(20));
+    }
+    let file = saved.remove(0).unwrap();
+    assert!(file.file_name().unwrap().to_string_lossy().starts_with("Replay 20"));
+    let (white, loud) = onsets(&file);
+    let long = pictures(&file).last().unwrap().0;
+    println!("replay of {long} ms: {white:.0?} {loud:.0?}");
+    assert!((2000.0..4300.0).contains(&long) && !white.is_empty() && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
 }
 
 /// A server that takes one stream and writes it to a file.
@@ -184,7 +265,7 @@ impl Server {
     }
 
     fn goal(id: u64, port: u16, encoding: Settings) -> Goal {
-        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into() }
+        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into(), track: 0, delay: Duration::ZERO }
     }
 }
 
@@ -250,14 +331,15 @@ fn look(settings: &crate::settings::Settings, recording: &Recording) -> Result<S
     if let Some(why) = status.trouble {
         return Err(why);
     }
-    let file = recording.file.to_str().unwrap();
+    let path = recording.file();
+    let file = path.to_str().unwrap();
     let check = Command::new("ffmpeg").args(["-v", "error", "-i", file, "-f", "null", "-"]).output().unwrap();
     let said = String::from_utf8_lossy(&check.stderr).lines().take(2).collect::<Vec<_>>().join(" | ");
     if !check.status.success() || !said.is_empty() {
         return Err(format!("it cannot be played without a complaint: {said}"));
     }
     let info = String::from_utf8(run("ffprobe", &["-v", "error", "-show_entries", "stream=codec_name,profile,duration:format=duration,size", "-of", "csv=p=0", file])).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
-    let (white, loud) = onsets(&recording.file);
+    let (white, loud) = onsets(&recording.file());
     if white.is_empty() {
         return Err(format!("the picture does not change: {info}"));
     }
@@ -266,7 +348,7 @@ fn look(settings: &crate::settings::Settings, recording: &Recording) -> Result<S
     if let Some(at) = white.iter().find(|at| !loud.iter().any(|l| (-8.0..late).contains(&(**at - l)))) {
         return Err(format!("the picture at {at:.0} has no sound in {loud:.0?}: {info}"));
     }
-    let light = pictures(&recording.file).into_iter().map(|(_, colour)| colour).max_by_key(|c| c.iter().map(|v| u32::from(*v)).sum::<u32>()).unwrap();
+    let light = pictures(&recording.file()).into_iter().map(|(_, colour)| colour).max_by_key(|c| c.iter().map(|v| u32::from(*v)).sum::<u32>()).unwrap();
     // Those of the wrong standard are 8 away.
     // What Windows' own encoder makes says nothing about its colours: only the file does, and FFmpeg goes by the other.
     let told = settings.record.by != "HEVCVideoExtensionEncoder";
@@ -348,6 +430,38 @@ fn every_codec_is_streamed() {
     }
 }
 
+/// Viewers see everything later, and all of it: also what was on when it ended.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_stream_with_a_delay_ends_when_all_was_seen() {
+    let folder = Folder::new("delay");
+    let mut server = Server::start(19_371, folder.0.join("late.mkv"));
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    sleep(Duration::from_millis(700));
+    let encoding = Settings { fps: 30, ..signal.settings(Quality::Steady(2_000_000)) };
+    let mut broadcast = Broadcast::start(signal.studio.kit(), vec![Goal { delay: Duration::from_secs(4), ..Server::goal(1, 19_371, encoding) }]);
+    let phase = |b: &Broadcast| b.channels[0].status.lock().unwrap().phase;
+    for n in 0..8 {
+        signal.flash(Duration::from_millis(1000));
+        match n {
+            1 => assert_eq!(phase(&broadcast), Phase::Starting, "there is nothing to send yet"),
+            7 => assert_eq!(phase(&broadcast), Phase::On),
+            _ => {}
+        }
+    }
+    let since = Instant::now();
+    broadcast.leave();
+    wait_for("it ends", || phase(&broadcast) == Phase::Off);
+    assert!((3500..5000).contains(&since.elapsed().as_millis()), "after {:?}", since.elapsed());
+    drop(broadcast);
+    assert!(server.0.wait().unwrap().success());
+    let (white, loud) = onsets(&server.1);
+    println!("white {white:.0?} loud {loud:.0?}");
+    assert!(white.len() >= 6 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
+}
+
 #[test]
 #[ignore = "needs ffmpeg"]
 fn several_platforms_and_a_recording_at_once() {
@@ -355,7 +469,7 @@ fn several_platforms_and_a_recording_at_once() {
     let mut servers: Vec<Server> = [19_351, 19_352, 19_354, 19_355].map(|port| Server::start(port, folder.0.join(format!("{port}.mkv")))).into();
     sleep(Duration::from_millis(700));
     let mut signal = Signal::new();
-    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, through: None }, &folder.0);
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, ..Take::default() }, &folder.0);
     let settings = Settings { size: (960, 540), quality: Quality::Steady(3_000_000), ..signal.settings(Quality::Picture(0)) };
     let other = |codec| Settings { codec, size: (640, 360), ..settings.clone() };
     // The third is nobody: the others must not notice. The last two have encoders of their own.

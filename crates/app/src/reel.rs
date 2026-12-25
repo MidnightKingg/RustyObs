@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rusty_win::encode::{Encoder, Out, Settings};
 use rusty_win::gpu::Gpu;
@@ -37,18 +37,19 @@ pub struct Reel {
 }
 
 impl Kit {
-    /// An encoder that works like this, and what it makes from now on. If there is one already, it is that
-    /// one: the same picture is not encoded twice. Takes a moment.
-    pub fn reel(&self, settings: &Settings) -> Result<(Arc<Reel>, Receiver<Item>), String> {
+    /// An encoder that works like this, and what it makes from now on, with the sound of these tracks. If
+    /// there is one already, it is that one: the same picture is not encoded twice. Takes a moment.
+    pub fn reel(&self, settings: &Settings, tracks: u8) -> Result<(Arc<Reel>, Receiver<Item>), String> {
         let mut reels = self.stage.reels.lock().unwrap();
         reels.retain(|r| r.strong_count() > 0);
         if let Some(reel) = reels.iter().filter_map(Weak::upgrade).find(|r| r.settings == *settings && !r.feed.failed()) {
-            let items = reel.feed.listen();
-            // Whoever comes later does not wait for the next one that is due.
-            self.stage.outputs.lock().unwrap().iter().filter(|o| o.id == reel.id).for_each(|o| o.encoder.key());
+            let items = reel.feed.listen(tracks);
+            // Whoever comes later does not wait for the next one that is due. But there may be new tracks.
+            reel.feed.wait_for_audio(tracks);
+            reel.key();
             return Ok((reel, items));
         }
-        let (reel, items) = Reel::start(self.clone(), settings.clone())?;
+        let (reel, items) = Reel::start(self.clone(), settings.clone(), tracks)?;
         let reel = Arc::new(reel);
         reels.push(Arc::downgrade(&reel));
         Ok((reel, items))
@@ -56,10 +57,10 @@ impl Kit {
 }
 
 impl Reel {
-    fn start(kit: Kit, settings: Settings) -> Result<(Self, Receiver<Item>), String> {
+    fn start(kit: Kit, settings: Settings, tracks: u8) -> Result<(Self, Receiver<Item>), String> {
         static IDS: AtomicU64 = AtomicU64::new(0);
         let (id, lost, feed) = (IDS.fetch_add(1, Ordering::Relaxed), Arc::new(AtomicU64::new(0)), Arc::new(Feed::default()));
-        let items = feed.listen();
+        let items = feed.listen(tracks);
         // The sound first: a file or a stream cannot begin before both are there, and the picture would
         // have to wait for its next key.
         kit.tap.open(&feed);
@@ -73,10 +74,15 @@ impl Reel {
             kit.tap.close(&feed);
             format!("The picture cannot be encoded: {}", say(&e))
         })?;
-        feed.wait_for_audio();
+        feed.wait_for_audio(tracks);
         let every = i64::from(kit.stage.fps() / settings.fps).max(1);
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
         Ok((Self { kit, id, settings, feed, lost }, items))
+    }
+
+    /// The next picture is one that needs no other, if the encoder can do that.
+    pub fn key(&self) {
+        self.kit.stage.outputs.lock().unwrap().iter().filter(|o| o.id == self.id).for_each(|o| o.encoder.key());
     }
 }
 
@@ -109,10 +115,18 @@ pub enum Phase {
 pub struct Status {
     pub phase: Phase,
     pub since: Option<Instant>,
+    /// Since when it pauses. What it was paused before is not in the time since `since`.
+    pub paused: Option<Instant>,
     pub bytes: u64,
     /// Pictures that are missing in it.
     pub lost: u64,
     pub trouble: Option<String>,
+}
+
+impl Status {
+    pub fn long(&self) -> Duration {
+        self.since.map_or(Duration::ZERO, |since| self.paused.unwrap_or_else(Instant::now).saturating_duration_since(since))
+    }
 }
 
 pub type Told = Arc<Mutex<Status>>;

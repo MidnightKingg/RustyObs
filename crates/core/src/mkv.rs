@@ -12,11 +12,13 @@ pub struct Mkv<W> {
     at: u64,
     /// Written once the other track has got as far: a reader wants them in the order of their times.
     waiting: Vec<(i64, u64, Packet)>,
-    reached: [i64; 2],
+    reached: Vec<i64>,
     /// What is gathered: when it begins, and the packets as they are written.
     piece: Option<(i64, Vec<u8>)>,
     /// Where the pieces are that begin with a key picture.
     index: Vec<(i64, u64)>,
+    /// Marks that players can jump to: when, and their names.
+    pub chapters: Vec<(i64, String)>,
     end: i64,
     /// Where the length of all, the way to the index and the length in time are written at the end.
     segment: u64,
@@ -64,15 +66,15 @@ fn codec_id(codec: Codec) -> Option<&'static str> {
     })
 }
 
-/// How much room there is at the start for the way to the index.
-const HOLE: usize = 64;
+/// How much room there is at the start for the way to the index and the chapters.
+const HOLE: usize = 128;
 
 impl<W: Write> Mkv<W> {
     pub fn takes(codec: Codec) -> bool {
         codec_id(codec).is_some()
     }
 
-    pub fn new(mut out: W, video: &VideoFormat, audio: &AudioFormat) -> io::Result<Self> {
+    pub fn new(mut out: W, video: &VideoFormat, audio: &[AudioFormat]) -> io::Result<Self> {
         let id = codec_id(video.codec).ok_or_else(|| io::Error::other(format!("Matroska has no way for {} from here", video.codec.name())))?;
         let mut b = Vec::new();
         put(&mut b, 0x1A45_DFA3, |b| {
@@ -112,28 +114,35 @@ impl<W: Write> Mkv<W> {
                     put(b, 0x55B0, |b| [(0x55B1, 1), (0x55B9, 1), (0x55BA, 1), (0x55BB, 1)].into_iter().for_each(|(id, value)| number(b, id, value)));
                 });
             });
-            put(b, 0xAE, |b| {
-                track(b, 2, 2, "A_AAC", &audio.config);
-                put(b, 0xE1, |b| {
-                    put(b, 0xB5, |b| b.extend(f64::from(RATE).to_be_bytes()));
-                    number(b, 0x9F, 2);
+            for (n, sound) in audio.iter().enumerate() {
+                put(b, 0xAE, |b| {
+                    track(b, n as u64 + 2, 2, "A_AAC", &sound.config);
+                    // Players begin with the first.
+                    number(b, 0x88, u64::from(n == 0));
+                    if !sound.name.is_empty() {
+                        text(b, 0x536E, &sound.name);
+                    }
+                    put(b, 0xE1, |b| {
+                        put(b, 0xB5, |b| b.extend(f64::from(RATE).to_be_bytes()));
+                        number(b, 0x9F, 2);
+                    });
                 });
-            });
+            }
         });
         out.write_all(&b)?;
-        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: [i64::MIN; 2], piece: None, index: Vec::new(), end: 0, segment, seek, duration })
+        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: vec![i64::MIN; audio.len() + 1], piece: None, index: Vec::new(), chapters: Vec::new(), end: 0, segment, seek, duration })
     }
 
-    /// Track 0 has the pictures, track 1 the sound. The packets of each come in the order of their times.
+    /// Track 0 has the pictures, those after it the sounds. The packets of each come in the order of their times.
     pub fn push(&mut self, track: usize, packet: Packet) -> io::Result<()> {
         let clock = i64::from(if track == 0 { PICTURE_CLOCK } else { RATE });
         let time = (packet.time * 1000 + clock / 2) / clock;
         self.reached[track] = time;
         self.waiting.push((time, track as u64 + 1, packet));
-        self.write(self.reached[0].min(self.reached[1]))
+        self.write(self.reached.iter().copied().min().unwrap_or(time))
     }
 
-    /// Everything up to a time. One track that says nothing does not keep the other in memory for ever.
+    /// Everything up to a time. A track that says nothing does not keep the others in memory for ever.
     fn write(&mut self, until: i64) -> io::Result<()> {
         self.waiting.sort_by_key(|(time, track, _)| (*time, *track));
         let late = self.waiting.last().map_or(until, |(time, ..)| until.max(time - PIECE));
@@ -202,16 +211,36 @@ impl<W: Write + Seek> Mkv<W> {
                 });
             }
         });
+        let mut parts = vec![(0x1C53_BB6B_u32, self.at - inside)];
+        if !self.chapters.is_empty() {
+            parts.push((0x1043_A770, self.at + foot.len() as u64 - inside));
+            put(&mut foot, 0x1043_A770, |b| {
+                put(b, 0x45B9, |b| {
+                    for (n, (time, title)) in self.chapters.iter().enumerate() {
+                        put(b, 0xB6, |b| {
+                            number(b, 0x73C4, n as u64 + 1);
+                            number(b, 0x91, *time as u64 * 1_000_000);
+                            put(b, 0x80, |b| {
+                                text(b, 0x85, title);
+                                text(b, 0x437C, "und");
+                            });
+                        });
+                    }
+                });
+            });
+        }
         self.out.write_all(&foot)?;
         let mut way = Vec::new();
         put(&mut way, 0x114D_9B74, |b| {
-            put(b, 0x4DBB, |b| {
-                put(b, 0x53AB, |b| b.extend(0x1C53_BB6B_u32.to_be_bytes()));
-                // Shorter than `number` writes it, or it would not fit.
-                name(b, 0x53AC);
-                b.push(0x86);
-                b.extend(&(self.at - inside).to_be_bytes()[2..]);
-            });
+            for (id, at) in parts {
+                put(b, 0x4DBB, |b| {
+                    put(b, 0x53AB, |b| b.extend(id.to_be_bytes()));
+                    // Shorter than `number` writes it, or it would not fit.
+                    name(b, 0x53AC);
+                    b.push(0x86);
+                    b.extend(&at.to_be_bytes()[2..]);
+                });
+            }
         });
         let mut long = Vec::new();
         put(&mut long, 0x4489, |b| b.extend((self.end as f64).to_be_bytes()));
@@ -283,12 +312,12 @@ mod tests {
     }
 
     fn formats() -> (VideoFormat, AudioFormat) {
-        (VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 0 }, AudioFormat { config: vec![0x11, 0x90], bitrate: 0 })
+        (VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 0 }, AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate: 0 })
     }
 
     fn film() -> Mkv<Cursor<Vec<u8>>> {
         let (video, audio) = formats();
-        let mut film = Mkv::new(Cursor::new(Vec::new()), &video, &audio).unwrap();
+        let mut film = Mkv::new(Cursor::new(Vec::new()), &video, &[audio]).unwrap();
         // The sound comes first, as from a real encoder, and is told apart by its time.
         for n in 0..3i64 {
             film.push(1, Packet { data: [n as u8, 0xAA][..].into(), time: n * 48_000, key: true }).unwrap();
@@ -331,11 +360,11 @@ mod tests {
     #[test]
     fn a_track_that_says_nothing_does_not_fill_the_memory() {
         let (video, audio) = formats();
-        let mut film = Mkv::new(Cursor::new(Vec::new()), &video, &audio).unwrap();
+        let mut film = Mkv::new(Cursor::new(Vec::new()), &video, &[audio]).unwrap();
         for n in 0..900 {
             film.push(0, Packet { data: [1].into(), time: n * 3000, key: n % 30 == 0 }).unwrap();
         }
         assert!(film.waiting.len() < 160, "{} wait", film.waiting.len());
-        assert!(Mkv::new(Vec::new(), &VideoFormat { codec: Codec::ProRes, ..video }, &audio).is_err());
+        assert!(Mkv::new(Vec::new(), &VideoFormat { codec: Codec::ProRes, ..video }, &[]).is_err());
     }
 }
