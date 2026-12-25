@@ -163,6 +163,8 @@ impl Shared {
             // Rows from the bottom up have a pitch below zero.
             let pitch = kind.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(whole.0 as i32 * 4, |p| p as i32);
             let long = pitch.unsigned_abs() as usize;
+            // shortcut: through the processor's memory. Read onto the graphics card (D3D manager) once 4K or
+            // several webcams at once cost too much.
             let pixels = media::with_bytes(&sample.ConvertToContiguousBuffer()?, |bytes| {
                 if long < row || bytes.len() < long * whole.1 as usize {
                     return None;

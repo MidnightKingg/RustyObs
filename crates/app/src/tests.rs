@@ -61,7 +61,6 @@ impl Signal {
 
     /// Black and silent for `long`, but white and loud for its first 100 ms.
     fn flash(&mut self, long: Duration) {
-        let start = Instant::now();
         let until = self.heard + 48 * long.as_millis() as i64;
         self.show([255; 3]);
         while self.heard < until {
@@ -73,8 +72,10 @@ impl Signal {
             let piece: Vec<_> = (0..480).map(|n| if loud && n % 48 < 24 { [0.5; 2] } else { [0.0; 2] }).collect();
             self.line.lock().unwrap().feed(&piece, self.heard);
             self.heard += 480;
-            let due = start + Duration::from_micros((into + 480) as u64 * 1000 / 48);
-            sleep(due.saturating_duration_since(Instant::now()));
+            // On the clock, so that a computer that is busy for a moment does not make all that follows late.
+            while sample(now()) < self.heard {
+                sleep(Duration::from_millis(1));
+            }
         }
     }
 

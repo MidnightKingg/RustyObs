@@ -5,11 +5,14 @@ does, with the same ideas (scenes, sources, a mixer, outputs), and shares no cod
 
 ## Rules
 
-- **One graphics device, no copies.** A captured picture stays on the graphics card from the capture to the
-  encoder and to the preview. The window is drawn by the same device.
-- **One clock.** Pictures and sound are both placed on Windows' performance counter. Nothing is
-  "roughly in time": sound that comes late or drifts is steered back.
-- **A recording survives a crash.** The file is playable up to the last second written, whatever happens.
+- **One graphics device.** A captured display or window stays on the graphics card from the capture to the
+  encoder and to the preview, and the window is drawn by the same device. Only webcams, and the encoder of
+  Windows that is used if the graphics card has none, go through the processor's memory.
+- **One clock.** The frames that are made and the sound are both placed on Windows' performance counter.
+  Sound goes where its device says it was recorded, and is steered back if it drifts. Of a display or a
+  webcam, a frame shows the latest picture there is.
+- **A recording survives a crash.** The file is a row of pieces that can each be played, and one is written
+  to the disk with each key picture, every two seconds.
 - **Secrets are sealed.** Stream keys are encrypted by Windows for the user's account and never shown or
   logged.
 - **Small.** One program file, no installer needed, no runtime to install.
@@ -18,7 +21,7 @@ does, with the same ideas (scenes, sources, a mixer, outputs), and shares no cod
 
 | Crate | What is in it | Knows Windows |
 |---|---|---|
-| `crates/core` | The project (inputs, scenes, layers, undo), placing and snapping, mixing, MP4, FLV and RTMP | no |
+| `crates/core` | The project (inputs, scenes, layers, undo), turned boxes and snapping, mixing, MP4, FLV and RTMP | no |
 | `crates/win` | Direct3D 11, capture, webcams, text and pictures, sound devices, encoders, sealed secrets | yes |
 | `crates/app` | The studio that ties them together, and the window | yes |
 
@@ -51,9 +54,11 @@ is running.
 | Raised | `#38504B` | buttons and fields |
 | Bone | `#ECE6D6` | text |
 | Lichen | `#9DB0A6` | quieter text |
-| Rust | `#C9562B` | live, recording, and the one main button |
-| Glow | `#F6AA44` | warnings and loud sound |
+| Rust | `#C9562B` | live, recording, sound that is cut off, and the one main button |
+| Glow | `#F6AA44` | what to look out for: warnings, loud sound, locks, and lines that something snaps to |
 | Patina | `#6FB8A2` | selected, on, in order |
+
+Panels and buttons have a lighter shade under the mouse, and fields a darker one. They are in `look.rs`.
 
 Type is Barlow, drawn after road signs and machine plates; its condensed cut is for numbers.
 

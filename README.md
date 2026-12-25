@@ -22,12 +22,13 @@ missing.
 - **Sources:** a display, a window, a webcam, a picture, a text, a color. Move, size, turn and crop them on
   the canvas, with snapping and undo.
 - **Sound:** what your computer plays and any number of microphones, each with a meter, a volume and mute.
-- **Several platforms at once.** Each has a connection of its own: if one fails, it is tried again and the
-  others do not notice. Platforms can be switched on and off while you are live.
-- **Recording** to MP4, with its own quality beside the stream's. The file can be played even if the
-  computer stops in the middle.
-- **Light:** the picture stays on the graphics card from the capture to the encoder. One program file, no
-  installer.
+- **Several platforms at once.** Each has a connection of its own: if one is lost, it is tried again and
+  the others do not notice. If a platform refuses your key, RustyObs says so, and you can correct it while
+  the others go on. Platforms can be switched on and off while you are live.
+- **Recording** to MP4, with its own quality beside the stream's. It is written to the disk every two
+  seconds, so if the computer stops in the middle, the film up to then can still be played.
+- **Light:** displays and windows stay on the graphics card from the capture to its encoder. One program
+  file, no installer.
 
 ## Your keys and your privacy
 
@@ -37,11 +38,14 @@ missing.
   server of your own that is not encrypted.
 - RustyObs connects to nothing but the servers you stream to. It has no telemetry, no account and no update
   check.
-- Nobody is listened to who did not ask for it: a microphone or a webcam is only opened after you add it.
+- A microphone, a webcam or a display is only opened after you add it. What your computer plays is there
+  from the start, and can be muted or removed.
+- Your scenes, with the names of the windows and files in them, are kept as plain text on your computer.
 
 ## What you need
 
-- Windows 10 (version 2004 or newer) or Windows 11, 64-bit
+- Windows 10 (version 2004 or newer) or Windows 11, 64-bit. The N editions need Microsoft's Media Feature
+  Pack. So far it was only tried on Windows 11.
 - A graphics card with Direct3D 11. RustyObs uses its H.264 encoder (NVIDIA, AMD or Intel), or that of
   Windows if there is none.
 
@@ -57,8 +61,9 @@ cargo build --release
 
 The program is `target\release\rustyobs.exe`.
 
-The tests run with `cargo test`. Some need [FFmpeg](https://ffmpeg.org), or use this computer's displays and
-sound, and only run when asked: `cargo test -- --include-ignored`.
+The tests run with `cargo test`, and need a graphics card. Some more need [FFmpeg](https://ffmpeg.org) and
+the internet, or use this computer's displays and sound. They only run when asked:
+`cargo test -- --include-ignored`.
 
 ## Use it
 
