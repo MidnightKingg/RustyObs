@@ -16,15 +16,15 @@ mod tests;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::project::{History, Id, Input, Layer, Project, Source};
 use rusty_win::gpu::Picture;
-use rusty_win::encode::{self, Maker};
-use rusty_win::{ask, desk, draw, sound as devices, webcam};
+use rusty_win::encode::Backend;
+use rusty_win::{ask, desk, draw, ffmpeg, sound as devices, webcam};
 
 use crate::library::Shelf;
 use crate::look::{self, Icon, tone};
@@ -45,6 +45,7 @@ pub use docks::Layout;
 enum Purpose {
     PictureOf(Id),
     Folder,
+    Ffmpeg,
     Import(Shelf),
     Export(Shelf),
 }
@@ -120,6 +121,10 @@ pub struct Desk {
 impl Desk {
     pub fn new(studio: Studio, (prefs, project, settings): (Prefs, Project, Settings), home: PathBuf, window: isize, notices: Vec<String>) -> Self {
         desk::hide_from_capture(window, prefs.hidden);
+        ffmpeg::choose(&prefs.ffmpeg);
+        let mut devices = Devices::default();
+        // It has to be known when the first stream begins.
+        devices.backend();
         Self {
             studio,
             pictures: HashMap::new(),
@@ -144,7 +149,7 @@ impl Desk {
             focused: false,
             pressed: [None; 2],
             naming: None,
-            devices: Devices::default(),
+            devices,
             asking: None,
             recording: None,
             broadcast: None,
@@ -436,6 +441,7 @@ impl Desk {
         const JSON: (&str, &str) = ("RustyObs", "*.json");
         let what = match &purpose {
             Purpose::Folder => ask::What::Folder,
+            Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
             Purpose::PictureOf(_) => ask::What::File("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff"),
             Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
@@ -455,6 +461,7 @@ impl Desk {
         let purpose = self.asking.take().map(|(purpose, _)| purpose);
         match (purpose, path) {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
+            (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
@@ -547,6 +554,9 @@ fn show_picture(ui: &Ui, rect: egui::Rect, id: u64, there: bool) {
 struct Devices {
     found: Arc<Mutex<Arc<Found>>>,
     asked: Option<Instant>,
+    /// Looked up once.
+    backend: Arc<OnceLock<Arc<Backend>>>,
+    looking: bool,
 }
 
 #[derive(Default)]
@@ -557,10 +567,28 @@ struct Found {
     speakers: Vec<devices::Device>,
     microphones: Vec<devices::Device>,
     fonts: Vec<String>,
-    encoders: Vec<Maker>,
 }
 
 impl Devices {
+    /// The encoders, once they are found.
+    fn backend(&mut self) -> Option<Arc<Backend>> {
+        if !std::mem::replace(&mut self.looking, true) {
+            let out = self.backend.clone();
+            std::thread::spawn(move || _ = out.get_or_init(|| Arc::new(Backend::look())));
+        }
+        self.backend.get().cloned()
+    }
+
+    /// The same, and waits for it.
+    fn backend_now(&self) -> Arc<Backend> {
+        self.backend.get_or_init(|| Arc::new(Backend::look())).clone()
+    }
+
+    /// They may be others now.
+    fn look_again(&mut self) {
+        (self.backend, self.looking) = Default::default();
+    }
+
     /// Those found last, and looks again if that was a while ago.
     fn found(&mut self) -> Arc<Found> {
         if self.asked.is_none_or(|at| at.elapsed() > Duration::from_secs(3)) {
@@ -568,7 +596,7 @@ impl Devices {
             let out = self.found.clone();
             std::thread::spawn(move || {
                 // These do not come and go.
-                let (fonts, encoders) = { let known = out.lock().unwrap(); (known.fonts.clone(), known.encoders.clone()) };
+                let fonts = out.lock().unwrap().fonts.clone();
                 let found = Found {
                     displays: desk::displays(),
                     windows: desk::windows(),
@@ -576,7 +604,6 @@ impl Devices {
                     speakers: devices::devices(devices::Kind::Desktop),
                     microphones: devices::devices(devices::Kind::Microphone),
                     fonts: if fonts.is_empty() { draw::fonts() } else { fonts },
-                    encoders: if encoders.is_empty() { encode::makers().unwrap_or_default() } else { encoders },
                 };
                 *out.lock().unwrap() = Arc::new(found);
             });

@@ -74,7 +74,8 @@ impl Reel {
             format!("The picture cannot be encoded: {}", say(&e))
         })?;
         feed.wait_for_audio();
-        kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, lost: lost.clone() });
+        let every = i64::from(kit.stage.fps() / settings.fps).max(1);
+        kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
         Ok((Self { kit, id, settings, feed, lost }, items))
     }
 }

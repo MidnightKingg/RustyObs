@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use rusty_core::Codec;
+use rusty_core::codec::{RECORDED, STREAMED, recorded};
 use rusty_core::mix::Line;
 use rusty_core::project::{Project, Source};
 use rusty_core::rtmp::Address;
 use rusty_win::clock::{now, sample};
 use rusty_win::gpu::Gpu;
-use rusty_win::encode::{Quality, Settings};
+use rusty_core::{Codec, Container, Quality};
+use rusty_win::encode::{Backend, Settings};
 
+use crate::film::Take;
 use crate::record::Recording;
 use crate::reel::Phase;
 use crate::stage::Studio;
@@ -49,21 +51,26 @@ struct Signal {
     project: Project,
     line: Arc<Mutex<Line>>,
     heard: i64,
+    light: [u8; 3],
 }
 
 impl Signal {
     fn new() -> Self {
         let mut project = Project::new((1280, 720));
         project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
-        let studio = Studio::start(&Gpu::new().unwrap(), &project, 60, || {}).unwrap();
-        let line = studio.mixer.fake(99);
-        Self { studio, project, line, heard: sample(now()) }
+        Self::of(project, 60)
     }
 
-    /// Black and silent for `long`, but white and loud for its first 100 ms.
+    fn of(project: Project, fps: u32) -> Self {
+        let studio = Studio::start(&Gpu::new().unwrap(), &project, fps, || {}).unwrap();
+        let line = studio.mixer.fake(99);
+        Self { studio, project, line, heard: sample(now()), light: [255; 3] }
+    }
+
+    /// Black and silent for `long`, but light and loud for its first 100 ms.
     fn flash(&mut self, long: Duration) {
         let until = self.heard + 48 * long.as_millis() as i64;
-        self.show([255; 3]);
+        self.show(self.light);
         while self.heard < until {
             let into = self.heard - (until - 48 * long.as_millis() as i64);
             if into == 48 * 100 {
@@ -91,14 +98,26 @@ impl Signal {
     }
 }
 
-/// When the picture turns white and when the sound begins, in milliseconds.
+/// When each picture is shown, in milliseconds, and its colour.
+fn pictures(file: &Path) -> Vec<(f64, [u8; 3])> {
+    let said = Command::new("ffmpeg").args(["-hide_banner", "-copyts", "-i", file.to_str().unwrap(), "-an", "-fps_mode", "passthrough", "-vf", "scale=1:1,format=gbrp,showinfo", "-f", "null", "-"]).output().unwrap();
+    let after = |line: &str, name: &str| line.split_once(name).map(|(_, rest)| rest.to_owned());
+    String::from_utf8_lossy(&said.stderr).lines().filter_map(|line| {
+        let time: f64 = after(line, "pts_time:")?.split_whitespace().next()?.parse().ok()?;
+        let mean: Vec<u8> = after(line, "mean:[")?.split(']').next()?.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        let &[g, b, r] = &mean[..] else { return None };
+        Some((time * 1000.0, [r, g, b]))
+    }).collect()
+}
+
+fn bright([r, g, b]: [u8; 3]) -> bool {
+    u32::from(r) * 2 + u32::from(g) * 7 + u32::from(b) >= 1280
+}
+
+/// When the picture turns light and when the sound begins, in milliseconds.
 fn onsets(file: &Path) -> (Vec<f64>, Vec<f64>) {
+    let white = pictures(file).windows(2).filter(|two| !bright(two[0].1) && bright(two[1].1)).map(|two| two[1].0).collect();
     let file = file.to_str().unwrap();
-    let times = run("ffprobe", &["-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of", "csv=p=0", file]);
-    let times: Vec<f64> = String::from_utf8(times).unwrap().lines().filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok()).map(|t| t * 1000.0).collect();
-    let small = run("ffmpeg", &["-v", "error", "-i", file, "-an", "-fps_mode", "passthrough", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
-    assert_eq!(times.len(), small.len());
-    let white = (1..small.len()).filter(|n| small[n - 1] < 128 && small[*n] >= 128).map(|n| times[n]).collect();
     let first = run("ffprobe", &["-v", "error", "-select_streams", "a", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
     let first: f64 = String::from_utf8(first).unwrap().trim().trim_end_matches(',').parse().unwrap();
     let pcm = run("ffmpeg", &["-v", "error", "-i", file, "-vn", "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
@@ -131,7 +150,7 @@ fn a_recording_is_whole_and_in_time() {
     let folder = Folder::new("record");
     let mut signal = Signal::new();
     signal.flash(Duration::from_millis(500));
-    let recording = Recording::start(signal.studio.kit(), signal.settings(Quality::Picture(60)), &folder.0);
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, through: None }, &folder.0);
     for _ in 0..8 {
         signal.flash(Duration::from_millis(1000));
     }
@@ -176,36 +195,155 @@ impl Drop for Server {
     }
 }
 
+const ORANGE: [u8; 3] = [250, 160, 60];
+
+/// Records with all of these at once, and looks at the files: they have to be whole, in time, and have the
+/// colours that were drawn.
+fn record_with(name: &str, all: Vec<crate::settings::Settings>) {
+    let (folder, backend) = (Folder::new(name), Backend::look());
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    signal.light = ORANGE;
+    let mut wrong = 0;
+    for group in all.chunks(8) {
+        let recordings: Vec<_> = group.iter().enumerate().map(|(n, settings)| {
+            let folder = folder.0.join(n.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            let take = settings.recording((640, 360), &backend).unwrap();
+            let what = format!("{} {} by {:?} in {}", settings.record.codec.name(), settings.record.profile, settings.record.by, settings.file.ending());
+            (what, settings, Recording::start(signal.studio.kit(), take, &folder))
+        }).collect();
+        // While the last files were looked at, time went on.
+        signal.heard = sample(now());
+        for _ in 0..3 {
+            signal.flash(Duration::from_millis(900));
+        }
+        recordings.iter().for_each(|(.., r)| r.stop());
+        std::thread::scope(|s| {
+            let looked: Vec<_> = recordings.iter().map(|(what, settings, recording)| s.spawn(move || (what, look(settings, recording)))).collect();
+            for one in looked {
+                match one.join() {
+                    Ok((what, Ok(said))) => println!("{what}: {said}"),
+                    Ok((what, Err(why))) => (wrong += 1, println!("WRONG {what}: {why}")).0,
+                    Err(_) => wrong += 1,
+                }
+            }
+        });
+        drop(recordings);
+        // The next ones have the same names.
+        (0..group.len()).for_each(|n| _ = std::fs::remove_dir_all(folder.0.join(n.to_string())));
+    }
+    assert_eq!(wrong, 0);
+}
+
+/// What is wrong with a recording, or what it is like.
+fn look(settings: &crate::settings::Settings, recording: &Recording) -> Result<String, String> {
+    let end = Instant::now() + Duration::from_secs(40);
+    while recording.status.lock().unwrap().phase != Phase::Off {
+        if Instant::now() > end {
+            return Err("it does not end".into());
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let status = recording.status.lock().unwrap().clone();
+    if let Some(why) = status.trouble {
+        return Err(why);
+    }
+    let file = recording.file.to_str().unwrap();
+    let check = Command::new("ffmpeg").args(["-v", "error", "-i", file, "-f", "null", "-"]).output().unwrap();
+    let said = String::from_utf8_lossy(&check.stderr).lines().take(2).collect::<Vec<_>>().join(" | ");
+    if !check.status.success() || !said.is_empty() {
+        return Err(format!("it cannot be played without a complaint: {said}"));
+    }
+    let info = String::from_utf8(run("ffprobe", &["-v", "error", "-show_entries", "stream=codec_name,profile,duration:format=duration,size", "-of", "csv=p=0", file])).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+    let (white, loud) = onsets(&recording.file);
+    if white.is_empty() {
+        return Err(format!("the picture does not change: {info}"));
+    }
+    // Some of these have fewer pictures a second.
+    let late = if settings.record.codec == Codec::Dv { 60.0 } else { 45.0 };
+    if let Some(at) = white.iter().find(|at| !loud.iter().any(|l| (-8.0..late).contains(&(**at - l)))) {
+        return Err(format!("the picture at {at:.0} has no sound in {loud:.0?}: {info}"));
+    }
+    let light = pictures(&recording.file).into_iter().map(|(_, colour)| colour).max_by_key(|c| c.iter().map(|v| u32::from(*v)).sum::<u32>()).unwrap();
+    // Those of the wrong standard are 8 away.
+    // What Windows' own encoder makes says nothing about its colours: only the file does, and FFmpeg goes by the other.
+    let told = settings.record.by != "HEVCVideoExtensionEncoder";
+    if told && light.iter().zip(ORANGE).any(|(is, was)| is.abs_diff(was) > 5) {
+        return Err(format!("{light:?} is not the colour that was drawn: {info}"));
+    }
+    Ok(format!("{info}, lost {}, {light:?}, late {:.0?}", status.lost, white.iter().zip(&loud).map(|(w, l)| w - l).collect::<Vec<_>>()))
+}
+
+fn recorded_as(codec: Codec, by: &str, file: Container, profile: &str) -> crate::settings::Settings {
+    let mut settings = crate::settings::Settings { fps: 30, ..Default::default() };
+    settings.record_as(codec);
+    (settings.record.by, settings.file, settings.record.profile) = (by.into(), file, profile.into());
+    settings
+}
+
+/// Every codec for recordings, in every kind of file that it fits into.
 #[test]
 #[ignore = "needs ffmpeg"]
-fn every_encoder_makes_files_that_can_be_played() {
-    let folder = Folder::new("codecs");
-    let mut signal = Signal::new();
-    let kit = signal.studio.kit();
-    let all = rusty_win::encode::makers().unwrap();
-    // All at once, as many as this computer has.
-    let recordings: Vec<_> = all.iter().enumerate().map(|(n, maker)| {
-        let folder = folder.0.join(n.to_string());
-        std::fs::create_dir_all(&folder).unwrap();
-        let settings = Settings { codec: maker.codec, by: maker.name.clone(), ..signal.settings(Quality::Steady(6_000_000)) };
-        (maker, Recording::start(kit.clone(), settings, &folder))
-    }).collect();
-    for _ in 0..6 {
+fn every_codec_is_recorded_in_every_file() {
+    let backend = Backend::look();
+    let all = RECORDED.iter().filter(|r| backend.has(r.codec)).flat_map(|r| r.files.iter().map(|file| recorded_as(r.codec, "", *file, "")));
+    let all: Vec<_> = all.collect();
+    println!("{} of {} codecs, {} files", RECORDED.iter().filter(|r| backend.has(r.codec)).count(), RECORDED.len(), all.len());
+    record_with("files", all);
+}
+
+/// Every encoder there is, and every profile, in the usual file.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn every_encoder_and_profile_is_recorded() {
+    let backend = Backend::look();
+    let mut all = Vec::new();
+    for maker in &backend.makers {
+        if let Ok(entry) = recorded(maker.codec) {
+            all.extend([false, true].map(|steady| crate::settings::Settings { steady, ..recorded_as(maker.codec, &maker.name, entry.files[0], "") }));
+            all.extend(entry.profiles.iter().map(|p| recorded_as(maker.codec, &maker.name, entry.files[0], p.name)));
+        }
+    }
+    println!("{} encoders", backend.makers.len());
+    record_with("encoders", all);
+}
+
+/// Every codec for streams, to a server of this computer.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn every_codec_is_streamed() {
+    let (folder, backend) = (Folder::new("codecs"), Backend::look());
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    let all: Vec<_> = STREAMED.iter().filter(|s| backend.has(s.codec)).collect();
+    let port = |n: usize| 19_361 + n as u16;
+    let mut servers: Vec<Server> = (0..all.len()).map(|n| Server::start(port(n), folder.0.join(format!("{n}.flv")))).collect();
+    sleep(Duration::from_millis(700));
+    let goals = all.iter().enumerate().map(|(n, s)| Server::goal(n as u64, port(n), Settings { codec: s.codec, size: (640, 360), fps: 30, quality: Quality::Steady(3_000_000), key: 2, ..Settings::default() }));
+    let broadcast = Broadcast::start(signal.studio.kit(), goals.collect());
+    for _ in 0..8 {
         signal.flash(Duration::from_millis(1000));
     }
-    recordings.iter().for_each(|(_, r)| r.stop());
-    for (maker, recording) in recordings {
-        wait_for("it ends", || recording.status.lock().unwrap().phase == Phase::Off);
-        let status = recording.status.lock().unwrap().clone();
-        assert_eq!(status.trouble, None, "{}", maker.label());
-        let file = recording.file.to_str().unwrap();
-        let info = String::from_utf8(run("ffprobe", &["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,codec_tag_string,avg_frame_rate", "-of", "csv=p=0", file])).unwrap();
-        let (white, loud) = onsets(&recording.file);
-        println!("{}: {} lost {}, white {white:.0?}", maker.label(), info.trim(), status.lost);
-        assert!(info.contains(["h264,avc1", "hevc,hvc1", "av1,av01"][maker.codec as usize]), "{info}");
-        assert!(white.len() >= 4, "{}: {white:?}", maker.label());
-        for at in &white {
-            assert!(loud.iter().any(|l| (-3.0..34.0).contains(&(at - l))), "{}: {at} has no sound in {loud:.0?}", maker.label());
+    for (channel, one) in broadcast.channels.iter().zip(&all) {
+        let status = channel.status.lock().unwrap().clone();
+        assert_eq!((status.phase, status.trouble), (Phase::On, None), "{}", one.codec.name());
+    }
+    drop(broadcast);
+    for (server, one) in servers.iter_mut().zip(all) {
+        // It was sent. But FFmpeg does not know it in a stream, so nobody here can look at it.
+        if one.codec == Codec::Vp8 {
+            continue;
+        }
+        assert!(server.0.wait().unwrap().success(), "{}", one.codec.name());
+        let info = String::from_utf8(run("ffprobe", &["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name", "-of", "csv=p=0", server.1.to_str().unwrap()])).unwrap();
+        let (white, loud) = onsets(&server.1);
+        println!("{}: {}, white {white:.0?}, loud {loud:.0?}", one.codec.name(), info.trim());
+        assert!(white.len() >= 2, "{}", one.codec.name());
+        for at in white {
+            assert!(loud.iter().any(|l| (-8.0..60.0).contains(&(at - l))), "{}: {at} has no sound in {loud:.0?}", one.codec.name());
         }
     }
 }
@@ -217,7 +355,7 @@ fn several_platforms_and_a_recording_at_once() {
     let mut servers: Vec<Server> = [19_351, 19_352, 19_354, 19_355].map(|port| Server::start(port, folder.0.join(format!("{port}.mkv")))).into();
     sleep(Duration::from_millis(700));
     let mut signal = Signal::new();
-    let recording = Recording::start(signal.studio.kit(), signal.settings(Quality::Picture(60)), &folder.0);
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, through: None }, &folder.0);
     let settings = Settings { size: (960, 540), quality: Quality::Steady(3_000_000), ..signal.settings(Quality::Picture(0)) };
     let other = |codec| Settings { codec, size: (640, 360), ..settings.clone() };
     // The third is nobody: the others must not notice. The last two have encoders of their own.

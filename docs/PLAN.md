@@ -9,26 +9,30 @@ icons are RustyObs' own.
 ## 1. Layout
 
 - [ ] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
-- [ ] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
-- [ ] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
+- [x] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
+- [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
 - [ ] Toolbar for the chosen source: Properties, Filters, and play and pause for media
-- [ ] Status bar: each platform, lost pictures, LIVE and REC time, CPU, FPS
-- [ ] Stats, full screen, always on top, scenes as a grid
-- [ ] Profiles and scene collections: new, duplicate, rename, remove, import, export
+- [x] Status bar: each platform, lost pictures, LIVE and REC time, CPU, FPS
+- [x] Stats, full screen, always on top, scenes as a grid
+- [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
 
 ## 2. Settings and dialogs
 
 - [ ] Settings with General, Appearance, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
       OK, Cancel, Apply
-- [ ] Properties, with a preview; Add Source with what there already is; Edit Transform
+- [x] Properties, with a preview; Add Source with what there already is; Edit Transform
 - [ ] Copy, paste and duplicate sources, filters and transforms; flip, rotate, order
 
 ## 3. Encoders
 
-- [ ] H.264, HEVC and AV1 of NVIDIA, AMD and Intel, and Windows' own on the processor, to choose from
-- [ ] An encoder for each: the recording, the streams, and each platform that wants its own
-- [ ] Rate control (CBR, VBR, CQP), key pictures, profile; more than one encoder at once
-- [ ] Split files, file names, stream delay, reconnecting
+- [x] Two lists of codecs, one for streams (9) and one for recordings (42): primary, next generation, editing,
+      lossless, capture and legacy. H.264, H.265 and AV1 by the graphics card or Windows, the others through
+      FFmpeg if it is there; each is only offered with the files and sizes it takes
+- [x] What is best for a platform by itself: codec, encoder, size, pictures a second and bitrate
+- [x] An encoder for each: the recording, the streams, and each platform that wants its own
+- [x] Rate control (CBR, quality), key pictures, profile; more than one encoder at once
+- [x] Reconnecting; a server without encryption only if the user allows it
+- [ ] Split files, file names, stream delay
 
 ## 4. Studio Mode, transitions, filters
 

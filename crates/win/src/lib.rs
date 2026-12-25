@@ -10,6 +10,7 @@ pub mod desk;
 pub mod draw;
 pub mod gpu;
 pub mod encode;
+pub mod ffmpeg;
 mod media;
 pub mod secret;
 pub mod show;

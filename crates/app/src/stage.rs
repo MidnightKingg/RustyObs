@@ -30,6 +30,8 @@ pub struct Output {
     pub id: u64,
     pub encoder: Encoder,
     pub size: Size,
+    /// It gets one of so many: it has fewer a second than the stage draws.
+    pub every: i64,
     /// How many are missing: it or the stage was too slow for them.
     pub lost: Arc<AtomicU64>,
 }
@@ -61,6 +63,12 @@ pub struct Shared {
     /// How long one takes to draw, in thousandths of a millisecond.
     pub cost: AtomicU32,
     stop: AtomicBool,
+}
+
+impl Shared {
+    pub fn fps(&self) -> u32 {
+        self.fps.load(Ordering::Relaxed)
+    }
 }
 
 pub struct Studio {
@@ -173,7 +181,7 @@ impl Stage {
                 let missed = -wait / long;
                 frame += missed;
                 shared.missed.fetch_add(missed as u64, Ordering::Relaxed);
-                shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add(missed as u64, Ordering::Relaxed));
+                shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add((missed / o.every) as u64, Ordering::Relaxed));
             }
             let at = time(frame);
             let small = watched && at >= thumbs_due;
@@ -181,7 +189,7 @@ impl Stage {
                 thumbs_due = at + THUMBS;
             }
             let begun = now();
-            let done = self.draw(at, small);
+            let done = self.draw(at, frame, small);
             let (cost, usual) = (((now() - begun) / 10) as u32, shared.cost.load(Ordering::Relaxed));
             shared.cost.store((usual * 31 + cost) / 32, Ordering::Relaxed);
             match done {
@@ -199,7 +207,7 @@ impl Stage {
         }
     }
 
-    fn draw(&mut self, time: i64, small: bool) -> Result<()> {
+    fn draw(&mut self, time: i64, frame: i64, small: bool) -> Result<()> {
         let project = self.shared.project.lock().unwrap().clone();
         let open = self.open.lock().unwrap().clone();
         let looks: HashMap<Id, Look> = open.iter().map(|(id, live)| (*id, live.look())).collect();
@@ -215,7 +223,7 @@ impl Stage {
                 self.thumbs.insert(scene.id, small);
             }
         }
-        self.give(&program, time)?;
+        self.give(&program, time, frame)?;
         let mut view = self.shared.view.lock().unwrap();
         view.trouble = None;
         view.program = Some(program.picture);
@@ -228,11 +236,11 @@ impl Stage {
     }
 
     /// Gives the picture to the encoders, each in its size; those of the same size share one.
-    fn give(&mut self, program: &Canvas, time: i64) -> Result<()> {
+    fn give(&mut self, program: &Canvas, time: i64, frame: i64) -> Result<()> {
         let outputs = self.shared.outputs.lock().unwrap();
         self.pools.retain(|size, _| outputs.iter().any(|o| o.size == *size));
         let mut made: HashMap<Size, Option<Arc<Nv12>>> = HashMap::new();
-        for output in outputs.iter() {
+        for output in outputs.iter().filter(|o| frame % o.every == 0) {
             let picture = match made.get(&output.size) {
                 Some(picture) => picture.clone(),
                 None => {

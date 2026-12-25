@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::Codec;
+use crate::codec::Carried;
 use crate::amf::{self, Value};
 
 /// How large the pieces are that messages are sent in.
@@ -36,6 +37,12 @@ impl Address {
             return None;
         }
         Some(Self { encrypted, host: host.into(), port, app: app.into() })
+    }
+
+    /// It is this computer itself: nobody else sees what is sent there.
+    pub fn is_here(&self) -> bool {
+        let host = self.host.trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
     }
 
     fn url(&self) -> String {
@@ -103,9 +110,9 @@ impl<S: Read + Write> Publisher<S> {
             ("flashVer".into(), Value::text(concat!("FMLE/3.0 (compatible; RustyObs/", env!("CARGO_PKG_VERSION"), ")"))),
             ("tcUrl".into(), Value::text(to.url())),
         ];
-        if codec != Codec::H264 {
-            // Nobody has to be asked for H.264, and an old server need not hear of anything else.
-            app.push(("fourCcList".into(), Value::List(vec![Value::text(String::from_utf8_lossy(codec.mark()))])));
+        if let Some(Carried::New(name)) = codec.carried() {
+            // Nobody has to be asked for the old ones, and an old server need not hear of any other.
+            app.push(("fourCcList".into(), Value::List(vec![Value::text(String::from_utf8_lossy(name))])));
         }
         this.command(0, &[Value::text("connect"), Value::Number(1.0), Value::Object(app)])?;
         this.answer(1.0, until)?;

@@ -74,7 +74,14 @@ fn matrix(out: &mut Vec<u8>) {
 }
 
 impl<W: Write + Seek> Mp4<W> {
+    pub fn takes(codec: Codec) -> bool {
+        names(codec).is_some()
+    }
+
     pub fn new(mut out: W, tracks: Vec<Track>) -> io::Result<Self> {
+        if let Some(Track::Video(v)) = tracks.iter().find(|t| matches!(t, Track::Video(v) if !Self::takes(v.codec))) {
+            return Err(io::Error::other(format!("MPEG-4 has no way for {} from here", v.codec.name())));
+        }
         let mut head = Vec::new();
         boxed(&mut head, b"ftyp", |b| {
             b.extend(b"isom");
@@ -277,18 +284,25 @@ fn media(b: &mut Vec<u8>, track: &Track) {
     });
 }
 
+/// What a codec is called in a file, and the record for its decoder.
+fn names(codec: Codec) -> Option<(&'static [u8; 4], &'static [u8; 4])> {
+    Some(match codec {
+        Codec::H264 => (b"avc1", b"avcC"),
+        Codec::Hevc => (b"hvc1", b"hvcC"),
+        Codec::Av1 => (b"av01", b"av1C"),
+        _ => return None,
+    })
+}
+
 fn picture_entry(b: &mut Vec<u8>, v: &VideoFormat) {
-    boxed(b, v.codec.mark(), |b| {
+    // `new` takes no other.
+    let Some((name, config)) = names(v.codec) else { return };
+    boxed(b, name, |b| {
         u16s(b, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, v.width as u16, v.height as u16]);
         u32s(b, &[0x48_0000, 0x48_0000, 0]);
         u16s(b, &[1]);
         b.extend([0; 32]);
         u16s(b, &[24, 0xFFFF]);
-        let config = match v.codec {
-            Codec::H264 => b"avcC",
-            Codec::Hevc => b"hvcC",
-            Codec::Av1 => b"av1C",
-        };
         boxed(b, config, |b| b.extend(&v.config));
         // BT.709, not the full range.
         boxed(b, b"colr", |b| {

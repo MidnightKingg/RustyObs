@@ -4,17 +4,18 @@ use std::collections::HashMap;
 
 use egui::{ComboBox, CornerRadius, DragValue, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rusty_core::project::{Project, Size, Source};
-use rusty_core::{Codec, Effort};
-use rusty_win::encode::Maker;
+use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
+use rusty_core::{Codec, Container, Effort};
+use rusty_win::encode::{Backend, Maker};
 use rusty_win::sound::Device;
-use rusty_win::{ask, desk, secret};
+use rusty_win::{ask, desk, ffmpeg, secret};
 
 use super::dialogs::{answers, modal};
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
 use crate::look::{self, Icon, TONES, tone};
 use crate::reel::Phase;
-use crate::settings::{Coding, Destination, Platform, Prefs, Settings, home};
+use crate::settings::{Coding, Destination, Platform, Prefs, Settings, Way, home};
 
 const SIZES: [(&str, Size); 7] = [
     ("1920x1080", (1920, 1080)),
@@ -68,7 +69,7 @@ const DESKTOPS: usize = 2;
 pub(super) struct Sheet {
     pub page: Page,
     pub settings: Settings,
-    prefs: Prefs,
+    pub prefs: Prefs,
     canvas: Size,
     slots: [Slot; 6],
     /// Keys as they are typed. They are sealed when this is taken over, and forgotten either way.
@@ -132,7 +133,7 @@ impl Desk {
                         Page::Output => self.output_page(ui, &mut sheet),
                         Page::Audio => self.audio_page(ui, &mut sheet),
                         Page::Video => self.video_page(ui, &mut sheet),
-                        Page::Advanced => advanced(ui, &mut sheet.prefs),
+                        Page::Advanced => self.advanced_page(ui, &mut sheet),
                     }
                 });
             });
@@ -184,6 +185,10 @@ impl Desk {
                 (None, None) => {}
             }
         }
+        if sheet.prefs.ffmpeg != self.prefs.ffmpeg {
+            ffmpeg::choose(&sheet.prefs.ffmpeg);
+            self.devices.look_again();
+        }
         (self.settings, self.prefs) = (sheet.settings, sheet.prefs);
         self.go_where_set();
     }
@@ -204,7 +209,7 @@ impl Desk {
             });
         });
         ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts the keys so that only you can read them, on this computer."));
-        let found = self.devices.found();
+        let backend = self.devices.backend();
         let mut gone = None;
         // To look sizes up in while they are changed.
         let all = sheet.settings.clone();
@@ -212,7 +217,7 @@ impl Desk {
             let key = sheet.keys.entry(destination.id).or_default();
             egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(4).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.push_id(destination.id, |ui| {
-                    if self.edit_destination(ui, destination, key, &Choices { makers: &found.encoders, settings: &all, canvas: sheet.canvas }) {
+                    if self.edit_destination(ui, destination, key, &Choices { backend: backend.as_deref(), settings: &all, canvas: sheet.canvas }) {
                         gone = Some(at);
                     }
                 });
@@ -221,7 +226,8 @@ impl Desk {
         if let Some(at) = gone {
             sheet.keys.remove(&sheet.settings.destinations.remove(at).id);
         }
-        let on: Vec<Coding> = sheet.settings.destinations.iter().filter(|d| d.on).map(|d| sheet.settings.coding(d)).collect();
+        let nothing = Backend::default();
+        let on: Vec<Coding> = sheet.settings.destinations.iter().filter(|d| d.on).map(|d| sheet.settings.coding(d, sheet.canvas, backend.as_deref().unwrap_or(&nothing))).collect();
         if on.len() > 1 {
             // With 160 for the sound.
             let rate: u32 = on.iter().map(|c| c.rate + 160).sum();
@@ -260,49 +266,51 @@ impl Desk {
                 typed
             });
             field(ui, "Server", |ui| ui.add(TextEdit::singleline(&mut destination.server).hint_text(destination.platform.server()).desired_width(ui.available_width()).char_limit(300)));
-            field(ui, "", |ui| {
-                let mut own = destination.own.is_some();
-                let asked = ui.checkbox(&mut own, "Own encoder settings");
-                if asked.changed() {
-                    destination.own = own.then(|| choices.settings.coding(destination));
-                }
-                asked
+            let (platform, now) = (destination.platform, destination.way.clone());
+            let best = format!("Best for {}", platform.name());
+            let ways = [(Way::Best, best.as_str()), (Way::Shared, "As set on the page Output"), (Way::Own(Coding::default()), "Its own")];
+            // Nobody knows what is best for a server of the user's own.
+            let at = match now {
+                Way::Best if platform != Platform::Other => 0,
+                Way::Best | Way::Shared => 1,
+                Way::Own(_) => 2,
+            };
+            field(ui, "Encoder Settings", |ui| {
+                ComboBox::from_id_salt("way").width(280.0).selected_text(ways[at].1).show_ui(ui, |ui| {
+                    for (n, (way, name)) in ways.iter().enumerate().skip(usize::from(platform == Platform::Other)) {
+                        if ui.selectable_label(n == at, *name).clicked() && n != at {
+                            // Its own begin as what it had.
+                            let had = choices.settings.coding(destination, choices.canvas, choices.backend.unwrap_or(&Backend::default()));
+                            destination.way = if n == 2 { Way::Own(had) } else { way.clone() };
+                        }
+                    }
+                }).response
             });
-            if let Some(coding) = &mut destination.own {
-                let platform = destination.platform;
-                choices.encoder(ui, coding, |codec| platform.takes(codec), None);
-                choices.details(ui, coding, true);
+            if let Way::Own(coding) = &mut destination.way {
+                choices.stream(ui, coding, platform);
             }
         });
-        if destination.own.is_none() && !destination.platform.takes(choices.settings.stream.codec) {
-            let stream = choices.settings.stream.codec.name();
-            field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{} takes H.264 only. It gets that, and the others get {stream}.", destination.platform.name()))).wrap()));
-        }
+        field(ui, "", |ui| ui.add(egui::Label::new(quiet(choices.said(destination))).wrap()));
         field(ui, "", |ui| ui.add(egui::Label::new(quiet(destination.platform.where_is_the_key())).wrap()));
-        let trouble = match destination.address() {
-            None if destination.platform == Platform::Other && destination.server.trim().is_empty() => None,
-            None => Some("The server has to look like rtmps://live.example.com/app"),
-            Some(address) if !address.encrypted => Some("This server is not encrypted: others on the way can read your key and your stream. Use rtmps:// if the platform has it."),
-            Some(_) => None,
-        };
-        if let Some(trouble) = trouble {
-            ui.colored_label(tone().warn, trouble);
+        match destination.address() {
+            None if destination.platform == Platform::Other && destination.server.trim().is_empty() => {}
+            None => _ = ui.colored_label(tone().warn, "The server has to look like rtmps://live.example.com/app"),
+            Some(address) if !address.encrypted && !address.is_here() => {
+                ui.colored_label(tone().warn, "This server is not encrypted: others on the way can read your key and your stream. Use rtmps:// if the platform has it.");
+                ui.add_enabled_ui(!live, |ui| ui.checkbox(&mut destination.unencrypted, "Stream to it all the same"));
+            }
+            Some(_) => {}
         }
         gone
     }
 
     fn output_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
-        let found = self.devices.found();
+        let backend = self.devices.backend();
         let all = sheet.settings.clone();
-        let choices = Choices { makers: &found.encoders, settings: &all, canvas: sheet.canvas };
+        let choices = Choices { backend: backend.as_deref(), settings: &all, canvas: sheet.canvas };
         heading(ui, "Streaming");
-        ui.add_enabled_ui(self.broadcast.is_none(), |ui| {
-            ui.push_id("stream", |ui| {
-                choices.encoder(ui, &mut sheet.settings.stream, |_| true, None);
-                choices.details(ui, &mut sheet.settings.stream, true);
-            });
-        });
-        ui.label(quiet("For all platforms. One can have its own, on the page Stream."));
+        ui.label(quiet("For servers of your own, and for platforms that are set to it on the page Stream. All others get what is best for them."));
+        ui.add_enabled_ui(self.broadcast.is_none(), |ui| ui.push_id("stream", |ui| choices.stream(ui, &mut sheet.settings.stream, Platform::Other)));
         heading(ui, "Recording");
         ui.add_enabled_ui(self.recording.is_none(), |ui| {
             field(ui, "Recording Path", |ui| {
@@ -315,33 +323,28 @@ impl Desk {
                 browse
             });
             let settings = &mut sheet.settings;
-            ui.push_id("record", |ui| choices.encoder(ui, &mut settings.record, |_| true, Some(&mut settings.record_stream)));
-            if settings.record_stream {
-                ui.label(quiet("The recording is what the stream is. While both run, one encoder makes both."));
-                return;
-            }
-            field(ui, "Rate Control", |ui| {
-                let name = |steady: bool| if steady { "CBR, the same bitrate all the time" } else { "Quality, as much as the picture needs" };
-                ComboBox::from_id_salt("control").width(280.0).selected_text(name(settings.steady)).show_ui(ui, |ui| {
-                    [false, true].into_iter().for_each(|steady| _ = ui.selectable_value(&mut settings.steady, steady, name(steady)));
+            field(ui, "", |ui| ui.checkbox(&mut settings.record_stream, "Record what is streamed, with the same encoder"));
+            let codec = if settings.record_stream { Codec::H264 } else { settings.record.codec };
+            field(ui, "Recording Format", |ui| {
+                ComboBox::from_id_salt("file").width(280.0).selected_text(settings.file.name()).show_ui(ui, |ui| {
+                    for file in Container::ALL {
+                        let fits = settings.record_stream || recorded(codec).is_ok_and(|r| r.files.contains(&file));
+                        let one = ui.add_enabled_ui(fits, |ui| ui.selectable_value(&mut settings.file, file, file.name())).inner;
+                        one.on_disabled_hover_text(format!("{} does not fit into it.", codec.name()));
+                    }
                 }).response
             });
-            ui.push_id("record", |ui| choices.details(ui, &mut settings.record, settings.steady));
-            if settings.steady {
-                return;
+            if !settings.record_stream {
+                ui.push_id("record", |ui| recording(ui, &choices, settings));
             }
-            field(ui, "Recording Quality", |ui| {
-                ui.spacing_mut().slider_width = 200.0;
-                let slider = ui.add(Slider::new(&mut sheet.settings.quality, 20..=95));
-                ui.label(quiet(match sheet.settings.quality {
-                    ..=45 => "Small files",
-                    46..=75 => "Good, files of medium size",
-                    _ => "Hardly any loss, large files",
-                }));
-                slider
-            });
         });
-        ui.label(quiet("If RustyObs is stopped in the middle, the file can still be played; the last seconds are missing."));
+        if let Some(why) = backend.as_deref().and_then(|b| sheet.settings.recording(sheet.canvas, b).err()) {
+            ui.colored_label(tone().warn, why);
+        }
+        ui.label(quiet(match sheet.settings.file {
+            Container::Avi => "If the computer stops in the middle, an AVI file may be lost. MP4 and MKV can still be played.",
+            _ => "If RustyObs is stopped in the middle, the file can still be played; the last seconds are missing.",
+        }));
     }
 
     fn audio_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
@@ -404,54 +407,125 @@ impl Desk {
             });
         });
     }
+
+    fn advanced_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        heading(ui, "Files");
+        let path = |ui: &mut Ui, text: String, button: &str| {
+            let mut shown = text;
+            ui.add(TextEdit::singleline(&mut shown).interactive(false).desired_width(ui.available_width() - 88.0));
+            ui.add(egui::Button::new(button).min_size(vec2(82.0, 24.0)))
+        };
+        field(ui, "Settings Folder", |ui| {
+            let open = path(ui, home().display().to_string(), "Open");
+            if open.clicked() {
+                _ = std::fs::create_dir_all(home());
+                ask::open_folder(&home());
+            }
+            open
+        });
+        ui.label(quiet("Everything that RustyObs knows is in this folder, and stays on this computer."));
+        heading(ui, "FFmpeg");
+        let backend = self.devices.backend();
+        let there = backend.as_ref().and_then(|b| b.ffmpeg.as_ref());
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            field(ui, "Program", |ui| {
+                let chosen = &sheet.prefs.ffmpeg;
+                let shown = if chosen.as_os_str().is_empty() { there.map_or(String::new(), |f| f.file.display().to_string()) } else { chosen.display().to_string() };
+                let browse = path(ui, shown, "Browse");
+                if browse.clicked() {
+                    self.ask(Purpose::Ffmpeg);
+                }
+                browse
+            });
+            if !sheet.prefs.ffmpeg.as_os_str().is_empty() {
+                field(ui, "", |ui| {
+                    let find = ui.button("Find It Automatically");
+                    if find.clicked() {
+                        sheet.prefs.ffmpeg.clear();
+                    }
+                    find
+                });
+            }
+        });
+        ui.label(quiet(match (&backend, there) {
+            _ if sheet.prefs.ffmpeg != self.prefs.ffmpeg => "It is looked at when you press Apply.".to_owned(),
+            (None, _) => "Looking for it".to_owned(),
+            (_, Some(ffmpeg)) => format!("Version {}. It encodes what Windows cannot, and writes MOV, WebM and AVI. It gets the picture and the sound, and never a stream key.", ffmpeg.version),
+            (_, None) => "Not found. RustyObs records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
+        }));
+    }
 }
 
 /// What there is to choose from for an encoder.
 struct Choices<'a> {
-    makers: &'a [Maker],
+    /// Nothing until it is found.
+    backend: Option<&'a Backend>,
     settings: &'a Settings,
     canvas: Size,
 }
 
 impl Choices<'_> {
-    /// Which encoder it is. `stream`: whether it is that of the stream, where that can be chosen.
-    fn encoder(&self, ui: &mut Ui, coding: &mut Coding, takes: impl Fn(Codec) -> bool, mut stream: Option<&mut bool>) {
-        const STREAM: &str = "(Use stream encoder)";
-        let best = |codec: Codec| format!("Automatic {}", codec.name());
-        let shown = if stream.as_ref().is_some_and(|s| **s) {
-            STREAM.to_owned()
-        } else if coding.by.is_empty() {
-            best(coding.codec)
-        } else {
-            match self.makers.iter().find(|m| m.codec == coding.codec && m.name == coding.by) {
-                Some(maker) => maker.label(),
-                // Until they are found.
-                None if self.makers.is_empty() => coding.by.clone(),
-                None => format!("{} is gone, so automatic", coding.by),
-            }
-        };
-        field(ui, "Video Encoder", |ui| {
-            ComboBox::from_id_salt("encoder").width(280.0).selected_text(shown).show_ui(ui, |ui| {
-                if let Some(stream) = &mut stream
-                    && ui.selectable_label(**stream, STREAM).clicked()
-                {
-                    **stream = true;
-                }
-                let mine = stream.as_ref().is_none_or(|s| !**s);
-                for codec in Codec::ALL.into_iter().filter(|c| takes(*c)) {
-                    let makers: Vec<&Maker> = self.makers.iter().filter(|m| m.codec == codec).collect();
-                    if makers.is_empty() {
+    fn has(&self, codec: Codec) -> bool {
+        self.backend.is_none_or(|b| b.has(codec))
+    }
+
+    fn makers(&self, codec: Codec) -> impl Iterator<Item = &Maker> {
+        self.backend.into_iter().flat_map(|b| &b.makers).filter(move |m| m.codec == codec)
+    }
+
+    /// The encoder that would be used.
+    fn maker(&self, coding: &Coding) -> Option<&Maker> {
+        self.makers(coding.codec).find(|m| m.name == coding.by).or_else(|| self.makers(coding.codec).next())
+    }
+
+    /// Which codec it is, of a list in groups. Returns the one that was chosen.
+    fn codec(&self, ui: &mut Ui, now: Codec, list: &[(Family, Codec)]) -> Option<Codec> {
+        let mut chosen = None;
+        field(ui, "Video Codec", |ui| {
+            ComboBox::from_id_salt("codec").width(280.0).height(420.0).selected_text(now.name()).show_ui(ui, |ui| {
+                for family in Family::ALL {
+                    let mine: Vec<Codec> = list.iter().filter(|(f, _)| *f == family).map(|(_, c)| *c).collect();
+                    if mine.is_empty() {
                         continue;
                     }
-                    for (by, name) in std::iter::once((String::new(), best(codec))).chain(makers.iter().map(|m| (m.name.clone(), m.label()))) {
-                        if ui.selectable_label(mine && coding.codec == codec && coding.by == by, name).clicked() {
-                            (coding.codec, coding.by) = (codec, by);
-                            stream.iter_mut().for_each(|s| **s = false);
+                    ui.label(quiet(family.name()));
+                    for codec in mine {
+                        let there = self.has(codec);
+                        let one = ui.add_enabled_ui(there, |ui| ui.selectable_label(codec == now, codec.name())).inner;
+                        if one.clicked() {
+                            chosen = Some(codec);
+                        }
+                        if !there {
+                            let ffmpeg = self.backend.is_some_and(|b| b.ffmpeg.is_some());
+                            one.on_disabled_hover_text(if ffmpeg { "The FFmpeg on this computer has no encoder for it." } else { "It needs FFmpeg: see the page Advanced." });
                         }
                     }
                 }
             }).response
         });
+        chosen
+    }
+
+    /// Which of the encoders for its codec.
+    fn encoder(&self, ui: &mut Ui, coding: &mut Coding) {
+        let best = self.makers(coding.codec).next().map_or("Automatic".to_owned(), |m| format!("Automatic ({})", m.label()));
+        let shown = match self.makers(coding.codec).find(|m| m.name == coding.by) {
+            Some(maker) => maker.label(),
+            None if coding.by.is_empty() => best.clone(),
+            // Until they are found.
+            None if self.backend.is_none() => coding.by.clone(),
+            None => format!("{} is gone, so automatic", coding.by),
+        };
+        field(ui, "Video Encoder", |ui| {
+            ComboBox::from_id_salt("encoder").width(280.0).selected_text(shown).show_ui(ui, |ui| {
+                for (by, name) in std::iter::once((String::new(), best)).chain(self.makers(coding.codec).map(|m| (m.name.clone(), m.label()))) {
+                    ui.selectable_value(&mut coding.by, by, name);
+                }
+            }).response
+        });
+        if self.maker(coding).and_then(|m| m.tool).is_some_and(|t| t.slow) {
+            ui.label(quiet("This encoder is slow. Most computers cannot keep up with a large picture at 60 FPS, and what comes too late is left out."));
+        }
     }
 
     /// How it works. `rate`: it has a steady one.
@@ -467,24 +541,93 @@ impl Choices<'_> {
                 }
             }).response
         });
-        if rate {
+        let tool = self.maker(coding).and_then(|m| m.tool);
+        if rate && tool.is_none_or(|t| t.steady.is_some()) {
             field(ui, "Bitrate", |ui| ui.add(DragValue::new(&mut coding.rate).range(300..=200_000).speed(20).suffix(" kbps")));
         }
-        field(ui, "Keyframe Interval", |ui| {
-            let key = ui.add(DragValue::new(&mut coding.key).range(1..=10).speed(0.05).suffix(" s"));
-            ui.label(quiet("Platforms want 2 s"));
-            key
-        });
-        field(ui, "Preset", |ui| {
-            let name = |effort: Effort| match effort {
-                Effort::Low => "Fast, for a busy computer",
-                Effort::Normal => "Balanced",
-                Effort::High => "Best picture, takes longer",
-            };
-            ComboBox::from_id_salt("preset").width(200.0).selected_text(name(coding.effort)).show_ui(ui, |ui| {
-                [Effort::Low, Effort::Normal, Effort::High].into_iter().for_each(|e| _ = ui.selectable_value(&mut coding.effort, e, name(e)));
+        if tool.is_none_or(|t| t.keyed) {
+            field(ui, "Keyframe Interval", |ui| {
+                let key = ui.add(DragValue::new(&mut coding.key).range(1..=10).speed(0.05).suffix(" s"));
+                ui.label(quiet("Platforms want 2 s"));
+                key
+            });
+        }
+        if tool.is_none_or(|t| t.effort[0] != t.effort[2]) {
+            field(ui, "Preset", |ui| {
+                let name = |effort: Effort| match effort {
+                    Effort::Low => "Fast, for a busy computer",
+                    Effort::Normal => "Balanced",
+                    Effort::High => "Best picture, takes longer",
+                };
+                ComboBox::from_id_salt("preset").width(200.0).selected_text(name(coding.effort)).show_ui(ui, |ui| {
+                    [Effort::Low, Effort::Normal, Effort::High].into_iter().for_each(|e| _ = ui.selectable_value(&mut coding.effort, e, name(e)));
+                }).response
+            });
+        }
+    }
+
+    /// Everything about a stream.
+    fn stream(&self, ui: &mut Ui, coding: &mut Coding, platform: Platform) {
+        let list: Vec<_> = STREAMED.iter().filter(|s| platform.takes(s.codec)).map(|s| (s.family, s.codec)).collect();
+        if let Some(codec) = self.codec(ui, coding.codec, &list) {
+            (coding.codec, coding.by) = (codec, String::new());
+        }
+        self.encoder(ui, coding);
+        self.details(ui, coding, true);
+    }
+
+    /// In a few words, what a platform gets.
+    fn said(&self, destination: &Destination) -> String {
+        let nothing = Backend::default();
+        let coding = self.settings.coding(destination, self.canvas, self.backend.unwrap_or(&nothing));
+        let (w, h) = self.settings.size(coding.height, self.canvas);
+        let by = self.maker(&coding).map_or(String::new(), |m| format!(" from {}", m.label()));
+        format!("It gets {}{by}, {w}x{h}, {} FPS, {} kbps.", coding.codec.name(), destination.platform.fps(self.settings.fps), coding.rate)
+    }
+}
+
+/// How the pictures of a recording are made.
+fn recording(ui: &mut Ui, choices: &Choices, settings: &mut Settings) {
+    let list: Vec<_> = RECORDED.iter().map(|r| (r.family, r.codec)).collect();
+    if let Some(codec) = choices.codec(ui, settings.record.codec, &list) {
+        settings.record_as(codec);
+    }
+    let Ok(entry) = recorded(settings.record.codec) else { return };
+    choices.encoder(ui, &mut settings.record);
+    let tool = choices.maker(&settings.record).and_then(|m| m.tool);
+    if !entry.profiles.is_empty() {
+        let names: Vec<&str> = entry.profiles.iter().map(|p| p.name).collect();
+        field(ui, "Profile", |ui| {
+            ComboBox::from_id_salt("profile").width(160.0).selected_text(settings.record.profile.as_str()).show_ui(ui, |ui| {
+                names.into_iter().for_each(|name| _ = ui.selectable_value(&mut settings.record.profile, name.to_owned(), name));
             }).response
         });
+    }
+    let raw = entry.codec == Codec::Raw;
+    let (steady, quality) = (!raw && tool.is_none_or(|t| t.steady.is_some()), !raw && tool.is_none_or(|t| t.scale != Scale::Fixed));
+    if steady && quality {
+        field(ui, "Rate Control", |ui| {
+            let name = |steady: bool| if steady { "CBR, the same bitrate all the time" } else { "Quality, as much as the picture needs" };
+            ComboBox::from_id_salt("control").width(280.0).selected_text(name(settings.steady)).show_ui(ui, |ui| {
+                [false, true].into_iter().for_each(|steady| _ = ui.selectable_value(&mut settings.steady, steady, name(steady)));
+            }).response
+        });
+    }
+    choices.details(ui, &mut settings.record, settings.steady);
+    if quality && !(steady && settings.steady) {
+        field(ui, "Recording Quality", |ui| {
+            ui.spacing_mut().slider_width = 200.0;
+            let slider = ui.add(Slider::new(&mut settings.quality, 20..=95));
+            ui.label(quiet(match settings.quality {
+                ..=45 => "Small files",
+                46..=75 => "Good, files of medium size",
+                _ => "Hardly any loss, large files",
+            }));
+            slider
+        });
+    }
+    if entry.lossless {
+        ui.label(quiet("Nothing of the picture is lost, and the files are very large."));
     }
 }
 
@@ -529,19 +672,4 @@ fn appearance(ui: &mut Ui, prefs: &mut Prefs) {
             }
         }).response
     });
-}
-
-fn advanced(ui: &mut Ui, _: &mut Prefs) {
-    heading(ui, "Files");
-    field(ui, "Settings Folder", |ui| {
-        let mut shown = home().display().to_string();
-        ui.add(TextEdit::singleline(&mut shown).interactive(false).desired_width(ui.available_width() - 88.0));
-        let open = ui.add(egui::Button::new("Open").min_size(vec2(82.0, 24.0)));
-        if open.clicked() {
-            _ = std::fs::create_dir_all(home());
-            ask::open_folder(&home());
-        }
-        open
-    });
-    ui.label(quiet("Everything that RustyObs knows is in this folder, and stays on this computer."));
 }

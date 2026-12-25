@@ -63,6 +63,7 @@ impl Desk {
                     (false, ..) => self.go_live(),
                     (true, ..) => self.end_stream(),
                 }
+                self.done(1);
             }
             let phase = self.recording.as_ref().map(|r| r.status.lock().unwrap().phase);
             let (text, can) = match phase {
@@ -77,6 +78,7 @@ impl Desk {
                     Some(recording) => recording.stop(),
                     None => self.record(),
                 }
+                self.done(0);
             }
             if look::wide_button(ui, wide, "Settings", None).clicked() {
                 self.open_settings();
@@ -85,6 +87,11 @@ impl Desk {
                 self.close();
             }
         });
+    }
+
+    /// It may have taken a moment until it was done: what was clicked meanwhile does not count either.
+    fn done(&mut self, button: usize) {
+        self.pressed[button] = Some(Instant::now());
     }
 
     /// Whether a press of one of these buttons counts.
@@ -178,13 +185,13 @@ impl Desk {
         for id in there.iter().filter(|id| !self.settings.destinations.iter().any(|d| d.id == **id && d.on)) {
             broadcast.remove(*id);
         }
-        let mut wrong = Vec::new();
+        let (mut wrong, backend) = (Vec::new(), self.devices.backend_now());
         for at in 0..self.settings.destinations.len() {
             let destination = &self.settings.destinations[at];
             if !destination.on || there.contains(&destination.id) {
                 continue;
             }
-            match self.settings.goal(destination, self.project.canvas) {
+            match self.settings.goal(destination, self.project.canvas, &backend) {
                 Ok(goal) => broadcast.add(goal),
                 Err(why) => {
                     self.settings.destinations[at].on = false;
@@ -288,12 +295,15 @@ impl Desk {
     }
 
     pub(super) fn record(&mut self) {
-        let encoding = self.settings.recording(self.project.canvas);
-        self.recording = Some(Recording::start(self.studio.kit(), encoding, &self.settings.folder));
+        match self.settings.recording(self.project.canvas, &self.devices.backend_now()) {
+            Ok(take) => self.recording = Some(Recording::start(self.studio.kit(), take, &self.settings.folder)),
+            Err(why) => self.notice(why),
+        }
     }
 
     pub(super) fn go_live(&mut self) {
-        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| self.settings.goal(d, self.project.canvas)).collect();
+        let backend = self.devices.backend_now();
+        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| self.settings.goal(d, self.project.canvas, &backend)).collect();
         if on.is_empty() {
             self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform and your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
             if self.settings.destinations.is_empty() {

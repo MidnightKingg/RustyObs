@@ -1,47 +1,6 @@
-//! What encoders make of pictures: H.264, HEVC and AV1, taken apart into what files and streams carry.
+//! What the encoders of Windows make of pictures, taken apart into what files and streams carry.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Codec {
-    #[default]
-    H264,
-    Hevc,
-    Av1,
-}
-
-impl Codec {
-    pub const ALL: [Self; 3] = [Self::H264, Self::Hevc, Self::Av1];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::H264 => "H.264",
-            Self::Hevc => "H.265 (HEVC)",
-            Self::Av1 => "AV1",
-        }
-    }
-
-    /// Its name in files and streams.
-    pub fn mark(self) -> &'static [u8; 4] {
-        match self {
-            Self::H264 => b"avc1",
-            Self::Hevc => b"hvc1",
-            Self::Av1 => b"av01",
-        }
-    }
-}
-
-/// How hard an encoder tries: a better picture for the same bits takes it longer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Effort {
-    Low,
-    /// As the encoder does it by itself.
-    #[default]
-    Normal,
-    High,
-}
+use crate::Codec;
 
 /// What a decoder has to know before the first picture.
 #[derive(Clone, PartialEq, Debug)]
@@ -50,7 +9,8 @@ pub struct VideoFormat {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// The record that files and streams both have for the decoder: `avcC`, `hvcC` or `av1C`.
+    /// The record that files and streams both have for the decoder: `avcC`, `hvcC`, `av1C` or the like. Empty
+    /// for a codec that needs none.
     pub config: Vec<u8>,
     /// Bits a second it was asked for.
     pub bitrate: u32,
@@ -66,10 +26,13 @@ pub struct Unpacked {
     pub config: Option<Vec<u8>>,
 }
 
+/// What an encoder made of one picture.
 pub fn unpack(codec: Codec, bytes: &[u8]) -> Unpacked {
     match codec {
         Codec::H264 | Codec::Hevc => units(codec == Codec::Hevc, bytes),
         Codec::Av1 => obus(bytes),
+        // It is used as it comes.
+        _ => Unpacked { data: bytes.to_vec(), key: true, config: None },
     }
 }
 

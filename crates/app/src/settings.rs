@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use rusty_core::project::{Project, Size, Source, write_whole};
 use rusty_core::rtmp::Address;
-use rusty_core::{Codec, Effort};
-use rusty_win::encode::{Quality, Settings as Encoding};
+use rusty_core::codec::{Recorded, Wish, recorded, streamed};
+use rusty_core::{Codec, Container, Effort, Quality};
+use rusty_win::encode::{Backend, Settings as Encoding};
 use rusty_win::{ask, clock, secret};
 use serde::{Deserialize, Serialize};
 
+use crate::film::{Film, Take};
 use crate::library::{self, FIRST, Shelf};
 use crate::stream::Goal;
 use crate::ui::Layout;
@@ -53,9 +55,66 @@ impl Platform {
         }
     }
 
-    /// Whether it accepts such a stream.
+    /// Whether it accepts such a stream. Nobody knows what a server of the user's own takes.
     pub fn takes(self, codec: Codec) -> bool {
-        codec == Codec::H264 || matches!(self, Self::YouTube | Self::Other)
+        match self {
+            Self::Twitch | Self::Kick => codec == Codec::H264,
+            Self::YouTube => matches!(codec, Codec::H264 | Codec::Hevc | Codec::Av1),
+            Self::Other => streamed(codec).is_ok(),
+        }
+    }
+
+    /// The most that the shorter side of a picture may have.
+    fn side(self) -> u32 {
+        match self {
+            Self::Twitch | Self::Kick => 1080,
+            Self::YouTube => 2160,
+            Self::Other => u32::MAX,
+        }
+    }
+
+    /// How many pictures a second it gets of as many as there are.
+    pub fn fps(self, fps: u32) -> u32 {
+        // None of them takes more than 60.
+        if self == Self::Other { fps } else { fps / fps.div_ceil(60) }
+    }
+
+    /// The rate that it recommends, in thousand bits a second. YouTube's and Kick's own numbers, and for
+    /// Twitch those that guides quote from it.
+    fn rate(self, codec: Codec, side: u32, fps: u32) -> u32 {
+        let [calm, fast] = match (self, side) {
+            (Self::YouTube, 1441..) if codec == Codec::H264 => [42_000, 50_000],
+            (Self::YouTube, 1081..=1440) if codec == Codec::H264 => [21_000, 34_000],
+            (Self::YouTube, 721..=1080) if codec == Codec::H264 => [14_000, 17_000],
+            (Self::YouTube, 481..=720) if codec == Codec::H264 => [8000; 2],
+            (Self::YouTube, _) if codec == Codec::H264 => [4000; 2],
+            (Self::YouTube, 1441..) => [30_000, 35_000],
+            (Self::YouTube, 1081..=1440) => [15_000, 24_000],
+            (Self::YouTube, 721..=1080) => [10_000, 12_000],
+            (Self::YouTube, 481..=720) => [6000; 2],
+            (Self::Kick, 721..) => [6000, 8000],
+            (Self::Kick, 481..=720) => [4500, 6000],
+            (_, 721..) => [4500, 6000],
+            (_, 481..=720) => [3000, 4500],
+            _ => [3000; 2],
+        };
+        if fps > 30 { fast } else { calm }
+    }
+
+    /// What is best for it, of what this computer can do. Nobody knows that for a server of the user's own.
+    fn best(self, size: Size, fps: u32, backend: &Backend) -> Option<Coding> {
+        if self == Self::Other {
+            return None;
+        }
+        let side = size.0.min(size.1);
+        let fits = side.min(self.side());
+        let hardware = |codec: &Codec| self.takes(*codec) && backend.makers.iter().any(|m| m.codec == *codec && m.hardware);
+        // A newer codec shows more for the same rate, if the processor does not have to do it. YouTube wants
+        // 4K in AV1 cut into columns, which not every encoder does.
+        let newer: &[Codec] = if fits > 1440 { &[Codec::Hevc] } else { &[Codec::Av1, Codec::Hevc] };
+        let codec = newer.iter().copied().find(|c| hardware(c)).unwrap_or_default();
+        let height = if fits < side { (u64::from(size.1) * u64::from(fits) / u64::from(side)) as u32 } else { 0 };
+        Some(Coding { codec, height, rate: self.rate(codec, fits, self.fps(fps)), ..Coding::default() })
     }
 
     pub fn where_is_the_key(self) -> &'static str {
@@ -73,8 +132,10 @@ impl Platform {
 #[serde(default)]
 pub struct Coding {
     pub codec: Codec,
-    /// What Windows calls the encoder; empty for the best there is.
+    /// What Windows or FFmpeg calls the encoder; empty for the best there is.
     pub by: String,
+    /// The name of the profile, for a codec that has some. Only for recordings.
+    pub profile: String,
     /// How high the picture is; 0 for as high as it is for all.
     pub height: u32,
     /// In thousand bits a second.
@@ -86,7 +147,7 @@ pub struct Coding {
 
 impl Default for Coding {
     fn default() -> Self {
-        Self { codec: Codec::H264, by: String::new(), height: 0, rate: 6000, key: 2, effort: Effort::Normal }
+        Self { codec: Codec::H264, by: String::new(), profile: String::new(), height: 0, rate: 6000, key: 2, effort: Effort::Normal }
     }
 }
 
@@ -96,6 +157,18 @@ impl Coding {
         self.key = self.key.clamp(1, 10);
         mend_height(&mut self.height);
     }
+}
+
+/// How the stream to a platform is encoded.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// As it is best for the platform, on this computer.
+    #[default]
+    Best,
+    /// As it is set for all.
+    Shared,
+    Own(Coding),
 }
 
 fn mend_height(height: &mut u32) {
@@ -118,9 +191,11 @@ pub struct Destination {
     pub sealed: String,
     #[serde(default)]
     pub on: bool,
-    /// How the stream is encoded for it, if not as for the others.
     #[serde(default)]
-    pub own: Option<Coding>,
+    pub way: Way,
+    /// The user wants to stream there although nothing on the way is encrypted.
+    #[serde(default)]
+    pub unencrypted: bool,
 }
 
 impl Destination {
@@ -136,6 +211,9 @@ impl Destination {
     fn goal(&self, encoding: Encoding) -> Result<Goal, String> {
         let title = self.title();
         let address = self.address().ok_or_else(|| format!("{title}: the server has to look like rtmps://live.example.com/app"))?;
+        if !address.encrypted && !address.is_here() && !self.unencrypted {
+            return Err(format!("{title}: this server is not encrypted, so others on the way could read your key and your stream. Use rtmps:// if there is one, or allow it: Settings, Stream."));
+        }
         if self.sealed.is_empty() {
             return Err(format!("{title}: the stream key is missing."));
         }
@@ -155,7 +233,9 @@ pub struct Settings {
     pub stream: Coding,
     pub folder: PathBuf,
     pub record: Coding,
-    /// Recordings are what the stream is: one encoder makes both.
+    /// What kind of file a recording is.
+    pub file: Container,
+    /// Recordings are what the best of the streams is: one encoder makes both.
     pub record_stream: bool,
     /// Recordings have the rate of `record`, rather than what their pictures need for `quality`.
     pub steady: bool,
@@ -190,6 +270,8 @@ pub struct Prefs {
     pub ask_start_stream: bool,
     pub ask_stop_stream: bool,
     pub ask_stop_record: bool,
+    /// Which FFmpeg is used; empty for the one that is found.
+    pub ffmpeg: PathBuf,
     /// Begins to record when a stream begins.
     pub record_streams: bool,
     /// Goes on recording when the stream ends.
@@ -234,6 +316,7 @@ impl Default for Prefs {
             ask_start_stream: false,
             ask_stop_stream: false,
             ask_stop_record: false,
+            ffmpeg: PathBuf::new(),
             record_streams: false,
             keep_recording: false,
         }
@@ -257,7 +340,7 @@ impl Prefs {
 impl Default for Settings {
     fn default() -> Self {
         let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
-        Self { fps: 60, height: 0, destinations: Vec::new(), stream: Coding::default(), folder, record: Coding { rate: 40_000, ..Coding::default() }, record_stream: false, steady: false, quality: 65 }
+        Self { fps: 60, height: 0, destinations: Vec::new(), stream: Coding::default(), folder, record: Coding { rate: 40_000, ..Coding::default() }, file: Container::Mp4, record_stream: false, steady: false, quality: 65 }
     }
 }
 
@@ -267,7 +350,15 @@ impl Settings {
         self.fps = self.fps.clamp(10, 240);
         self.quality = self.quality.clamp(20, 95);
         mend_height(&mut self.height);
-        [&mut self.stream, &mut self.record].into_iter().chain(self.destinations.iter_mut().filter_map(|d| d.own.as_mut())).for_each(Coding::mend);
+        let own = self.destinations.iter_mut().filter_map(|d| if let Way::Own(own) = &mut d.way { Some(own) } else { None });
+        for coding in std::iter::once(&mut self.stream).chain(own) {
+            coding.mend();
+            if streamed(coding.codec).is_err() {
+                (coding.codec, coding.by) = Default::default();
+            }
+        }
+        self.record.mend();
+        self.record_as(if recorded(self.record.codec).is_ok() { self.record.codec } else { Codec::H264 });
         let mut seen = std::collections::HashSet::new();
         self.destinations.retain(|d| seen.insert(d.id));
         self
@@ -275,7 +366,22 @@ impl Settings {
 
     pub fn add_destination(&mut self, platform: Platform) {
         let id = self.destinations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
-        self.destinations.push(Destination { id, platform, name: String::new(), server: String::new(), sealed: String::new(), on: true, own: None });
+        self.destinations.push(Destination { id, platform, name: String::new(), server: String::new(), sealed: String::new(), on: true, way: Way::Best, unencrypted: false });
+    }
+
+    /// Records in this codec, in a file that takes it.
+    pub fn record_as(&mut self, codec: Codec) {
+        if codec != self.record.codec {
+            (self.record.codec, self.record.by) = (codec, String::new());
+        }
+        let Ok(entry) = recorded(codec) else { return };
+        if !entry.files.contains(&self.file) {
+            self.file = entry.files[0];
+        }
+        if !entry.profiles.iter().any(|p| p.name == self.record.profile) {
+            // The one in the middle is what most use.
+            self.record.profile = entry.profiles.get(entry.profiles.len() / 2).map_or(String::new(), |p| p.name.into());
+        }
     }
 
     /// How large a picture of this height is, never larger than the canvas. 0 for as high as for all.
@@ -288,29 +394,84 @@ impl Settings {
         ((wide + 1) & !1, height & !1)
     }
 
-    /// How the stream is encoded for a platform: as it is for all, unless it has its own way or does not
-    /// take what the others get.
-    pub fn coding(&self, destination: &Destination) -> Coding {
-        let coding = destination.own.as_ref().unwrap_or(&self.stream).clone();
-        if destination.platform.takes(coding.codec) { coding } else { Coding { codec: Codec::H264, by: String::new(), ..coding } }
-    }
-
-    fn encoding(&self, coding: &Coding, canvas: Size) -> Encoding {
-        let Coding { codec, by, height, rate, key, effort } = coding.clone();
-        Encoding { codec, by, size: self.size(height, canvas), fps: self.fps, quality: Quality::Steady(rate * 1000), key, effort }
-    }
-
-    /// Where a stream goes and how, or what is missing.
-    pub fn goal(&self, destination: &Destination, canvas: Size) -> Result<Goal, String> {
-        destination.goal(self.encoding(&self.coding(destination), canvas))
-    }
-
-    pub fn recording(&self, canvas: Size) -> Encoding {
-        if self.record_stream {
-            return self.encoding(&self.stream, canvas);
+    /// How the stream is encoded for a platform. If it is to be so for all, and it does not take the codec,
+    /// it gets H.264.
+    pub fn coding(&self, destination: &Destination, canvas: Size, backend: &Backend) -> Coding {
+        let shared = || {
+            let coding = self.stream.clone();
+            if destination.platform.takes(coding.codec) { coding } else { Coding { codec: Codec::H264, by: String::new(), ..coding } }
+        };
+        match &destination.way {
+            Way::Best => destination.platform.best(self.size(0, canvas), self.fps, backend).unwrap_or_else(shared),
+            Way::Shared => shared(),
+            Way::Own(own) => own.clone(),
         }
-        let like = self.encoding(&self.record, canvas);
-        if self.steady { like } else { Encoding { quality: Quality::Picture(self.quality), ..like } }
+    }
+
+    fn encoding(&self, coding: &Coding, canvas: Size, fps: u32) -> Encoding {
+        let Coding { codec, by, height, rate, key, effort, .. } = coding.clone();
+        Encoding { codec, by, size: self.size(height, canvas), fps, quality: Quality::Steady(rate * 1000), key, effort }
+    }
+
+    /// Where a stream goes and how, or what is wrong.
+    pub fn goal(&self, destination: &Destination, canvas: Size, backend: &Backend) -> Result<Goal, String> {
+        let (platform, coding) = (destination.platform, self.coding(destination, canvas, backend));
+        streamed(coding.codec)?;
+        if !platform.takes(coding.codec) {
+            return Err(format!("{} does not take {}. Choose another codec for it: Settings, Stream.", destination.title(), coding.codec.name()));
+        }
+        destination.goal(self.encoding(&coding, canvas, platform.fps(self.fps)))
+    }
+
+    /// How a recording is made, or why it cannot be.
+    pub fn recording(&self, canvas: Size, backend: &Backend) -> Result<Take, String> {
+        if self.record_stream {
+            let on = self.destinations.iter().filter(|d| d.on).map(|d| (self.coding(d, canvas, backend), d.platform.fps(self.fps)));
+            let (coding, fps) = on.max_by_key(|(coding, _)| coding.rate).unwrap_or_else(|| (self.stream.clone(), self.fps));
+            if !Film::travels(coding.codec) {
+                return Err(format!("{} cannot be put into a file as it is streamed. Choose an encoder of its own for the recording: Settings, Output.", coding.codec.name()));
+            }
+            return self.packets(self.encoding(&coding, canvas, fps), recorded(coding.codec)?, backend);
+        }
+        let entry = recorded(self.record.codec)?;
+        let quality = if self.steady { Quality::Steady(self.record.rate * 1000) } else { Quality::Picture(self.quality) };
+        let encoding = Encoding { quality, ..self.encoding(&self.record, canvas, self.fps) };
+        if Film::travels(entry.codec) {
+            return self.packets(encoding, entry, backend);
+        }
+        entry.check(self.file, encoding.size, encoding.fps)?;
+        let ffmpeg = backend.ffmpeg.as_ref().ok_or_else(|| format!("{} needs FFmpeg, which is not on this computer. See Settings, Advanced.", entry.codec.name()))?;
+        let mut there = entry.tools.iter().filter(|t| ffmpeg.has(t));
+        let tool = there.clone().find(|t| t.name == self.record.by).or_else(|| there.next()).ok_or_else(|| format!("The FFmpeg on this computer has no encoder for {}.", entry.codec.name()))?;
+        let Encoding { size, fps, quality, key, effort, .. } = encoding;
+        let mut picture = tool.arguments(&Wish { size, fps, quality, key, effort, profile: &self.record.profile }, entry.profiles);
+        let own = tool.args.contains("-vf");
+        if entry.old_colours(self.file, size) && !own && !tool.pixels.contains("rgb") && !tool.pixels.contains("bgr") {
+            picture.extend(["-vf", "scale=out_color_matrix=bt601", "-colorspace", "smpte170m"].map(String::from));
+        }
+        // Every picture has its turn: programs for editing want it so.
+        if !tool.args.contains("fps=") {
+            picture.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps.to_string()]);
+        }
+        // As they are, and the same whatever is chosen: FFmpeg does the rest.
+        let plain = Encoding { codec: Codec::Raw, size, fps, ..Encoding::default() };
+        Ok(Take { encoding: plain, file: self.file, through: Some((ffmpeg.clone(), picture)) })
+    }
+
+    /// A recording of what an encoder makes, as it is.
+    fn packets(&self, encoding: Encoding, entry: &Recorded, backend: &Backend) -> Result<Take, String> {
+        entry.check(self.file, encoding.size, encoding.fps)?;
+        let through = if Film::takes(entry.codec, self.file) {
+            None
+        } else {
+            let ffmpeg = backend.ffmpeg.as_ref().ok_or_else(|| format!("{} needs FFmpeg, which is not on this computer. See Settings, Advanced, or record to MP4 or MKV.", self.file.name()))?;
+            let mut picture = vec!["-c:v".to_owned(), "copy".into()];
+            if (entry.codec, self.file) == (Codec::H264, Container::Avi) {
+                picture.extend(["-bsf:v".into(), "h264_mp4toannexb".into()]);
+            }
+            Some((ffmpeg.clone(), picture))
+        };
+        Ok(Take { encoding, file: self.file, through })
     }
 }
 
@@ -464,6 +625,8 @@ impl Drop for Saver {
 mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
+    use rusty_win::encode::Maker;
+
     use super::*;
 
     #[test]
@@ -480,7 +643,7 @@ mod tests {
         assert!(!fs::read_to_string(&file).unwrap().contains("sk_secret"));
         let mut trouble = Vec::new();
         assert_eq!(load(&home, &mut trouble).unwrap(), (prefs, project, settings.clone()));
-        let goal = settings.goal(&settings.destinations[0], (1280, 720)).unwrap();
+        let goal = settings.goal(&settings.destinations[0], (1280, 720), &Backend::default()).unwrap();
         assert_eq!((goal.key.as_str(), goal.address.encrypted), ("sk_secret", true));
         // Damaged: kept, and said.
         fs::write(&file, "{ not json").unwrap();
@@ -503,9 +666,17 @@ mod tests {
         }
         let mut settings = Settings::default();
         settings.add_destination(Platform::Other);
-        assert!(settings.goal(&settings.destinations[0], (1280, 720)).err().unwrap().contains("rtmps://"));
+        let goal = |settings: &Settings| settings.goal(&settings.destinations[0], (1280, 720), &Backend::default());
+        assert!(goal(&settings).err().unwrap().contains("rtmps://"));
         settings.destinations[0].server = "rtmp://127.0.0.1/live".into();
-        assert!(settings.goal(&settings.destinations[0], (1280, 720)).err().unwrap().contains("key is missing"));
+        assert!(goal(&settings).err().unwrap().contains("key is missing"));
+        // Not encrypted, and not on this computer: only if the user says so.
+        settings.destinations[0].sealed = secret::seal("k").unwrap();
+        assert!(goal(&settings).is_ok());
+        settings.destinations[0].server = "rtmp://live.example.com/app".into();
+        assert!(goal(&settings).err().unwrap().contains("not encrypted"));
+        settings.destinations[0].unencrypted = true;
+        assert!(goal(&settings).is_ok());
     }
 
     #[test]
@@ -517,19 +688,81 @@ mod tests {
         assert_eq!(settings.size(0, (1080, 1920)), (406, 720));
     }
 
+    const HD: Size = (1920, 1080);
+
+    /// A computer that has these in hardware.
+    fn computer(hardware: &[Codec]) -> Backend {
+        let makers = hardware.iter().map(|codec| Maker { codec: *codec, name: "a card".into(), hardware: true, tool: None });
+        Backend { makers: makers.collect(), ffmpeg: None }
+    }
+
     #[test]
-    fn each_platform_gets_what_it_takes() {
+    fn each_platform_gets_what_is_best_for_it() {
+        let mut settings = Settings::default();
+        Platform::ALL.into_iter().for_each(|p| settings.add_destination(p));
+        settings.stream.rate = 2500;
+        let all = |settings: &Settings, canvas, backend: &Backend| settings.destinations.iter().map(|d| settings.coding(d, canvas, backend)).map(|c| (c.codec, c.rate, settings.size(c.height, canvas))).collect::<Vec<_>>();
+        let new = computer(&[Codec::H264, Codec::Hevc, Codec::Av1]);
+        // In the order of `Platform::ALL`. The last is a server that nobody knows: it gets what is set for all.
+        assert_eq!(all(&settings, HD, &new), [(Codec::H264, 6000, HD), (Codec::Av1, 12_000, HD), (Codec::H264, 8000, HD), (Codec::H264, 2500, HD)]);
+        assert_eq!(all(&settings, HD, &computer(&[Codec::Hevc]))[1], (Codec::Hevc, 12_000, HD));
+        assert_eq!(all(&settings, HD, &Backend::default())[1], (Codec::H264, 17_000, HD), "not on the processor");
+        // 4K goes to YouTube only; upright, the shorter side counts.
+        let large = all(&settings, (3840, 2160), &new);
+        assert_eq!((large[0].2, large[1]), (HD, (Codec::Hevc, 35_000, (3840, 2160))));
+        assert_eq!(all(&settings, (2160, 3840), &new)[2].2, (1080, 1920));
+        settings.fps = 30;
+        assert_eq!(all(&settings, (1280, 720), &new).iter().map(|c| c.1).collect::<Vec<_>>(), [3000, 6000, 4500, 2500]);
+        // Not more than 60 a second, though there are more.
+        settings.fps = 144;
+        settings.destinations[0].sealed = secret::seal("k").unwrap();
+        assert_eq!(settings.goal(&settings.destinations[0], HD, &new).unwrap().encoding.fps, 48);
+    }
+
+    #[test]
+    fn a_platform_never_gets_what_it_does_not_take() {
         let mut settings = Settings { stream: Coding { codec: Codec::Hevc, by: "One for H.265".into(), rate: 9000, ..Coding::default() }, ..Settings::default() };
-        [Platform::Twitch, Platform::YouTube, Platform::Kick].into_iter().for_each(|p| settings.add_destination(p));
-        settings.destinations[2].own = Some(Coding { rate: 3000, height: 480, ..Coding::default() });
-        let all: Vec<Coding> = settings.destinations.iter().map(|d| settings.coding(d)).collect();
-        assert_eq!((all[0].codec, all[0].by.as_str(), all[0].rate), (Codec::H264, "", 9000), "not an encoder for something else");
-        assert_eq!(all[1], settings.stream);
-        assert_eq!((all[2].codec, all[2].rate, all[2].height), (Codec::H264, 3000, 480));
-        // A recording is the stream, or has its own way.
+        [Platform::Twitch, Platform::YouTube, Platform::Kick, Platform::Other].into_iter().for_each(|p| settings.add_destination(p));
+        settings.destinations.iter_mut().for_each(|d| d.way = Way::Shared);
+        settings.destinations[2].way = Way::Own(Coding { codec: Codec::Av1, ..Coding::default() });
+        let coding = |at: usize| settings.coding(&settings.destinations[at], HD, &Backend::default());
+        assert_eq!((coding(0).codec, coding(0).by.as_str(), coding(0).rate), (Codec::H264, "", 9000), "not an encoder for something else");
+        assert_eq!(coding(1), settings.stream);
+        assert!(settings.goal(&settings.destinations[2], HD, &Backend::default()).err().unwrap().contains("Kick does not take AV1"));
+        for codec in rusty_core::codec::STREAMED {
+            assert!(Platform::Other.takes(codec.codec) && Platform::ALL.iter().all(|p| !p.takes(Codec::ProRes)));
+        }
+        // By hand, somebody wrote what cannot be streamed, and what cannot be recorded.
+        settings.stream.codec = Codec::ProRes;
+        settings.record.codec = Codec::ScreenVideo;
+        let mended = settings.mended();
+        assert_eq!((mended.stream.codec, mended.record.codec), (Codec::H264, Codec::H264));
+    }
+
+    #[test]
+    fn a_recording_is_checked_before_it_begins() {
+        let mut settings = Settings::default();
+        let take = |settings: &Settings| settings.recording(HD, &Backend::default());
+        let plain = take(&settings).unwrap();
+        assert_eq!((plain.encoding.codec, plain.encoding.quality, plain.file, plain.through.is_none()), (Codec::H264, Quality::Picture(65), Container::Mp4, true));
+        settings.file = Container::Mov;
+        assert!(take(&settings).err().unwrap().contains("record to MP4 or MKV"));
+        settings.record_as(Codec::ProRes);
+        assert_eq!((settings.file, settings.record.profile.as_str()), (Container::Mov, "422 HQ"));
+        assert!(take(&settings).err().unwrap().contains("needs FFmpeg"));
+        settings.record_as(Codec::UtVideo);
+        assert_eq!((settings.file, settings.record.profile.as_str()), (Container::Mov, ""), "the file stays if it can");
+        settings.file = Container::Webm;
+        assert!(take(&settings).err().unwrap().contains("does not fit into WebM"));
+        // The same as the best stream, from the same encoder.
+        settings.file = Container::Mkv;
         settings.record_stream = true;
-        assert_eq!((settings.recording((1920, 1080)).codec, settings.recording((1920, 1080)).quality), (Codec::Hevc, Quality::Steady(9_000_000)));
-        settings.record_stream = false;
-        assert_eq!((settings.recording((1920, 1080)).codec, settings.recording((1920, 1080)).quality), (Codec::H264, Quality::Picture(65)));
+        settings.add_destination(Platform::Twitch);
+        settings.add_destination(Platform::Kick);
+        settings.destinations[1].sealed = secret::seal("k").unwrap();
+        assert_eq!(take(&settings).unwrap().encoding, settings.goal(&settings.destinations[1], HD, &Backend::default()).unwrap().encoding);
+        settings.destinations.clear();
+        settings.stream.codec = Codec::ScreenVideo;
+        assert!(take(&settings).err().unwrap().contains("as it is streamed"));
     }
 }

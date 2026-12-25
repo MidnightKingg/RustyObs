@@ -56,6 +56,14 @@ impl Gpu {
         }
     }
 
+    /// How much memory of its own the largest card of this maker has: a card of its own has far more than
+    /// one that is a part of the processor.
+    pub fn memory(vendor: u32) -> usize {
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return 0 };
+        let cards = (0..).map_while(|n| unsafe { factory.EnumAdapters1(n).ok()?.GetDesc1().ok() });
+        cards.filter(|card| card.VendorId == vendor).map(|card| card.DedicatedVideoMemory).max().unwrap_or(0)
+    }
+
     fn on(card: Option<&IDXGIAdapter>, kind: D3D_DRIVER_TYPE) -> Result<Self> {
         let (mut device, mut context) = (None, None);
         let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;

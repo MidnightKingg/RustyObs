@@ -301,7 +301,9 @@ impl Sender {
             }
             if let (false, true, Some((video, audio))) = (introduced, self.cue.began(), &self.cue.formats) {
                 to.send(Kind::Data, 0, &flv::describe(video, audio))?;
-                to.send(Kind::Video, 0, &flv::video_header(video))?;
+                if let Some(head) = flv::video_header(video) {
+                    to.send(Kind::Video, 0, &head)?;
+                }
                 to.send(Kind::Audio, 0, &flv::audio_header(audio))?;
                 introduced = true;
                 tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::On, Some(Instant::now()), None));

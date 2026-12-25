@@ -1,5 +1,6 @@
 //! The window without a window: what a user does to it, and pictures of it.
 
+use rusty_win::encode::Backend;
 use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use rusty_core::geometry::Rect as Room;
@@ -11,7 +12,7 @@ use super::dialogs::Sure;
 use super::settings::Page;
 use super::*;
 use crate::reel::Phase;
-use crate::settings::{Destination, Platform};
+use crate::settings::{Destination, Platform, Way};
 use crate::window::Textures;
 
 impl Drop for Stand {
@@ -308,7 +309,7 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
     s.click("Apply");
     let destination: &Destination = &s.desk.settings.destinations[0];
     assert!(destination.platform == Platform::Kick && destination.on);
-    assert_eq!(s.desk.settings.goal(destination, (1280, 720)).unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(destination, (1280, 720), &Backend::default()).unwrap().key, "sk_not_a_real_key");
     assert!(!serde_json::to_string(&s.desk.settings).unwrap().contains("not_a_real"));
     // Passing through the field changes nothing, and neither does what is cancelled.
     s.press(field + vec2(200.0, 0.0));
@@ -316,13 +317,13 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
     s.write("x");
     s.key(Key::Backspace, Modifiers::NONE);
     s.click("OK");
-    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720)).unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720), &Backend::default()).unwrap().key, "sk_not_a_real_key");
     s.click("Stream Settings");
     s.wait(10);
     s.press(s.at("Stream Key") + vec2(200.0, 0.0));
     s.write("sk_cancelled");
     s.click("Cancel");
-    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720)).unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720), &Backend::default()).unwrap().key, "sk_not_a_real_key");
     s.click("Stream Settings");
     s.wait(10);
     s.click("Forget It");
@@ -829,6 +830,30 @@ fn pictures_of_the_window() {
         s.wait(10);
         s.frame(Some(&to.join(format!("settings-{page}.ppm"))));
     }
+    // An own one, a server without encryption, and a codec with a profile.
+    s.click("Stream");
+    let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
+    sheet.settings.destinations[0].way = Way::Own(Default::default());
+    sheet.settings.destinations.truncate(1);
+    sheet.settings.add_destination(Platform::Other);
+    sheet.settings.destinations[1].server = "rtmp://live.example.com/app".into();
+    sheet.settings.destinations.swap(0, 1);
+    s.size = (1280, 1000);
+    s.wait(10);
+    s.frame(Some(&to.join("settings-Stream-own.ppm")));
+    s.size = (1280, 800);
+    s.click("Output");
+    let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
+    sheet.settings.record_as(rusty_core::Codec::ProRes);
+    sheet.settings.file = rusty_core::Container::Mp4;
+    s.wait(10);
+    s.frame(Some(&to.join("settings-Output-ProRes.ppm")));
+    let lists: Vec<_> = s.there.values().filter(|(n, _)| n == "Video Codec").map(|(_, r)| r.center()).collect();
+    s.press(*lists.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap() + vec2(200.0, 0.0));
+    s.wait(10);
+    s.frame(Some(&to.join("settings-Output-list.ppm")));
+    s.key(Key::Escape, Modifiers::NONE);
+    s.wait(3);
     s.click("Cancel");
     s.desk.prefs.mixer_upright = false;
     s.desk.prefs.scene_grid = true;

@@ -1,15 +1,19 @@
 //! The parts of RustyObs that need no Windows.
 
 pub mod amf;
+pub mod back;
+pub mod codec;
 pub mod flv;
 pub mod geometry;
 pub mod mix;
+pub mod mkv;
 pub mod mp4;
 pub mod project;
 pub mod rtmp;
 pub mod video;
 
-pub use video::{Codec, Effort, VideoFormat};
+pub use codec::{Codec, Container, Effort, Quality};
+pub use video::VideoFormat;
 
 /// Sound is this many samples a second everywhere.
 pub const RATE: u32 = 48_000;
@@ -18,7 +22,9 @@ pub const RATE: u32 = 48_000;
 /// sound.
 #[derive(Clone, Debug)]
 pub struct Packet {
-    /// Pictures: NAL units, each after its length in four bytes, or the units of AV1. Sound: a raw AAC frame.
+    /// Pictures: NAL units, each after its length in four bytes, the units of AV1, or what else the codec has.
+    /// H.266 has the time before it by which it is shown later, in three bytes, as FLV does. Sound: a raw AAC
+    /// frame.
     pub data: std::sync::Arc<[u8]>,
     pub time: i64,
     /// Nothing before it is needed to decode it.

@@ -192,7 +192,8 @@ mod tests {
     use crate::aac::Aac;
     use crate::clock::SECOND;
     use crate::compose::{Composer, Fill, Nv12};
-    use crate::encode::{Encoder, Out, Quality, Settings};
+    use crate::encode::{Encoder, Out, Settings};
+    use rusty_core::Quality;
     use rusty_core::geometry::{Rect, Turned};
     use rusty_core::mp4::{Mp4, Track};
     use rusty_core::Packet;
