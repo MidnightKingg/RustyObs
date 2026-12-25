@@ -8,5 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Takes noise out of speech, with a small network that comes with it: RNNoise, in Rust.
+nnnoiseless = { version = "0.5", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

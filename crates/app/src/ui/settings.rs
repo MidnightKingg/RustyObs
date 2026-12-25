@@ -651,6 +651,10 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
         ui.checkbox(&mut prefs.snap.sources, "Snap Sources to other sources");
         field(ui, "Snap Sensitivity", |ui| ui.add(Slider::new(&mut prefs.snap.reach, 1.0..=50.0).max_decimals(0)));
     });
+    heading(ui, "Studio Mode");
+    ui.checkbox(&mut prefs.studio.double, "Transition to scene when double-clicked");
+    ui.checkbox(&mut prefs.studio.stacked, "Enable portrait/vertical layout");
+    ui.checkbox(&mut prefs.studio.names, "Show preview/program labels");
     heading(ui, "Window");
     ui.checkbox(&mut prefs.hidden, "Hide RustyObs windows from screen capture");
     ui.checkbox(&mut prefs.on_top, "Always On Top");

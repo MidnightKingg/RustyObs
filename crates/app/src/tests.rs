@@ -19,7 +19,7 @@ use rusty_win::encode::{Backend, Settings};
 use crate::film::Take;
 use crate::record::Recording;
 use crate::reel::Phase;
-use crate::stage::Studio;
+use crate::stage::{Studio, whole};
 use crate::stream::{Broadcast, Goal};
 
 /// A folder that goes away with the test.
@@ -90,7 +90,7 @@ impl Signal {
     fn show(&mut self, rgb: [u8; 3]) {
         self.project.inputs[0].source = Source::Color { rgb };
         // The sounds stay: only the picture is followed.
-        self.studio.show(&self.project);
+        self.studio.show(&self.project, &whole(&self.project), false);
     }
 
     fn settings(&self, quality: Quality) -> Settings {

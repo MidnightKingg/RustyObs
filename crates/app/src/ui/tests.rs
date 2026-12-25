@@ -630,7 +630,7 @@ fn the_sounds_of_all_scenes_are_set_in_the_settings() {
     s.click("Default");
     s.click("OK");
     let input = &s.desk.project.inputs[0];
-    assert!(input.global && input.name == "Mic/Aux 2" && s.desk.project.is_heard(input), "{input:?}");
+    assert!(input.global && input.name == "Mic/Aux 2" && s.desk.program.heard(input).1 == 1.0, "{input:?}");
     assert!(s.desk.project.scene().layers.is_empty());
 }
 
@@ -685,6 +685,189 @@ fn stopping_asks_when_that_is_wanted() {
 }
 
 /// A platform that refuses every key.
+/// Two scenes, each all one colour. The first one is on.
+fn red_and_blue() -> Project {
+    let mut p = quiet_project();
+    let first = p.current;
+    p.add_input(Source::Color { rgb: [200, 0, 0] }, p.whole());
+    p.add_scene();
+    p.add_input(Source::Color { rgb: [0, 0, 200] }, p.whole());
+    p.current = first;
+    p
+}
+
+impl Stand {
+    /// The middle of what viewers see, red first.
+    fn seen(&self) -> [u8; 3] {
+        self.middle_of(self.desk.studio.view().program)
+    }
+
+    fn middle_of(&self, picture: Option<Picture>) -> [u8; 3] {
+        let picture = picture.unwrap();
+        let canvas = self.gpu.canvas((2, 2)).unwrap();
+        rusty_win::compose::Composer::new(&self.gpu).unwrap().scale(&picture, &canvas).unwrap();
+        let p = self.gpu.read(&canvas).unwrap();
+        [p[2], p[1], p[0]]
+    }
+
+    fn sees(&mut self, rgb: [u8; 3]) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.seen().iter().zip(rgb).any(|(a, b)| a.abs_diff(b) > 2) {
+            assert!(Instant::now() < until, "viewers see {:?} and not {rgb:?}", self.seen());
+            self.wait(1);
+        }
+    }
+}
+
+const RED: [u8; 3] = [200, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 200];
+
+#[test]
+fn another_scene_comes_by_the_transition_that_is_chosen() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    s.sees(RED);
+    s.desk.project.transition.millis = 1500;
+    s.click("Scene 2");
+    s.wait(15);
+    let half = s.seen();
+    assert!(half[0] > 5 && half[0] < 195 && half[2] > 5 && half[2] < 195, "{half:?}");
+    s.until("it is over", |d| d.program.passing.is_none());
+    s.sees(BLUE);
+    // A cut is over at once, and this scene is always reached by one.
+    let cut = s.desk.project.transitions[0].id;
+    s.desk.project.scenes[0].transition = Some(rusty_core::transition::Timed { transition: cut, millis: 300 });
+    s.click("Scene");
+    assert!(s.desk.program.passing.is_none());
+    s.sees(RED);
+}
+
+#[test]
+fn a_transition_is_added_set_and_removed() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    s.click("Add Transition");
+    s.click("Slide");
+    s.press(s.at("Direction") + vec2(200.0, 0.0));
+    s.click("Down");
+    s.click("OK");
+    let to = |s: &Stand| s.desk.project.way(s.desk.project.transition.transition).cloned();
+    let slide = |to| Some(rusty_core::transition::Way::Slide { to });
+    assert_eq!(to(&s), slide(rusty_core::transition::Side::Down));
+    s.click("Transition Properties");
+    s.click("Defaults");
+    assert_eq!(to(&s), slide(rusty_core::transition::Side::Left));
+    s.click("Cancel");
+    assert_eq!(to(&s), slide(rusty_core::transition::Side::Down));
+    assert!(!s.desk.history.can_undo(), "these are no steps");
+    s.click("Remove Transition");
+    assert_eq!(to(&s), Some(rusty_core::transition::Way::Fade));
+    s.click("Add Transition");
+    s.click("Luma Wipe");
+    s.click("Cancel");
+    assert_eq!(s.desk.project.transitions.len(), 2);
+}
+
+#[test]
+fn in_the_studio_mode_viewers_see_nothing_before_a_transition() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    let (first, second) = (s.desk.project.scenes[0].id, s.desk.project.scenes[1].id);
+    s.click("Studio Mode");
+    s.click("Scene 2");
+    s.wait(20);
+    assert_eq!((s.seen(), s.middle_of(s.desk.view.preview.clone())), (RED, BLUE));
+    s.click("Transition");
+    s.sees(BLUE);
+    s.until("the scenes change places", |d| d.project.current == first && d.program.passing.is_none());
+    // The scene viewers see is edited, and even removed: they see it as it was.
+    s.click("Scene 2");
+    let input = s.desk.project.inputs[1].id;
+    s.click("Color Source 2");
+    s.click("Remove Source");
+    assert!(s.desk.project.input(input).is_none());
+    s.wait(20);
+    assert_eq!((s.seen(), s.middle_of(s.desk.view.preview.clone())), (BLUE, [0; 3]));
+    s.key(Key::Z, Modifiers::CTRL);
+    assert!(s.desk.project.input(input).is_some());
+    // Without a copy, it changes at once.
+    s.desk.prefs.studio.apart = false;
+    s.desk.project.input_mut(input).unwrap().source = Source::Color { rgb: [0, 200, 0] };
+    s.sees([0, 200, 0]);
+    s.click("Fade to Black (300 ms)");
+    s.sees([0; 3]);
+    assert_eq!(s.desk.project.current, second, "nothing to change places with");
+    // What viewers see stays on, or if that is nothing, the scene that is made ready comes.
+    s.click("Studio Mode");
+    s.sees([0, 200, 0]);
+    assert!(s.find("Transition").is_none() && s.desk.program.on.scene.id == second);
+}
+
+#[test]
+fn the_t_bar_takes_viewers_there_and_back() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    let (first, second) = (s.desk.project.scenes[0].id, s.desk.project.scenes[1].id);
+    s.click("Studio Mode");
+    s.click("Scene 2");
+    let bar = s.there.values().find(|(n, _)| n == "T-Bar").unwrap().1;
+    let at = |part: f32| egui::pos2(egui::lerp(bar.left() + 8.0..=bar.right() - 8.0, part), bar.center().y);
+    s.button(at(0.0), PointerButton::Primary, true);
+    for part in [0.2, 0.5] {
+        s.events.push(Event::PointerMoved(at(part)));
+        s.wait(5);
+    }
+    let half = s.seen();
+    assert!(half[0].abs_diff(100) < 30 && half[2].abs_diff(100) < 30, "{half:?}");
+    s.events.push(Event::PointerMoved(at(0.0)));
+    s.wait(5);
+    assert_eq!((s.seen(), s.desk.program.held()), (RED, None));
+    for part in [0.5, 1.0, 1.0] {
+        s.events.push(Event::PointerMoved(at(part)));
+        s.wait(5);
+    }
+    // Once, though the hand is still there.
+    assert_eq!((s.seen(), s.desk.program.on.scene.id, s.desk.project.current), (BLUE, second, first));
+    s.button(at(1.0), PointerButton::Primary, false);
+    s.wait(3);
+    assert!(s.desk.bar.along == 0.0 && s.desk.program.passing.is_none());
+}
+
+#[test]
+fn filters_change_what_is_seen_and_can_be_taken_back() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    s.press(s.on_canvas(900.0, 500.0));
+    let input = s.desk.project.inputs[0].id;
+    s.click("Source Filters");
+    s.wait(10);
+    s.click("Add Filter");
+    s.click("Color Correction");
+    s.wait(10);
+    s.press(s.at("Hue Shift") + vec2(130.0, 0.0));
+    s.wait(10);
+    let turned = s.seen();
+    assert!(turned != RED, "{:?}", s.desk.project.filters(input));
+    s.click("Turn Off Color Correction");
+    s.sees(RED);
+    s.click("Turn On Color Correction");
+    s.sees(turned);
+    s.click("Defaults");
+    s.sees(RED);
+    s.click("Add Filter");
+    s.click("Crop/Pad");
+    s.click("Move Filter Up");
+    assert_eq!(s.desk.project.filters(input).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Crop/Pad", "Color Correction"]);
+    s.click("Remove Filter");
+    s.click("Close");
+    assert!(s.desk.dialogs.filters.is_none());
+    // Given to a scene.
+    s.desk.set_filter(input, s.desk.project.filters(input)[0].id, |f| f.kind = Kind::Color { gamma: 0.0, contrast: 0.0, brightness: 0.0, saturation: 0.0, hue: 0.0, opacity: 1.0, multiply: [128, 255, 255], add: [0; 3] });
+    s.sees([100, 0, 0]);
+    let scene = s.desk.project.current;
+    s.desk.copy_filters(input);
+    s.desk.paste_filters(scene);
+    s.sees([50, 0, 0]);
+    s.wait(3);
+    s.key(Key::Z, Modifiers::CTRL);
+    s.sees([100, 0, 0]);
+}
+
 fn refuses() -> std::net::SocketAddr {
     use rusty_core::amf::{Value, write_all};
     use std::io::{Read, Write};
@@ -822,6 +1005,49 @@ fn pictures_of_the_window() {
         s.key(Key::Escape, Modifiers::NONE);
         s.wait(3);
     }
+    s.click("Studio Mode");
+    s.click("Game");
+    s.wait(20);
+    s.frame(Some(&to.join("studio-mode.ppm")));
+    s.click("Transition");
+    s.wait(8);
+    s.frame(Some(&to.join("studio-mode-passing.ppm")));
+    s.wait(30);
+    s.desk.prefs.studio.stacked = true;
+    s.click("Add Quick Transition");
+    s.wait(10);
+    s.frame(Some(&to.join("studio-mode-stacked.ppm")));
+    s.key(Key::Escape, Modifiers::NONE);
+    s.desk.prefs.studio.stacked = false;
+    s.click("Studio Mode");
+    s.click("Starting soon");
+    s.wait(30);
+    s.click("Add Transition");
+    s.click("Luma Wipe");
+    s.wait(10);
+    s.frame(Some(&to.join("transition.ppm")));
+    s.click("Cancel");
+    let picture = s.desk.project.inputs[0].id;
+    s.desk.open_filters(picture);
+    s.wait(3);
+    for kind in ["Color Correction", "Chroma Key", "Image Mask/Blend"] {
+        s.click("Add Filter");
+        s.wait(10);
+        s.frame(Some(&to.join("filters-add.ppm")));
+        s.click(kind);
+        s.wait(10);
+        s.frame(Some(&to.join(format!("filters-{}.ppm", kind.replace('/', " ")))));
+    }
+    s.click("Close");
+    s.desk.project.filters_mut(picture).unwrap().clear();
+    s.desk.open_filters(sounds[1]);
+    s.wait(3);
+    s.click("Add Filter");
+    s.click("Compressor");
+    s.wait(10);
+    s.frame(Some(&to.join("filters-sound.ppm")));
+    s.click("Close");
+    s.desk.project.filters_mut(sounds[1]).unwrap().clear();
     s.desk.notice("Twitch: the stream key is missing.");
     s.wait(3);
     s.click("Settings");

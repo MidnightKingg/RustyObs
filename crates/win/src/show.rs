@@ -150,7 +150,7 @@ impl Brush {
             smooth: smooth.ok_or_else(Error::empty)?,
             blend: over(gpu)?,
             raster: state.ok_or_else(Error::empty)?,
-            window: Constants::new(gpu)?,
+            window: Constants::new(gpu, 0)?,
             corners: Growing::new(D3D11_BIND_VERTEX_BUFFER),
             indices: Growing::new(D3D11_BIND_INDEX_BUFFER),
             gpu: gpu.clone(),

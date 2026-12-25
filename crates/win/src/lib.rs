@@ -11,6 +11,7 @@ pub mod draw;
 pub mod gpu;
 pub mod encode;
 pub mod ffmpeg;
+pub mod filter;
 mod media;
 pub mod secret;
 pub mod show;

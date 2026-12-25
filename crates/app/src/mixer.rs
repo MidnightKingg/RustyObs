@@ -7,10 +7,13 @@ use std::thread;
 use std::time::Duration;
 
 use rusty_core::RATE;
+use rusty_core::effects::Chain;
+use rusty_core::filter::Filter;
 use rusty_core::mix::{Frame, Gain, Line};
 use rusty_core::project::{Id, Project, Source};
+use rusty_core::transition::{Pace, Program};
 use rusty_win::aac::Aac;
-use rusty_win::clock::{now, sample};
+use rusty_win::clock::{moment, now, sample};
 use rusty_win::sound::{Kind, Listener};
 
 use crate::feed::{Feed, Item};
@@ -28,12 +31,18 @@ struct Sound {
     line: Arc<Mutex<Line>>,
     gain: Gain,
     volume: f32,
+    /// How much of it before and after the transition that runs.
+    heard: (f32, f32),
+    filters: Vec<Filter>,
+    chain: Chain,
     listener: Option<Listener>,
 }
 
 #[derive(Default)]
 struct Shared {
     sounds: Mutex<Vec<Sound>>,
+    /// How far the transition is, if one runs.
+    pace: Mutex<Option<Pace>>,
     feeds: Mutex<Vec<Arc<Feed>>>,
     /// The loudest of each sound since it was last asked.
     levels: Mutex<HashMap<Id, Frame>>,
@@ -54,9 +63,10 @@ impl Mixer {
         Self { shared, worker: Some(thread::spawn(move || mine.run())) }
     }
 
-    /// Takes over which sounds there are, and how loud.
-    pub fn follow(&self, project: &Project) {
+    /// Takes over which sounds there are, how loud they are, and which are heard.
+    pub fn follow(&self, project: &Project, program: &Program) {
         let mut sounds = self.shared.sounds.lock().unwrap();
+        *self.shared.pace.lock().unwrap() = program.passing.as_ref().map(|p| p.pace);
         let mut old = std::mem::take(&mut *sounds);
         for input in project.sounds() {
             let device = match &input.source {
@@ -64,15 +74,16 @@ impl Mixer {
                 Source::Microphone { device } => (Kind::Microphone, device.clone().unwrap_or_default()),
                 _ => continue,
             };
-            let volume = if input.muted || !project.is_heard(input) { 0.0 } else { input.volume };
+            let volume = if input.muted { 0.0 } else { input.volume };
+            let (heard, filters) = (program.heard(input), input.filters.clone());
             if let Some(at) = old.iter().position(|s| s.id == input.id && s.device == device) {
-                sounds.push(Sound { volume, ..old.swap_remove(at) });
+                sounds.push(Sound { volume, heard, filters, ..old.swap_remove(at) });
                 continue;
             }
             let line: Arc<Mutex<Line>> = Arc::default();
             let into = line.clone();
             let listener = Listener::start(device.0, device.1.clone(), move |piece, at| into.lock().unwrap().feed(piece, at));
-            sounds.push(Sound { id: input.id, device, line, gain: Gain::default(), volume, listener: Some(listener) });
+            sounds.push(Sound { id: input.id, device, line, gain: Gain::default(), volume, heard, filters, chain: Chain::default(), listener: Some(listener) });
         }
     }
 
@@ -95,7 +106,7 @@ impl Mixer {
     #[cfg(test)]
     pub fn fake(&self, id: Id) -> Arc<Mutex<Line>> {
         let line: Arc<Mutex<Line>> = Arc::default();
-        self.shared.sounds.lock().unwrap().push(Sound { id, device: (Kind::Microphone, String::new()), line: line.clone(), gain: Gain::default(), volume: 1.0, listener: None });
+        self.shared.sounds.lock().unwrap().push(Sound { id, device: (Kind::Microphone, String::new()), line: line.clone(), gain: Gain::default(), volume: 1.0, heard: (1.0, 1.0), filters: Vec::new(), chain: Chain::default(), listener: None });
         line
     }
 }
@@ -153,12 +164,22 @@ impl Shared {
     }
 
     fn mix(&self, at: i64) -> [Frame; BLOCK] {
-        let (mut mix, mut block) = ([[0.0; 2]; BLOCK], [[0.0; 2]; BLOCK]);
+        let mut mix = [[0.0; 2]; BLOCK];
         let mut sounds = self.sounds.lock().unwrap();
-        let mut levels = self.levels.lock().unwrap();
-        for sound in sounds.iter_mut() {
+        // As they came: a filter can go by another sound than its own.
+        let raw: Vec<(Id, [Frame; BLOCK])> = sounds.iter().map(|sound| {
+            let mut block = [[0.0; 2]; BLOCK];
             sound.line.lock().unwrap().take(at, &mut block);
-            let peak = sound.gain.add(&block, sound.volume, &mut mix);
+            (sound.id, block)
+        }).collect();
+        // Until the end of this piece.
+        let along = self.pace.lock().unwrap().map_or(1.0, |p| p.along(moment(at + BLOCK as i64)));
+        let mut levels = self.levels.lock().unwrap();
+        for (sound, (_, block)) in sounds.iter_mut().zip(&raw) {
+            let mut block = *block;
+            sound.chain.run(&sound.filters, &mut block, |id| raw.iter().find(|(i, _)| *i == id).map(|(_, b)| &b[..]));
+            let heard = sound.heard.0 + (sound.heard.1 - sound.heard.0) * along;
+            let peak = sound.gain.add(&block, sound.volume * heard, &mut mix);
             let level = levels.entry(sound.id).or_default();
             *level = [level[0].max(peak[0]), level[1].max(peak[1])];
         }
@@ -194,5 +215,37 @@ impl Shared {
                 *encoding = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core::filter::Kind as Work;
+    use rusty_win::clock::SECOND;
+
+    use super::*;
+
+    #[test]
+    fn a_sound_fades_along_with_the_scenes_after_its_filters() {
+        let mixer = Mixer { shared: Arc::default(), worker: None };
+        let lines = [mixer.fake(1), mixer.fake(2)];
+        let begun = 10 * SECOND;
+        {
+            let mut sounds = mixer.shared.sounds.lock().unwrap();
+            // The first one goes and the second one comes, which is made half as loud. Of a third there is nothing.
+            (sounds[0].heard, sounds[1].heard) = ((1.0, 0.0), (0.0, 1.0));
+            sounds[1].filters = vec![Filter { id: 3, name: String::new(), on: true, kind: Work::Gain { db: -6.0206 } }];
+            *mixer.shared.pace.lock().unwrap() = Some(Pace { begun, long: SECOND, hand: None });
+        }
+        let start = sample(begun) - 480;
+        for (line, side) in lines.iter().zip([[0.4, 0.0], [0.0, 0.4]]) {
+            line.lock().unwrap().feed(&[side; 48_000 + 960], start);
+        }
+        let ends: Vec<Frame> = (0..102).map(|n| mixer.shared.mix(start + n * 480)[479]).collect();
+        let near = |at: usize, left: f32, right: f32| assert!((ends[at][0] - left).abs() < 0.005 && (ends[at][1] - right).abs() < 0.005, "{at}: {:?}", ends[at]);
+        near(0, 0.4, 0.0);
+        near(50, 0.2, 0.1);
+        near(100, 0.0, 0.2);
+        assert!(ends[..101].windows(2).all(|w| w[1][0] <= w[0][0] + 1e-4 && w[1][1] >= w[0][1] - 1e-4), "without steps back");
     }
 }

@@ -2,13 +2,16 @@
 //! own: a picture can take long to read and a display long to open, and the stage does not wait.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use rusty_core::filter::Kind as Work;
 use rusty_core::project::{Id, Project, Source};
 use rusty_win::capture::{Capture, Target};
+use rusty_win::filter::Extra;
 use rusty_win::gpu::{Gpu, Picture};
 use rusty_win::webcam::Webcam;
 use rusty_win::{desk, draw, say};
@@ -33,22 +36,55 @@ pub struct Live {
     written: Option<SystemTime>,
 }
 
+#[derive(Clone)]
 pub enum Look {
     Picture(Picture),
     Color([u8; 3]),
+    /// A colour that something was done to. It has no shape of its own either.
+    Plain(Picture),
     Nothing,
+}
+
+/// A file that a filter needs.
+pub struct Loaded {
+    pub extra: Result<Extra, String>,
+    written: Option<SystemTime>,
+    opened: Instant,
+}
+
+/// Which file, and what as: the same picture can be a mask and a table.
+pub type Which = (&'static str, PathBuf);
+
+/// What `work` needs, if it needs a file and one is chosen.
+pub fn which(work: &Work) -> Option<Which> {
+    work.file().filter(|f| !f.as_os_str().is_empty()).map(|f| (work.label(), f.clone()))
+}
+
+fn written(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+impl Loaded {
+    fn new(gpu: &Gpu, work: &Work, file: &Path) -> Option<Self> {
+        let written = written(file);
+        Some(Self { extra: Extra::read(gpu, work)?.map_err(|e| say(&e)), written, opened: Instant::now() })
+    }
+
+    fn stale(&self, file: &Path) -> bool {
+        self.opened.elapsed() > AGAIN && (self.extra.is_err() || written(file).is_some_and(|now| Some(now) != self.written))
+    }
 }
 
 impl Live {
     fn open(gpu: &Gpu, source: &Source) -> Self {
-        let mut written = None;
+        let mut at = None;
         let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
         let kind = match source {
             Source::Color { rgb } => Kind::Color(*rgb),
             Source::Text(text) => draw::text(gpu, text).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still),
             Source::Picture { file } if file.as_os_str().is_empty() => Kind::Missing("No image is chosen yet.".into()),
             Source::Picture { file } => {
-                written = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+                at = written(file);
                 draw::picture(gpu, file).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still)
             }
             Source::Display { device, cursor } => match desk::displays().iter().find(|d| d.device == *device) {
@@ -62,7 +98,7 @@ impl Live {
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
             Source::Desktop { .. } | Source::Microphone { .. } => Kind::Missing(String::new()),
         };
-        Self { source: source.clone(), kind, opened: Instant::now(), written }
+        Self { source: source.clone(), kind, opened: Instant::now(), written: at }
     }
 
     /// Whether it should be opened anew, although the project says the same as before.
@@ -70,7 +106,7 @@ impl Live {
         match (&self.kind, &self.source) {
             (Kind::Screen(capture), _) => capture.lock().unwrap().ended(),
             // A picture that another program writes, such as a score or an album cover.
-            (Kind::Still(_), Source::Picture { file }) => std::fs::metadata(file).and_then(|m| m.modified()).is_ok_and(|now| Some(now) != self.written),
+            (Kind::Still(_), Source::Picture { file }) => written(file).is_some_and(|now| Some(now) != self.written),
             (Kind::Missing(_), source) => !source.is_sound() && self.opened.elapsed() > AGAIN,
             _ => false,
         }
@@ -97,18 +133,22 @@ impl Live {
     }
 }
 
-pub type Open = Arc<HashMap<Id, Arc<Live>>>;
+#[derive(Default, Clone)]
+pub struct Open {
+    pub inputs: HashMap<Id, Arc<Live>>,
+    pub files: HashMap<Which, Arc<Loaded>>,
+}
 
 /// Keeps the inputs of the project open until it is dropped.
 pub struct Sources {
     projects: Sender<Arc<Project>>,
-    open: Arc<Mutex<Open>>,
+    open: Arc<Mutex<Arc<Open>>>,
 }
 
 impl Sources {
     pub fn start(gpu: &Gpu) -> Self {
         let (projects, told) = channel();
-        let open: Arc<Mutex<Open>> = Arc::default();
+        let open: Arc<Mutex<Arc<Open>>> = Arc::default();
         let (gpu, out) = (gpu.clone(), open.clone());
         thread::spawn(move || keep(&gpu, &told, &out));
         Self { projects, open }
@@ -118,16 +158,16 @@ impl Sources {
         _ = self.projects.send(project);
     }
 
-    pub fn open(&self) -> Open {
+    pub fn open(&self) -> Arc<Open> {
         self.open.lock().unwrap().clone()
     }
 
-    pub fn shared(&self) -> Arc<Mutex<Open>> {
+    pub fn shared(&self) -> Arc<Mutex<Arc<Open>>> {
         self.open.clone()
     }
 }
 
-fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
+fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
     let Ok(mut project) = projects.recv() else { return };
     loop {
         // Only the latest counts.
@@ -135,10 +175,10 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
             project = newer;
         }
         let old = out.lock().unwrap().clone();
-        let mut open = HashMap::new();
+        let mut open = Open::default();
         let mut changed = false;
         for input in project.inputs.iter().filter(|i| !i.source.is_sound()) {
-            let had = old.get(&input.id).filter(|live| live.source == input.source);
+            let had = old.inputs.get(&input.id).filter(|live| live.source == input.source);
             let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
                 let new = Arc::new(Live::open(gpu, &input.source));
                 match had {
@@ -150,16 +190,25 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
                     }
                 }
             });
-            open.insert(input.id, live);
+            open.inputs.insert(input.id, live);
         }
-        if changed || open.len() != old.len() {
+        for work in project.inputs.iter().flat_map(|i| &i.filters).chain(project.scenes.iter().flat_map(|s| &s.filters)).map(|f| &f.kind) {
+            let Some(which) = which(work).filter(|w| !open.files.contains_key(w)) else { continue };
+            let had = old.files.get(&which).filter(|had| !had.stale(&which.1)).cloned();
+            let loaded = had.or_else(|| {
+                changed = true;
+                Loaded::new(gpu, work, &which.1).map(Arc::new)
+            });
+            open.files.extend(loaded.map(|loaded| (which, loaded)));
+        }
+        if changed || (open.inputs.len(), open.files.len()) != (old.inputs.len(), old.files.len()) {
             *out.lock().unwrap() = Arc::new(open);
         }
         match projects.recv_timeout(Duration::from_millis(250)) {
             Ok(newer) => project = newer,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                *out.lock().unwrap() = Open::default();
+                *out.lock().unwrap() = Arc::default();
                 return;
             }
         }
@@ -179,7 +228,7 @@ mod tests {
         project.add_input(Source::Picture { file: file.clone() }, project.whole());
         let sources = Sources::start(&Gpu::new().unwrap());
         sources.follow(Arc::new(project));
-        let wide = || sources.open().values().next().and_then(|live| if let Look::Picture(p) = live.look() { Some(p.size.0) } else { None });
+        let wide = || sources.open().inputs.values().next().and_then(|live| if let Look::Picture(p) = live.look() { Some(p.size.0) } else { None });
         let becomes = |what: u32| {
             let until = Instant::now() + Duration::from_secs(3);
             while wide() != Some(what) {

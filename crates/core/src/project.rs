@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::filter::{Filter, Kind};
 use crate::geometry::{Rect, Turned};
+use crate::transition::{LONGEST, Quick, SHORTEST, Timed, Transition, Way};
 
 pub type Id = u32;
 pub type Size = (u32, u32);
@@ -80,6 +82,9 @@ pub struct Input {
     /// A sound that is heard in every scene, and is in none.
     #[serde(default)]
     pub global: bool,
+    /// In the order they are done.
+    #[serde(default)]
+    pub filters: Vec<Filter>,
 }
 
 fn one() -> f32 {
@@ -173,6 +178,17 @@ pub struct Scene {
     pub name: String,
     /// The lowest first.
     pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    /// How to come here, if not as to the others.
+    #[serde(default)]
+    pub transition: Option<Timed>,
+}
+
+impl Scene {
+    pub fn new(id: Id, name: String) -> Self {
+        Self { id, name, layers: Vec::new(), filters: Vec::new(), transition: None }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -180,8 +196,16 @@ pub struct Project {
     pub canvas: Size,
     pub inputs: Vec<Input>,
     pub scenes: Vec<Scene>,
-    /// The scene that is on.
+    /// The scene that is on; in Studio Mode, the one in the preview.
     pub current: Id,
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+    /// The one that is chosen.
+    #[serde(default)]
+    pub transition: Timed,
+    /// The buttons of the Studio Mode.
+    #[serde(default)]
+    pub quick: Vec<Quick>,
     /// The highest number given: none is used again, a step to undo may still have it.
     #[serde(default)]
     last: Id,
@@ -189,8 +213,107 @@ pub struct Project {
 
 impl Project {
     pub fn new(canvas: Size) -> Self {
-        let scene = Scene { id: 1, name: "Scene".into(), layers: Vec::new() };
-        Self { canvas, inputs: Vec::new(), scenes: vec![scene], current: 1, last: 1 }
+        let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), last: 1 };
+        new.usual_transitions();
+        new
+    }
+
+    /// Cut and Fade are always there. Of a project without any transitions, also the usual buttons are missing.
+    fn usual_transitions(&mut self) {
+        let none = self.transitions.is_empty();
+        for (at, way) in [Way::Cut, Way::Fade].into_iter().enumerate() {
+            if !self.transitions.iter().any(|t| t.way == way) {
+                let id = self.next();
+                self.transitions.insert(at, Transition { id, name: way.label().into(), way });
+            }
+        }
+        let id_of = |all: &[Transition], way: &Way| all.iter().find(|t| t.way == *way).map_or(0, |t| t.id);
+        let (cut, fade) = (id_of(&self.transitions, &Way::Cut), id_of(&self.transitions, &Way::Fade));
+        if none {
+            for (transition, black) in [(cut, false), (fade, false), (fade, true)] {
+                self.add_quick(Timed { transition, millis: 300 }, black);
+            }
+        }
+        if !self.transitions.iter().any(|t| t.id == self.transition.transition) {
+            self.transition = Timed { transition: fade, millis: 300 };
+        }
+    }
+
+    pub fn add_quick(&mut self, timed: Timed, black: bool) {
+        let id = self.next();
+        self.quick.push(Quick { id, timed, black });
+    }
+
+    /// Adds a transition and chooses it.
+    pub fn add_transition(&mut self, way: Way) -> Id {
+        let (id, name) = (self.next(), free_name(way.label(), |n| self.transitions.iter().any(|t| t.name == n)));
+        self.transitions.push(Transition { id, name, way });
+        self.transition.transition = id;
+        id
+    }
+
+    /// Takes one away, and everything that uses it goes back to the fade. Cut and Fade stay.
+    pub fn remove_transition(&mut self, id: Id) {
+        self.transitions.retain(|t| t.id != id || matches!(t.way, Way::Cut | Way::Fade));
+        self.quick.retain(|q| self.transitions.iter().any(|t| t.id == q.timed.transition));
+        for scene in &mut self.scenes {
+            scene.transition.take_if(|t| !self.transitions.iter().any(|o| o.id == t.transition));
+        }
+        self.usual_transitions();
+    }
+
+    pub fn rename_transition(&mut self, id: Id, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let name = free_name(name.trim(), |n| self.transitions.iter().any(|t| t.id != id && t.name == n));
+        self.transitions.iter_mut().filter(|t| t.id == id).for_each(|t| t.name.clone_from(&name));
+    }
+
+    pub fn way(&self, id: Id) -> Option<&Way> {
+        self.transitions.iter().find(|t| t.id == id).map(|t| &t.way)
+    }
+
+    /// How to come to this scene.
+    pub fn way_to(&self, scene: Id) -> (Way, u32) {
+        let own = self.scenes.iter().find(|s| s.id == scene).and_then(|s| s.transition);
+        let known = |t: Timed| Some((self.way(t.transition)?.clone(), t.millis));
+        own.and_then(known).or_else(|| known(self.transition)).unwrap_or((Way::Cut, 0))
+    }
+
+    /// The filters of an input or a scene.
+    pub fn filters(&self, of: Id) -> &[Filter] {
+        let scene = || self.scenes.iter().find(|s| s.id == of).map(|s| &s.filters);
+        self.input(of).map(|i| &i.filters).or_else(scene).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn filters_mut(&mut self, of: Id) -> Option<&mut Vec<Filter>> {
+        let input = self.inputs.iter_mut().find(|i| i.id == of).map(|i| &mut i.filters);
+        input.or_else(|| self.scenes.iter_mut().find(|s| s.id == of).map(|s| &mut s.filters))
+    }
+
+    pub fn add_filter(&mut self, of: Id, name: &str, kind: Kind) -> Option<Id> {
+        let id = self.next();
+        let filters = self.filters_mut(of)?;
+        let name = free_name(if name.trim().is_empty() { kind.label() } else { name.trim() }, |n| filters.iter().any(|f| f.name == n));
+        filters.push(Filter { id, name, on: true, kind });
+        Some(id)
+    }
+
+    pub fn rename_filter(&mut self, of: Id, id: Id, name: &str) {
+        let Some(filters) = self.filters_mut(of).filter(|_| !name.trim().is_empty()) else { return };
+        let name = free_name(name.trim(), |n| filters.iter().any(|f| f.id != id && f.name == n));
+        filters.iter_mut().filter(|f| f.id == id).for_each(|f| f.name.clone_from(&name));
+    }
+
+    /// Gives an input or a scene others like these. What it cannot have is left out.
+    pub fn paste_filters(&mut self, of: Id, filters: &[Filter]) {
+        let sound = self.input(of).is_some_and(|i| i.source.is_sound());
+        for filter in filters.iter().filter(|f| f.kind.is_sound() == sound) {
+            if let Some(id) = self.add_filter(of, &filter.name, filter.kind.clone()) {
+                self.filters_mut(of).into_iter().flatten().filter(|f| f.id == id).for_each(|f| f.on = filter.on);
+            }
+        }
     }
 
     fn next(&mut self) -> Id {
@@ -237,14 +360,9 @@ impl Project {
         self.inputs.iter().filter(|i| i.source.is_sound())
     }
 
-    /// Whether an input is heard now: everywhere, or because the scene that is on shows it.
-    pub fn is_heard(&self, input: &Input) -> bool {
-        input.global || self.scene().layers.iter().any(|l| l.visible && l.input == input.id)
-    }
-
     fn new_input(&mut self, name: &str, source: Source) -> Id {
         let (id, name) = (self.next(), free_name(name, |n| self.inputs.iter().any(|i| i.name == n)));
-        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false });
+        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false, filters: Vec::new() });
         id
     }
 
@@ -276,7 +394,10 @@ impl Project {
             _ => {
                 let id = self.new_input(&input.name, input.source.clone());
                 let new = self.input_mut(id).expect("just added");
-                *new = Input { id, name: std::mem::take(&mut new.name), global: false, ..input.clone() };
+                *new = Input { id, name: std::mem::take(&mut new.name), global: false, filters: Vec::new(), ..input.clone() };
+                for filter in &input.filters {
+                    self.paste_filters(id, std::slice::from_ref(filter));
+                }
                 id
             }
         };
@@ -309,7 +430,7 @@ impl Project {
 
     pub fn add_scene(&mut self) -> Id {
         let (id, name) = (self.next(), free_name("Scene", |n| self.scenes.iter().any(|s| s.name == n)));
-        self.scenes.push(Scene { id, name, layers: Vec::new() });
+        self.scenes.push(Scene::new(id, name));
         self.current = id;
         id
     }
@@ -322,6 +443,9 @@ impl Project {
         copy.name = free_name(&copy.name, |n| self.scenes.iter().any(|s| s.name == n));
         for layer in &mut copy.layers {
             layer.id = self.next();
+        }
+        for filter in &mut copy.filters {
+            filter.id = self.next();
         }
         self.current = copy.id;
         self.scenes.insert(at + 1, copy);
@@ -358,6 +482,22 @@ impl Project {
         }
         let name = free_name(name.trim(), |n| self.inputs.iter().any(|i| i.id != id && i.name == n));
         self.inputs.iter_mut().filter(|i| i.id == id).for_each(|i| i.name.clone_from(&name));
+    }
+
+    /// Takes over what is no step that can be undone: which scene is on, how loud sounds are, and how scenes
+    /// follow each other. An undo while live changes the picture that was edited, not these.
+    pub fn keep_from(&mut self, now: &Self) {
+        if self.number_of(now.current).is_some() {
+            self.current = now.current;
+        }
+        for input in &mut self.inputs {
+            if let Some(same) = now.input(input.id) {
+                (input.volume, input.muted) = (same.volume, same.muted);
+            }
+        }
+        self.transitions.clone_from(&now.transitions);
+        self.quick.clone_from(&now.quick);
+        (self.transition, self.last) = (now.transition, now.last);
     }
 
     /// Gives the canvas another size, with everything where it was.
@@ -397,11 +537,22 @@ impl Project {
                 layer.opacity = if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 1.0 };
             }
         }
+        for filters in inputs.iter_mut().map(|i| &mut i.filters).chain(scenes.iter_mut().map(|s| &mut s.filters)) {
+            filters.retain(|f| seen.insert(f.id));
+            filters.iter_mut().for_each(Filter::mend);
+        }
         for input in inputs {
             input.volume = if input.volume.is_finite() { input.volume.clamp(0.0, LOUDEST) } else { 1.0 };
             if let Source::Text(text) = &mut input.source {
                 text.size = if text.size.is_finite() { text.size.clamp(4.0, 2000.0) } else { 96.0 };
             }
+        }
+        project.transitions.retain(|t| seen.insert(t.id));
+        project.transitions.iter_mut().for_each(|t| t.way.mend());
+        project.quick.retain(|q| seen.insert(q.id));
+        let own = project.scenes.iter_mut().filter_map(|s| s.transition.as_mut());
+        for timed in own.chain(project.quick.iter_mut().map(|q| &mut q.timed)).chain([&mut project.transition]) {
+            timed.millis = timed.millis.clamp(SHORTEST, LONGEST);
         }
         project.last = seen.iter().copied().max().unwrap_or(1).max(project.last);
         // 0 is none, and there have to be numbers left for what is new.
@@ -409,6 +560,9 @@ impl Project {
             return None;
         }
         project.current = project.scene().id;
+        project.usual_transitions();
+        // Those that are not there go.
+        project.remove_transition(0);
         Some(project)
     }
 }
@@ -485,17 +639,7 @@ impl History {
         if live && step.canvas != now.canvas {
             step.resize(now.canvas);
         }
-        // The scene that is on stays on, and so does what is done with a sound: an undo while live changes
-        // the picture that was edited, not what is heard or which scene is seen.
-        if step.number_of(now.current).is_some() {
-            step.current = now.current;
-        }
-        for input in &mut step.inputs {
-            if let Some(same) = now.input(input.id) {
-                (input.volume, input.muted) = (same.volume, same.muted);
-            }
-        }
-        step.last = now.last;
+        step.keep_from(now);
         std::mem::swap(step, now);
     }
 }
@@ -611,7 +755,7 @@ mod tests {
         let mut p = Project::new((1920, 1080));
         p.add_global("Mic/Aux", Source::Microphone { device: None });
         let layer = p.add_input(Source::Desktop { device: None }, HALF);
-        let heard = |p: &Project| p.inputs.iter().map(|i| p.is_heard(i)).collect::<Vec<_>>();
+        let heard = |p: &Project| p.inputs.iter().map(|i| crate::transition::Program::new(crate::transition::Shot::of(p, p.current)).heard(i).1 == 1.0).collect::<Vec<_>>();
         assert_eq!(heard(&p), [true, true]);
         p.layer_mut(layer).unwrap().visible = false;
         assert_eq!(heard(&p), [true, false]);
@@ -644,6 +788,64 @@ mod tests {
         let id = p.add_input(color(1), Rect::new(0.0, 0.0, 1920.0, 1080.0));
         p.resize((1080, 1920));
         assert_eq!(p.layer(id).unwrap().place, Rect::new(0.0, 656.25, 1080.0, 607.5));
+    }
+
+    #[test]
+    fn a_file_without_transitions_gets_the_usual_ones() {
+        let p = Project::new((1920, 1080));
+        let mut old = serde_json::to_value(&p).unwrap();
+        for name in ["transitions", "transition", "quick"] {
+            old.as_object_mut().unwrap().remove(name);
+        }
+        let mended = Project::parse(old.to_string().as_bytes()).unwrap();
+        assert_eq!(mended.transitions.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Cut", "Fade"]);
+        assert_eq!((mended.quick.len(), mended.way_to(mended.current)), (3, (Way::Fade, 300)));
+        let mut bad = serde_json::to_value(&p).unwrap();
+        bad["scenes"][0]["transition"] = serde_json::json!({"transition": 777, "millis": 5});
+        bad["quick"][0]["transition"] = 778.into();
+        bad["transition"]["millis"] = 1.into();
+        let mended = Project::parse(bad.to_string().as_bytes()).unwrap();
+        assert_eq!((mended.scene().transition, mended.quick.len(), mended.transition.millis), (None, 2, SHORTEST));
+    }
+
+    #[test]
+    fn a_scene_can_have_a_transition_of_its_own() {
+        let mut p = Project::new((1920, 1080));
+        let own = p.add_transition(Way::Color { rgb: [0; 3], at: 0.5 });
+        let fade = p.transitions[1].id;
+        p.transition = Timed { transition: fade, millis: 200 };
+        p.scenes[0].transition = Some(Timed { transition: own, millis: 700 });
+        let other = p.add_scene();
+        assert_eq!((p.way_to(1).1, p.way_to(other)), (700, (Way::Fade, 200)));
+        p.add_quick(Timed { transition: own, millis: 100 }, false);
+        p.remove_transition(own);
+        p.remove_transition(fade);
+        assert_eq!((p.way_to(1), p.quick.len(), p.transitions.len()), ((Way::Fade, 200), 3, 2));
+    }
+
+    #[test]
+    fn filters_go_along_with_what_is_copied() {
+        let mut p = Project::new((1920, 1080));
+        let layer = p.add_input(color(1), HALF);
+        let input = p.layer(layer).unwrap().input;
+        let first = p.add_filter(input, "", Kind::Sharpen { amount: 0.5 }).unwrap();
+        p.add_filter(input, "Sharpen", Kind::Sharpen { amount: 0.1 });
+        p.filters_mut(input).unwrap()[0].on = false;
+        p.add_filter(1, "", Kind::Delay { millis: 50.0 });
+        assert_eq!(p.filters(input).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Sharpen", "Sharpen 2"]);
+        p.rename_filter(input, first, "Sharpen 2");
+        assert_eq!(p.filters(input)[0].name, "Sharpen 2 2");
+        let (one, all) = (p.layer(layer).unwrap().clone(), p.input(input).unwrap().clone());
+        p.paste(&one, &all, true);
+        p.duplicate_scene(1);
+        let mut ids: Vec<Id> = p.inputs.iter().flat_map(|i| &i.filters).chain(p.scenes.iter().flat_map(|s| &s.filters)).map(|f| f.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!((ids.len(), p.inputs[1].filters[0].on, p.inputs[1].filters[0].name.as_str()), (6, false, "Sharpen 2 2"));
+        let mic = p.add_global("Mic/Aux", Source::Microphone { device: None });
+        p.paste_filters(mic, &all.filters);
+        assert!(p.filters(mic).is_empty(), "nothing to sharpen in a sound");
+        assert_eq!(Project::parse(&serde_json::to_vec(&p).unwrap()).unwrap(), p);
     }
 
     #[test]

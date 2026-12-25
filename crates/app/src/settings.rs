@@ -267,6 +267,7 @@ pub struct Prefs {
     /// The channels of the mixer stand beside each other.
     pub mixer_upright: bool,
     pub snap: Snap,
+    pub studio: StudioMode,
     pub ask_start_stream: bool,
     pub ask_stop_stream: bool,
     pub ask_stop_record: bool,
@@ -296,6 +297,29 @@ impl Default for Snap {
     }
 }
 
+/// One scene is made ready while viewers see another.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudioMode {
+    pub on: bool,
+    /// What is changed in the scene that viewers see is only seen after the next transition.
+    pub apart: bool,
+    /// After a transition, the scene that was on is the one to be made ready.
+    pub swap: bool,
+    /// A double click on a scene shows it to viewers.
+    pub double: bool,
+    /// The preview is above the program instead of beside it.
+    pub stacked: bool,
+    /// Above both stands which is which.
+    pub names: bool,
+}
+
+impl Default for StudioMode {
+    fn default() -> Self {
+        Self { on: false, apart: true, swap: true, double: true, stacked: false, names: true }
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -313,6 +337,7 @@ impl Default for Prefs {
             scene_grid: false,
             mixer_upright: true,
             snap: Snap::default(),
+            studio: StudioMode::default(),
             ask_start_stream: false,
             ask_stop_stream: false,
             ask_stop_record: false,

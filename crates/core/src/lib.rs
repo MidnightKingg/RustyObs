@@ -3,6 +3,9 @@
 pub mod amf;
 pub mod back;
 pub mod codec;
+pub mod cube;
+pub mod effects;
+pub mod filter;
 pub mod flv;
 pub mod geometry;
 pub mod mix;
@@ -10,6 +13,7 @@ pub mod mkv;
 pub mod mp4;
 pub mod project;
 pub mod rtmp;
+pub mod transition;
 pub mod video;
 
 pub use codec::{Codec, Container, Effort, Quality};

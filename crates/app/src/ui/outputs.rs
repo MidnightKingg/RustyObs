@@ -80,6 +80,10 @@ impl Desk {
                 }
                 self.done(0);
             }
+            let studio = self.prefs.studio.on;
+            if look::wide_button(ui, wide, "Studio Mode", studio.then_some(tone().select)).clicked() {
+                self.set_studio(!studio);
+            }
             if look::wide_button(ui, wide, "Settings", None).clicked() {
                 self.open_settings();
             }

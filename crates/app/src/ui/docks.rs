@@ -19,12 +19,13 @@ pub enum Dock {
     Sources,
     Mixer,
     Platforms,
+    Transitions,
     Controls,
     Stats,
 }
 
 impl Dock {
-    pub const ALL: [Self; 6] = [Self::Scenes, Self::Sources, Self::Mixer, Self::Platforms, Self::Controls, Self::Stats];
+    pub const ALL: [Self; 7] = [Self::Scenes, Self::Sources, Self::Mixer, Self::Platforms, Self::Transitions, Self::Controls, Self::Stats];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -32,6 +33,7 @@ impl Dock {
             Self::Sources => "Sources",
             Self::Mixer => "Audio Mixer",
             Self::Platforms => "Platforms",
+            Self::Transitions => "Scene Transitions",
             Self::Controls => "Controls",
             Self::Stats => "Stats",
         }
@@ -44,6 +46,7 @@ impl Dock {
             Self::Sources => (Area::Bottom, 1.35, true),
             Self::Mixer => (Area::Bottom, 2.0, true),
             Self::Platforms => (Area::Bottom, 1.05, true),
+            Self::Transitions => (Area::Bottom, 0.95, true),
             Self::Controls => (Area::Bottom, 0.95, true),
             Self::Stats => (Area::Right, 1.0, false),
         };
@@ -321,6 +324,7 @@ impl Desk {
                 Dock::Sources => self.sources(ui),
                 Dock::Mixer => self.mixer(ui),
                 Dock::Platforms => self.platforms(ui),
+                Dock::Transitions => self.transitions(ui),
                 Dock::Controls => self.controls(ui),
                 Dock::Stats => self.stats(ui),
             }
@@ -396,7 +400,7 @@ mod tests {
         layout.put(Dock::Controls, area, at);
         assert_eq!(layout.within(Area::Left).map(|p| p.dock).collect::<Vec<_>>(), [Dock::Controls]);
         layout.put(Dock::Controls, Area::Bottom, 1);
-        assert_eq!(layout.within(Area::Bottom).map(|p| p.dock).collect::<Vec<_>>(), [Dock::Scenes, Dock::Controls, Dock::Sources, Dock::Mixer, Dock::Platforms]);
+        assert_eq!(layout.within(Area::Bottom).map(|p| p.dock).collect::<Vec<_>>(), [Dock::Scenes, Dock::Controls, Dock::Sources, Dock::Mixer, Dock::Platforms, Dock::Transitions]);
     }
 
     #[test]

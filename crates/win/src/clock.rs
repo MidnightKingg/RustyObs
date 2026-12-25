@@ -63,6 +63,11 @@ pub fn from_counter(time: i64) -> i64 {
     time - start()
 }
 
+/// When a sample of sound is.
+pub fn moment(sample: i64) -> i64 {
+    (i128::from(sample) * i128::from(SECOND) / i128::from(RATE)) as i64
+}
+
 /// Which sample of sound belongs to a time.
 pub fn sample(time: i64) -> i64 {
     (i128::from(time) * i128::from(RATE) / i128::from(SECOND)) as i64

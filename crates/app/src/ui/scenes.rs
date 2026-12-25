@@ -64,6 +64,10 @@ impl Desk {
         let on = self.project.current == id;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, name));
+        let live = self.on_program(id);
+        if live {
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description("Your viewers see this scene"));
+        }
         let hot = response.hovered() || response.has_focus();
         let line = rect.with_min_y(rect.bottom() - ROW.min(22.0).max(size.y.min(ROW)));
         if self.prefs.scene_grid {
@@ -71,12 +75,15 @@ impl Desk {
             let shape = self.project.canvas.1 as f32 / self.project.canvas.0 as f32;
             let seen = Rect::from_center_size(room.center(), vec2((room.height() / shape).min(room.width()), room.height().min(room.width() * shape)));
             show_picture(ui, seen, u64::from(id), self.view.thumbs.contains_key(&id));
-            if on || hot {
-                ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(4), Stroke::new(2.0, if on { tone().select } else { tone().raised }), StrokeKind::Inside);
+            if on || hot || live {
+                ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(4), Stroke::new(2.0, if live { tone().live } else if on { tone().select } else { tone().raised }), StrokeKind::Inside);
             }
         }
         if on || hot {
             ui.painter().rect_filled(line, CornerRadius::same(3), if on { tone().select } else { tone().raised.gamma_multiply(0.6) });
+        }
+        if live {
+            ui.painter().rect_filled(line.with_max_x(line.left() + 3.0), CornerRadius::same(1), tone().live);
         }
         if self.naming.as_ref().is_some_and(|n| n.of == Named::Scene(id)) {
             ui.scope_builder(egui::UiBuilder::new().max_rect(line.shrink2(vec2(2.0, 0.0))), |ui| self.name_field(ui, Named::Scene(id), line.width() - 4.0));
@@ -86,7 +93,11 @@ impl Desk {
         if response.clicked() || response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
             self.show_scene(id);
         }
-        if response.double_clicked() || response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)) {
+        if response.double_clicked() && self.prefs.studio.on {
+            if self.prefs.studio.double {
+                self.take();
+            }
+        } else if response.double_clicked() || response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)) {
             self.rename(Named::Scene(id), name);
         }
         // It goes where the mouse is as soon as that is over another one.
@@ -118,14 +129,10 @@ impl Desk {
                 }
             }
             ui.separator();
+            self.filters_menu(ui, id);
+            ui.menu_button("Transition Override", |ui| self.override_menu(ui, id));
+            ui.separator();
             ui.checkbox(&mut self.prefs.scene_grid, "Grid Mode");
         });
-    }
-
-    fn show_scene(&mut self, id: Id) {
-        if self.project.current != id {
-            self.project.current = id;
-            self.chosen = None;
-        }
     }
 }

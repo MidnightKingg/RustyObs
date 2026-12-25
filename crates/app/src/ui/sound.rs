@@ -48,7 +48,7 @@ impl Desk {
         let passed = ui.input(|i| i.stable_dt).min(0.5);
         let levels = self.studio.mixer.levels();
         self.meters.retain(|id, _| self.project.input(*id).is_some());
-        let sounds: Vec<Input> = self.project.sounds().filter(|i| self.project.is_heard(i)).cloned().collect();
+        let sounds: Vec<Input> = self.project.sounds().filter(|i| self.program.heard(i) != (0.0, 0.0)).cloned().collect();
         for input in &sounds {
             self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed);
         }
@@ -146,6 +146,7 @@ impl Desk {
             if ui.button("Rename").clicked() {
                 self.rename(Named::Sound(input.id), &input.name);
             }
+            self.filters_menu(ui, input.id);
             if ui.button("Properties").clicked() {
                 self.open_properties(input.id);
             }

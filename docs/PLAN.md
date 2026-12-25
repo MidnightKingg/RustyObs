@@ -21,7 +21,7 @@ icons are RustyObs' own.
 - [ ] Settings with General, Appearance, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
       OK, Cancel, Apply
 - [x] Properties, with a preview; Add Source with what there already is; Edit Transform
-- [ ] Copy, paste and duplicate sources, filters and transforms; flip, rotate, order
+- [x] Copy, paste and duplicate sources, filters and transforms; flip, rotate, order
 
 ## 3. Encoders
 
@@ -36,11 +36,12 @@ icons are RustyObs' own.
 
 ## 4. Studio Mode, transitions, filters
 
-- [ ] Studio Mode with quick transitions, a T-bar and swapping
-- [ ] Cut, Fade, Slide, Swipe, Fade to Color, Luma Wipe, Stinger; one of its own for a scene
-- [ ] Filters for pictures: crop, colour correction, chroma, colour and luma key, sharpen, scroll, mask, LUT,
+- [x] Studio Mode with quick transitions, a T-bar and swapping
+- [x] Cut, Fade, Slide, Swipe, Fade to Color, Luma Wipe; one of its own for a scene
+- [ ] Stinger: a video over the change of scenes
+- [x] Filters for pictures: crop, colour correction, chroma, colour and luma key, sharpen, scroll, mask, LUT,
       delay, scaling
-- [ ] Filters for sound: gain, noise suppression, noise gate, expander, compressor, limiter, equalizer, invert
+- [x] Filters for sound: gain, noise suppression, noise gate, expander, compressor, limiter, equalizer, invert
 
 ## 5. Sound, hotkeys, replay
 

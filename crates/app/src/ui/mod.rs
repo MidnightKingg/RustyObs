@@ -3,6 +3,7 @@
 mod canvas;
 mod dialogs;
 mod docks;
+mod filters;
 mod menus;
 mod outputs;
 mod properties;
@@ -10,6 +11,7 @@ mod scenes;
 mod settings;
 mod sound;
 mod sources;
+mod studio;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
+use rusty_core::filter::{Filter, Kind};
 use rusty_core::project::{History, Id, Input, Layer, Project, Source};
+use rusty_core::transition::Program;
 use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
 use rusty_win::{ask, desk, draw, ffmpeg, sound as devices, webcam};
@@ -30,7 +34,7 @@ use crate::library::Shelf;
 use crate::look::{self, Icon, tone};
 use crate::record::Recording;
 use crate::settings::{Prefs, Saver, Settings};
-use crate::stage::{Studio, View};
+use crate::stage::{Studio, View, whole};
 use crate::stream::Broadcast;
 
 /// The picture of the program, among those that the window shows; the others have the numbers of their
@@ -38,12 +42,16 @@ use crate::stream::Broadcast;
 const PROGRAM: u64 = 0;
 /// Added to the numbers of the inputs whose pictures are shown.
 const INPUTS: u64 = 1 << 32;
+/// The picture of the scene that is made ready, in the Studio Mode.
+const PREVIEW: u64 = 1 << 33;
 
 pub use docks::Layout;
 
 /// What a file is asked for.
 enum Purpose {
     PictureOf(Id),
+    /// Of what the filter is, and which one.
+    FilterFile(Id, Id),
     Folder,
     Ffmpeg,
     Import(Shelf),
@@ -65,6 +73,8 @@ enum Named {
     Input(Id),
     /// An input in the mixer: it can be in the list of the sources too.
     Sound(Id),
+    /// Of what it is, and which one.
+    Filter(Id, Id),
 }
 
 pub struct Desk {
@@ -80,7 +90,7 @@ pub struct Desk {
     pub pictures: HashMap<u64, Picture>,
     /// The project as it was after the last finished step, and as the studio and the disk know it.
     settled: Project,
-    followed: Project,
+    followed: (Project, Program, bool),
     saved: (Prefs, Project, Settings),
     changed: Option<Instant>,
     history: History,
@@ -88,6 +98,12 @@ pub struct Desk {
     window: isize,
     chosen: Option<Id>,
     copied: Option<(Layer, Input)>,
+    copied_filters: Vec<Filter>,
+    /// What viewers see.
+    program: Program,
+    /// The scene they saw before, until the transition is over.
+    left: Option<Id>,
+    bar: studio::Bar,
     /// A layer to place others as.
     copied_place: Option<Layer>,
     sight: canvas::Look,
@@ -129,7 +145,11 @@ impl Desk {
             studio,
             pictures: HashMap::new(),
             settled: project.clone(),
-            followed: project.clone(),
+            followed: (project.clone(), whole(&project), false),
+            program: whole(&project),
+            left: None,
+            bar: Default::default(),
+            copied_filters: Vec::new(),
             saved: (prefs.clone(), project.clone(), settings.clone()),
             project,
             settings,
@@ -185,6 +205,7 @@ impl Desk {
     pub fn unseen(&mut self) {
         self.answered();
         self.watch_outputs();
+        self.direct();
         if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.save();
         }
@@ -200,6 +221,7 @@ impl Desk {
         self.view = self.studio.view();
         self.pictures.clear();
         self.pictures.extend(self.view.program.clone().map(|p| (PROGRAM, p)));
+        self.pictures.extend(self.view.preview.clone().map(|p| (PREVIEW, p)));
         self.pictures.extend(self.view.thumbs.iter().map(|(id, p)| (u64::from(*id), p.clone())));
         self.pictures.extend(self.view.inputs.iter().map(|(id, p)| (INPUTS + u64::from(*id), p.clone())));
         self.dress(ui.ctx());
@@ -371,15 +393,7 @@ impl Desk {
             return;
         }
         let mut before = std::mem::replace(&mut self.settled, self.project.clone());
-        // The scene that is on and how loud something is are not steps.
-        if before.scenes.iter().any(|s| s.id == self.project.current) {
-            before.current = self.project.current;
-        }
-        for input in &mut before.inputs {
-            if let Some(now) = self.project.input(input.id) {
-                (input.volume, input.muted) = (now.volume, now.muted);
-            }
-        }
+        before.keep_from(&self.project);
         if before != self.project {
             self.history.push(before);
         }
@@ -389,15 +403,11 @@ impl Desk {
     /// off the mouse and the keys, and to the disk a little later.
     fn settle(&mut self, ctx: &egui::Context) {
         // A menu closes by itself at a click, but not when something in it was chosen with a key.
-        let chosen = self.project != self.followed || (&self.prefs, &self.settings) != (&self.saved.0, &self.saved.2) || self.naming.is_some() || self.asking.is_some();
+        let chosen = self.project != self.followed.0 || (&self.prefs, &self.settings) != (&self.saved.0, &self.saved.2) || self.naming.is_some() || self.asking.is_some();
         if chosen && ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
             Popup::close_all(ctx);
         }
-        if self.project != self.followed {
-            self.studio.follow(&self.project);
-            self.followed = self.project.clone();
-            self.changed = Some(Instant::now());
-        }
+        self.direct();
         if (&self.prefs, &self.settings) != (&self.saved.0, &self.saved.2) && self.changed.is_none() {
             self.changed = Some(Instant::now());
         }
@@ -442,7 +452,8 @@ impl Desk {
         let what = match &purpose {
             Purpose::Folder => ask::What::Folder,
             Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
-            Purpose::PictureOf(_) => ask::What::File("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff"),
+            Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
+            Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff"),
             Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
         };
@@ -463,6 +474,7 @@ impl Desk {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
+            (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
             _ => {}
@@ -497,6 +509,7 @@ impl Desk {
                 _ if dropped => {}
                 Named::Scene(id) => self.project.rename_scene(id, &text),
                 Named::Input(id) | Named::Sound(id) => self.project.rename_input(id, &text),
+                Named::Filter(of, id) => self.project.rename_filter(of, id, &text),
             }
         }
         true

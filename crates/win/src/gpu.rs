@@ -126,6 +126,13 @@ impl Gpu {
         texture.ok_or_else(Error::empty)
     }
 
+    /// The same, and what is below it shows through where nothing is drawn.
+    pub fn sheet(&self, size: Size) -> Result<Canvas> {
+        let mut canvas = self.canvas(size)?;
+        canvas.picture.opaque = false;
+        Ok(canvas)
+    }
+
     /// Something that can be drawn on, and shown.
     pub fn canvas(&self, size: Size) -> Result<Canvas> {
         let texture = self.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, None)?;
@@ -251,11 +258,11 @@ pub fn bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
 }
 
-/// A buffer that shaders read `T` from, filled anew before each use.
-pub(crate) struct Constants<T>(ID3D11Buffer, std::marker::PhantomData<T>);
+/// A buffer that shaders read `T` from, filled anew before each use. The second number is its register.
+pub(crate) struct Constants<T>(ID3D11Buffer, u32, std::marker::PhantomData<T>);
 
 impl<T: Copy> Constants<T> {
-    pub fn new(gpu: &Gpu) -> Result<Self> {
+    pub fn new(gpu: &Gpu, register: u32) -> Result<Self> {
         let desc = D3D11_BUFFER_DESC {
             ByteWidth: size_of::<T>().next_multiple_of(16) as u32,
             Usage: D3D11_USAGE_DYNAMIC,
@@ -265,7 +272,7 @@ impl<T: Copy> Constants<T> {
         };
         let mut buffer = None;
         unsafe { gpu.device().CreateBuffer(&desc, None, Some(&mut buffer))? };
-        Ok(Self(buffer.ok_or_else(Error::empty)?, std::marker::PhantomData))
+        Ok(Self(buffer.ok_or_else(Error::empty)?, register, std::marker::PhantomData))
     }
 
     pub fn set(&self, context: &ID3D11DeviceContext, value: &T) -> Result<()> {
@@ -275,8 +282,8 @@ impl<T: Copy> Constants<T> {
             mapped.pData.cast::<T>().write_unaligned(*value);
             context.Unmap(&self.0, 0);
             let buffers = [Some(self.0.clone())];
-            context.VSSetConstantBuffers(0, Some(&buffers));
-            context.PSSetConstantBuffers(0, Some(&buffers));
+            context.VSSetConstantBuffers(self.1, Some(&buffers));
+            context.PSSetConstantBuffers(self.1, Some(&buffers));
         }
         Ok(())
     }

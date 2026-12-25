@@ -234,5 +234,8 @@ impl Desk {
         if ui.button("Properties").clicked() {
             self.open_properties(input.id);
         }
+        if ui.button("Filters").clicked() {
+            self.open_filters(input.id);
+        }
     }
 }

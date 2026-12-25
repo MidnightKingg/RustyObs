@@ -118,6 +118,14 @@ impl Desk {
         }
         ui.separator();
         let id = self.chosen.unwrap_or(0);
+        let input = self.project.layer(id).map(|l| l.input);
+        if item(ui, input.is_some_and(|i| !self.project.filters(i).is_empty()), "Copy Filters", None) {
+            self.copy_filters(input.unwrap_or(0));
+        }
+        if item(ui, input.is_some_and(|i| self.fit(i)), "Paste Filters", None) {
+            self.paste_filters(input.unwrap_or(0));
+        }
+        ui.separator();
         ui.add_enabled_ui(self.can_place(id), |ui| ui.menu_button("Transform", |ui| self.transform_menu(ui, id)));
         ui.add_enabled_ui(self.chosen.is_some(), |ui| ui.menu_button("Order", |ui| self.order_menu(ui, id)));
         ui.separator();
@@ -241,6 +249,8 @@ impl Desk {
     fn show_scenes(&mut self, project: Project) {
         (self.settled, self.project, self.history) = (project.clone(), project, History::default());
         (self.chosen, self.drag, self.naming) = (None, None, None);
+        // Its numbers mean something else now: there is no way from the old scene to the new one.
+        (self.program, self.left, self.bar) = (crate::stage::whole(&self.project), None, Default::default());
         self.dialogs.leave_scenes();
         self.meters.clear();
     }
@@ -438,6 +448,8 @@ impl Desk {
         if let Some(layer) = self.project.layer_mut(id) {
             (layer.visible, layer.locked) = (visible, locked);
         }
+        ui.separator();
+        self.filters_menu(ui, input.id);
         ui.separator();
         if ui.button("Properties").clicked() {
             self.open_properties(input.id);

@@ -4,7 +4,7 @@ use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2
 use rusty_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
 use rusty_core::project::{Crop, Id, Layer, Project, Size};
 
-use super::{Desk, PROGRAM, context_menu, show_picture};
+use super::{Desk, PREVIEW, PROGRAM, context_menu, show_picture};
 use crate::look::tone;
 use crate::settings::Snap;
 
@@ -185,6 +185,9 @@ impl Desk {
             room.max.y = bar.top() - 4.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| self.toolbar(ui));
         }
+        if self.prefs.studio.on {
+            return self.both(ui, room);
+        }
         ui.scope_builder(egui::UiBuilder::new().id_salt("canvas").max_rect(room), |ui| self.canvas(ui, room));
     }
 
@@ -213,12 +216,13 @@ impl Desk {
         Sight { rect: Rect::from_center_size(inner.center() + self.sight.pan, size * scale), scale }
     }
 
-    fn canvas(&mut self, ui: &mut Ui, room: Rect) {
+    pub(super) fn canvas(&mut self, ui: &mut Ui, room: Rect) {
         let response = ui.allocate_rect(room, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Preview"));
         let sight = self.sight(ui, room, &response);
         ui.set_clip_rect(room);
-        show_picture(ui, sight.rect, PROGRAM, self.view.program.is_some());
+        let (id, there) = if self.prefs.studio.on { (PREVIEW, self.view.preview.is_some()) } else { (PROGRAM, self.view.program.is_some()) };
+        show_picture(ui, sight.rect, id, there);
         if self.sight.locked {
             self.drag = None;
         } else {

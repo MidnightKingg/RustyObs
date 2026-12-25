@@ -49,6 +49,9 @@ impl Desk {
             if button(ui, there, Icon::Settings, "Source Properties") {
                 self.open_properties(input);
             }
+            if button(ui, there, Icon::Filters, "Source Filters") {
+                self.open_filters(input);
+            }
             if button(ui, there && at < last, Icon::Up, "Move Source Up") {
                 self.order(id, Order::Up);
             }

@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Error, Result};
 
+use crate::filter::Filters;
 use crate::gpu::{Canvas, Constants, Gpu, Picture, Stage, bytes, compile, over};
 
 const SHADERS: &str = include_str!("compose.hlsl");
@@ -21,7 +22,7 @@ struct Draw {
 }
 
 pub struct Composer {
-    gpu: Gpu,
+    pub(crate) gpu: Gpu,
     quad: ID3D11VertexShader,
     layer: ID3D11PixelShader,
     brightness: ID3D11PixelShader,
@@ -31,6 +32,7 @@ pub struct Composer {
     /// Both sides of a picture are drawn: turned over, it has its corners the other way round.
     raster: ID3D11RasterizerState,
     draw: Constants<Draw>,
+    pub(crate) filters: Filters,
 }
 
 unsafe impl Send for Composer {}
@@ -69,7 +71,8 @@ impl Composer {
             smooth: smooth.ok_or_else(Error::empty)?,
             blend: over(gpu)?,
             raster: raster.ok_or_else(Error::empty)?,
-            draw: Constants::new(gpu)?,
+            draw: Constants::new(gpu, 0)?,
+            filters: Filters::new(gpu)?,
             gpu: gpu.clone(),
         })
     }
@@ -80,7 +83,7 @@ impl Composer {
         let context = self.gpu.context();
         self.aim(&canvas.target, canvas.picture.size, true);
         unsafe {
-            context.ClearRenderTargetView(&canvas.target, &[0.0, 0.0, 0.0, 1.0]);
+            context.ClearRenderTargetView(&canvas.target, &[0.0, 0.0, 0.0, f32::from(u8::from(canvas.picture.opaque))]);
             context.PSSetShader(&self.layer, None);
         }
         for (fill, place, opacity) in layers {
@@ -135,6 +138,20 @@ impl Composer {
         Ok(())
     }
 
+    /// Draws all of `from` on all of `to` with `shader`, instead of what was there.
+    pub(crate) fn cover(&self, shader: &ID3D11PixelShader, from: &Picture, to: &Canvas) -> Result<()> {
+        let context = self.gpu.context();
+        let corners = [[-1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0], [-1.0, -1.0, 0.0, 1.0], [1.0, -1.0, 1.0, 1.0]];
+        self.aim(&to.target, to.picture.size, false);
+        self.draw.set(context, &Draw { corners, color: [1.0; 4], size: [from.size.0 as f32, from.size.1 as f32], flags: [1.0, f32::from(u8::from(from.opaque))] })?;
+        unsafe {
+            context.PSSetShader(shader, None);
+            context.PSSetShaderResources(0, Some(&[Some(from.view.clone())]));
+            context.Draw(4, 0);
+        }
+        Ok(())
+    }
+
     fn aim(&self, target: &ID3D11RenderTargetView, size: Size, blend: bool) {
         let context = self.gpu.context();
         let port = D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() };
@@ -151,10 +168,10 @@ impl Composer {
     }
 
     /// Lets go of what was drawn on and of what was drawn: the next may want them the other way round.
-    fn done(&self) {
+    pub(crate) fn done(&self) {
         unsafe {
             self.gpu.context().OMSetRenderTargets(None, None);
-            self.gpu.context().PSSetShaderResources(0, Some(&[None]));
+            self.gpu.context().PSSetShaderResources(0, Some(&[None, None, None]));
         }
     }
 }

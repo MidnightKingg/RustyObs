@@ -54,7 +54,7 @@ fn turn(photo: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
 }
 
 /// Reads the first picture of a file, blue first; with `only_size`, nothing but how large it is.
-fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
+pub(crate) fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
     com();
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;

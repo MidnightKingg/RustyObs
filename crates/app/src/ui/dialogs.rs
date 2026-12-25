@@ -6,9 +6,11 @@ use rusty_core::project::{Id, Input, Layer, Source, Text};
 use rusty_win::draw;
 
 use super::docks::hint;
+use super::filters::Sieves;
 use super::properties::Properties;
 use super::settings::Sheet;
 use super::sources::{field, icon_of};
+use super::studio::Setting;
 use super::{Desk, INPUTS, quiet, show_picture};
 use crate::library::Shelf;
 use crate::look::{self, tone};
@@ -24,17 +26,19 @@ pub(super) struct Dialogs {
     pub adding: Option<Adding>,
     pub properties: Option<Properties>,
     pub transform: Option<Placing>,
+    pub filters: Option<Sieves>,
+    pub transition: Option<Setting>,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
     pub fn leave_scenes(&mut self) {
-        (self.adding, self.properties, self.transform) = (None, None, None);
+        (self.adding, self.properties, self.transform, self.filters, self.transition) = Default::default();
     }
 }
 
@@ -128,6 +132,8 @@ impl Desk {
     pub(super) fn show_dialogs(&mut self, ui: &mut Ui) {
         self.show_properties(ui);
         self.show_transform(ui);
+        self.show_filters(ui);
+        self.show_transition(ui);
         self.show_adding(ui);
         self.show_sheet(ui);
         self.show_question(ui);
@@ -314,11 +320,15 @@ impl Desk {
     /// The picture of an input, or its icon.
     pub(super) fn input_picture(&self, ui: &Ui, input: &Input, room: Rect) {
         ui.painter().rect_filled(room, 0, egui::Color32::BLACK);
-        if let Source::Color { rgb: [r, g, b] } = input.source {
-            ui.painter().rect_filled(room, 0, egui::Color32::from_rgb(r, g, b));
-        } else if let Some(size) = self.view.sizes.get(&input.id) {
+        let id = INPUTS + u64::from(input.id);
+        if let Some(size) = self.view.sizes.get(&input.id) {
             let fits = Room::new(room.left(), room.top(), room.width(), room.height()).fitting(size.0 as f32, size.1 as f32);
-            show_picture(ui, Rect::from_min_size(pos2(fits.x, fits.y), vec2(fits.w, fits.h)), INPUTS + u64::from(input.id), true);
+            show_picture(ui, Rect::from_min_size(pos2(fits.x, fits.y), vec2(fits.w, fits.h)), id, true);
+        } else if self.view.inputs.contains_key(&input.id) {
+            // A colour that filters changed.
+            show_picture(ui, room, id, true);
+        } else if let Source::Color { rgb: [r, g, b] } = input.source {
+            ui.painter().rect_filled(room, 0, egui::Color32::from_rgb(r, g, b));
         } else {
             look::icon(ui.painter(), room, icon_of(&input.source), tone().dim);
         }
