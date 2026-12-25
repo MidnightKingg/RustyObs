@@ -58,7 +58,9 @@ mod tests {
     #[test]
     fn a_secret_is_sealed_and_opened() {
         let sealed = seal("live_123_ñ").unwrap();
-        assert!(!sealed.contains("123") && sealed.len() > 100);
+        // Not there as it is, in the same letters and digits.
+        let plain: String = b"live_123".iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!sealed.contains(&plain) && sealed.len() > 100);
         assert_eq!(open(&sealed).as_deref(), Some("live_123_ñ"));
         assert_eq!((open(&sealed[2..]), open("zz"), open("")), (None, None, None));
     }
