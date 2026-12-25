@@ -100,7 +100,7 @@ fn onsets(file: &Path) -> (Vec<f64>, Vec<f64>) {
     let first = run("ffprobe", &["-v", "error", "-select_streams", "a", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
     let first: f64 = String::from_utf8(first).unwrap().trim().trim_end_matches(',').parse().unwrap();
     let pcm = run("ffmpeg", &["-v", "error", "-i", file, "-vn", "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
-    let pcm: Vec<i16> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let pcm: Vec<i16> = pcm.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     let (mut loud, mut quiet) = (Vec::new(), 48_000);
     for (n, value) in pcm.iter().enumerate() {
         if value.unsigned_abs() > 4000 {
@@ -225,6 +225,6 @@ fn a_click_is_where_it_was() {
     }
     mp4.finish().unwrap();
     let pcm = run("ffmpeg", &["-v", "error", "-i", file.to_str().unwrap(), "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
-    let at = pcm.chunks_exact(2).position(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 8000).unwrap();
+    let at = pcm.as_chunks().0.iter().position(|b| i16::from_le_bytes(*b).unsigned_abs() > 8000).unwrap();
     assert!(at.abs_diff(10_000) < 24, "a click at 10000 is heard at {at}");
 }

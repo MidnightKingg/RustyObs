@@ -119,7 +119,7 @@ impl Desk {
             Some(s) => match s.phase {
                 Phase::Starting => ("connecting".to_owned(), LICHEN),
                 Phase::On => (self.paces.get(&destination.id).map_or_else(|| "live".to_owned(), |p| format!("{:.1} Mbit/s", p.rate)), PATINA),
-                Phase::Again => ("connecting again".to_owned(), GLOW),
+                Phase::Again => ("retrying".to_owned(), GLOW),
                 Phase::Stopping => ("ending".to_owned(), LICHEN),
                 Phase::Off => ("ended".to_owned(), GLOW),
             },
@@ -149,7 +149,7 @@ impl Desk {
         }
     }
 
-    fn record(&mut self) {
+    pub(super) fn record(&mut self) {
         let encoding = self.settings.recording(self.project.canvas);
         self.recording = Some(Recording::start(self.studio.kit(), encoding, &self.settings.folder));
     }

@@ -384,4 +384,18 @@ fn pictures_of_the_window() {
     s.desk.project.current = 1;
     s.wait(30);
     s.frame(Some(&to.join("small.ppm")));
+    // The one for the README: something runs.
+    s.desk.notices.clear();
+    s.desk.project.remove_scene(s.desk.project.scenes[3].id);
+    s.size = (1280, 800);
+    s.desk.record();
+    s.wait(150);
+    s.press(s.on_canvas(400.0, 960.0));
+    for (id, level) in sounds.iter().zip([0.35, 0.09]) {
+        s.desk.meters.entry(*id).or_default().show_for_test(level);
+    }
+    s.frame(Some(&to.join("window.ppm")));
+    let file = s.desk.recording.as_ref().unwrap().file.clone();
+    s.desk.finish();
+    std::fs::remove_file(file).unwrap();
 }

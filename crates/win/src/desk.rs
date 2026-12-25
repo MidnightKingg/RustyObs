@@ -109,6 +109,11 @@ pub fn find_window(list: &[Window], program: &str, title: &str) -> Option<isize>
     same.clone().find(|w| w.title == title).or_else(|| same.next()).map(|w| w.handle)
 }
 
+pub fn display_is_there(handle: isize) -> bool {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(handle as _), &mut info) }.as_bool()
+}
+
 pub fn window_is_there(handle: isize) -> bool {
     unsafe { IsWindow(Some(HWND(handle as _))) }.as_bool()
 }
@@ -178,6 +183,12 @@ mod tests {
         assert_eq!(find_window(&list, "Game.exe", "Level 1"), Some(2));
         assert_eq!(find_window(&list, "game.exe", "Level 9"), Some(1));
         assert_eq!(find_window(&list, "gone.exe", "Level 1"), None);
+    }
+
+    #[test]
+    fn the_second_one_knows_that_it_is() {
+        let name = format!("RustyObs-test-{}", std::process::id());
+        assert!(only_one(&name) && !only_one(&name));
     }
 
     #[test]

@@ -162,4 +162,17 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
     }
+
+    /// Counts only: what is heard is thrown away at once.
+    #[test]
+    #[ignore = "listens to what this computer plays"]
+    fn the_desktop_can_be_heard_and_a_missing_device_is_said() {
+        let speakers = devices(Kind::Desktop);
+        let first = Listener::start(Kind::Desktop, String::new(), |_, _| {});
+        let named = Listener::start(Kind::Desktop, speakers[0].id.clone(), |_, _| {});
+        let missing = Listener::start(Kind::Desktop, "no such device".into(), |_, _| {});
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!((first.trouble(), named.trouble()), (None, None));
+        assert!(missing.trouble().is_some());
+    }
 }

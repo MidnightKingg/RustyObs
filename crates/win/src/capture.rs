@@ -1,6 +1,5 @@
 //! Displays and windows, captured by Windows itself (Windows.Graphics.Capture).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusty_core::project::Size;
@@ -18,7 +17,7 @@ use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDe
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{Interface, Ref, Result};
 
-use crate::com;
+use crate::{com, desk};
 use crate::gpu::{Gpu, Picture};
 
 /// The handle of what is captured.
@@ -31,9 +30,6 @@ pub enum Target {
 #[derive(Default)]
 struct Shared {
     latest: Mutex<Option<Picture>>,
-    /// How many pictures came.
-    count: AtomicU64,
-    ended: AtomicBool,
 }
 
 /// Captures until it is dropped.
@@ -41,6 +37,7 @@ pub struct Capture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     shared: Arc<Shared>,
+    target: Target,
 }
 
 unsafe impl Send for Capture {}
@@ -67,11 +64,6 @@ impl Capture {
         // The yellow line around it; Windows 10 always draws it.
         _ = session.SetIsBorderRequired(false);
         let shared = Arc::new(Shared::default());
-        let ended = shared.clone();
-        item.Closed(&TypedEventHandler::new(move |_, _| {
-            ended.ended.store(true, Ordering::Release);
-            Ok(())
-        }))?;
         let (gpu, device, hears, made) = (gpu.clone(), Free(device), shared.clone(), Mutex::new(first));
         pool.FrameArrived(&TypedEventHandler::new(move |pool: Ref<Direct3D11CaptureFramePool>, _| {
             let device = &device;
@@ -92,7 +84,7 @@ impl Capture {
             Ok(())
         }))?;
         session.StartCapture()?;
-        Ok(Self { pool, session, shared })
+        Ok(Self { pool, session, shared, target })
     }
 
     /// The latest picture, once there is one.
@@ -100,13 +92,13 @@ impl Capture {
         self.shared.latest.lock().unwrap().clone()
     }
 
-    pub fn count(&self) -> u64 {
-        self.shared.count.load(Ordering::Acquire)
-    }
-
     /// The window was closed, or the display is gone.
     pub fn ended(&self) -> bool {
-        self.shared.ended.load(Ordering::Acquire)
+        // Asked, not told: Windows has an event for it, which does not come to a thread without messages.
+        match self.target {
+            Target::Display(handle) => !desk::display_is_there(handle),
+            Target::Window(handle) => !desk::window_is_there(handle),
+        }
     }
 }
 
@@ -130,7 +122,41 @@ impl Shared {
             let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.0, bottom: size.1, back: 1 };
             unsafe { gpu.context().CopySubresourceRegion(&picture.texture, 0, 0, 0, 0, from, 0, Some(&part)) };
         }
-        self.count.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks at the size only.
+    #[test]
+    #[ignore = "opens a window for a moment, beside all displays"]
+    fn a_window_that_was_closed_has_ended() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE};
+        let window = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -30_000, -30_000, 64, 64, None, None, None, None).unwrap() };
+        let capture = Capture::start(&Gpu::new().unwrap(), Target::Window(window.0 as isize), false).unwrap();
+        assert!(!capture.ended());
+        unsafe { DestroyWindow(window).unwrap() };
+        assert!(capture.ended());
+    }
+
+    #[test]
+    #[ignore = "captures the displays of this computer"]
+    fn every_display_can_be_captured() {
+        let gpu = Gpu::new().unwrap();
+        for display in desk::displays() {
+            let capture = Capture::start(&gpu, Target::Display(display.handle), true).unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while capture.picture().is_none() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // A test has no manifest, so Windows tells it smaller sizes on a scaled display.
+            let shape = |size: Size| size.0 as f32 / size.1 as f32;
+            assert!((shape(capture.picture().unwrap().size) - shape(display.size)).abs() < 0.01, "{}", display.label);
+            assert!(!capture.ended());
+        }
+        assert!(Capture::start(&gpu, Target::Window(1), true).is_err(), "no such window");
     }
 }
