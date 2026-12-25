@@ -1,0 +1,225 @@
+//! Mixing: each sound comes in at the pace of its own device, and goes out on one clock.
+//!
+//! A position is a number of samples since the clock began, at `RATE` a second. A device says when each
+//! piece was recorded; its own clock runs a little fast or slow, so the pieces do not add up. A `Line`
+//! stretches or squeezes them by a few thousandths, which nobody hears, instead of cutting or filling,
+//! which everybody does.
+
+use std::collections::VecDeque;
+
+use crate::RATE;
+
+pub type Frame = [f32; 2];
+
+/// Further off than this, a piece is put where it belongs at once: the device slept, or it is another one.
+const LOST: i64 = RATE as i64 / 20;
+/// What a line keeps at most, if nobody takes it.
+const MOST: usize = RATE as usize * 2;
+/// The strongest it is stretched.
+const STRETCH: f64 = 0.004;
+
+/// One sound on its way to the mixer.
+#[derive(Default)]
+pub struct Line {
+    waiting: VecDeque<Frame>,
+    /// The position of the first that waits.
+    start: i64,
+    running: bool,
+    /// The last four that came, to draw a curve through, and how far along it the next one is.
+    curve: [Frame; 4],
+    along: f64,
+    /// How far behind the clock the line is, evened out.
+    behind: f64,
+}
+
+impl Line {
+    fn end(&self) -> i64 {
+        self.start + self.waiting.len() as i64
+    }
+
+    /// `piece` was recorded from position `at` on.
+    pub fn feed(&mut self, piece: &[Frame], at: i64) {
+        let off = at - self.end();
+        if !self.running || off.abs() > LOST {
+            self.jump(at);
+        } else {
+            self.behind += (off as f64 - self.behind) * 0.05;
+        }
+        let step = 1.0 / (1.0 + (self.behind / f64::from(RATE) * 2.0).clamp(-STRETCH, STRETCH));
+        for &frame in piece {
+            self.curve.rotate_left(1);
+            self.curve[3] = frame;
+            while self.along < 1.0 {
+                self.waiting.push_back(between(&self.curve, self.along as f32));
+                self.along += step;
+            }
+            self.along -= 1.0;
+        }
+        if self.waiting.len() > MOST {
+            let extra = self.waiting.len() - MOST;
+            self.waiting.drain(..extra);
+            self.start += extra as i64;
+        }
+    }
+
+    /// Goes on at `at`: with silence up to there, or without what was to come after it.
+    fn jump(&mut self, at: i64) {
+        let gap = at - self.end();
+        if !self.running || self.waiting.is_empty() || gap > MOST as i64 || at <= self.start {
+            self.waiting.clear();
+            self.start = at;
+        } else if gap > 0 {
+            self.waiting.extend(std::iter::repeat_n([0.0; 2], gap as usize));
+        } else {
+            self.waiting.truncate((at - self.start) as usize);
+        }
+        (self.running, self.behind, self.along) = (true, 0.0, 0.0);
+    }
+
+    /// The sound from position `from` on; silence where there is none.
+    pub fn take(&mut self, from: i64, out: &mut [Frame]) {
+        let late = (from - self.start).clamp(0, self.waiting.len() as i64);
+        self.waiting.drain(..late as usize);
+        self.start += late;
+        for (at, frame) in (from..).zip(out) {
+            *frame = if at < self.start || self.waiting.is_empty() {
+                [0.0; 2]
+            } else {
+                self.start += 1;
+                self.waiting.pop_front().unwrap_or_default()
+            };
+        }
+        if self.waiting.is_empty() {
+            self.start = self.start.max(from + 1);
+        }
+    }
+}
+
+/// On a smooth curve through the four, from the second (0) to the third (1).
+fn between(four: &[Frame; 4], t: f32) -> Frame {
+    std::array::from_fn(|side| {
+        let [a, b, c, d] = four.map(|frame| frame[side]);
+        let slope = (c - a) / 2.0;
+        let bend = a - 2.5 * b + 2.0 * c - d / 2.0;
+        let twist = (d - a) / 2.0 + 1.5 * (b - c);
+        ((twist * t + bend) * t + slope) * t + b
+    })
+}
+
+/// How loud an input goes into the mix. A change is spread over a block: a jump would click.
+#[derive(Default)]
+pub struct Gain(f32);
+
+impl Gain {
+    /// Adds `block` to `mix` on the way to `target`, and returns how loud its loudest samples are, left
+    /// and right.
+    pub fn add(&mut self, block: &[Frame], target: f32, mix: &mut [Frame]) -> Frame {
+        let step = (target - self.0) / block.len().max(1) as f32;
+        let mut peak: Frame = [0.0; 2];
+        for (from, to) in block.iter().zip(mix) {
+            self.0 += step;
+            for side in 0..2 {
+                let sample = from[side] * self.0;
+                to[side] += sample;
+                peak[side] = peak[side].max(sample.abs());
+            }
+        }
+        self.0 = target;
+        peak
+    }
+}
+
+/// Decibels of a sample's height, -60 for silence.
+pub fn decibels(peak: f32) -> f32 {
+    if peak > 0.001 { 20.0 * peak.log10() } else { -60.0 }
+}
+
+pub fn from_decibels(db: f32) -> f32 {
+    if db <= -60.0 { 0.0 } else { 10f32.powf(db / 20.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(at: f64) -> Frame {
+        let value = (at * 440.0 * std::f64::consts::TAU / f64::from(RATE)).sin() as f32;
+        [value, -value]
+    }
+
+    /// The largest step from one sample to the next: a click is a large one.
+    fn roughest(sound: &[Frame]) -> f32 {
+        sound.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_device_with_a_fast_or_slow_clock_stays_in_time_without_a_click() {
+        for speed in [0.9992, 1.0, 1.0008] {
+            let mut line = Line::default();
+            let (mut heard, mut sent) = (Vec::new(), 0usize);
+            // Two minutes: without steering, 0.08 % would be 96 ms off by then.
+            for block in 0..12_000i64 {
+                let now = block * 480;
+                while (sent as f64 / speed) < (now + 1440) as f64 {
+                    let piece: Vec<Frame> = (sent..sent + 480).map(|n| tone(n as f64 / speed)).collect();
+                    line.feed(&piece, (sent as f64 / speed) as i64);
+                    sent += 480;
+                }
+                let mut out = [[0.0; 2]; 480];
+                line.take(now, &mut out);
+                heard.extend(out);
+            }
+            let end = &heard[heard.len() - 48_000..];
+            assert!(roughest(end) < 0.0605, "{speed}: a step of {}", roughest(end));
+            // As far along as it should be, within 5 ms: the tone at the right moment, whatever its phase.
+            let started = heard.len() as i64;
+            assert!((line.end() - started - 1440).abs() < 480 + 240, "{speed}: {} samples ahead", line.end() - started);
+        }
+    }
+
+    #[test]
+    fn what_did_not_come_is_silent_and_what_comes_after_is_in_its_place() {
+        let mut line = Line::default();
+        line.feed(&[[0.5; 2]; 480], 1000);
+        let mut out = [[9.0; 2]; 960];
+        line.take(700, &mut out);
+        assert!(out[..300].iter().all(|f| *f == [0.0; 2]));
+        assert_eq!(out[310], [0.5; 2]);
+        assert!(out[780..].iter().all(|f| *f == [0.0; 2]));
+        // The device slept for a second.
+        line.feed(&[[0.25; 2]; 480], 49_000);
+        line.take(48_990, &mut out);
+        assert_eq!((out[9], out[14]), ([0.0; 2], [0.25; 2]));
+        // It comes from before what was taken: too late for anyone.
+        line.feed(&[[1.0; 2]; 480], 49_000);
+        line.take(60_000, &mut out);
+        assert_eq!(out[0], [0.0; 2]);
+    }
+
+    #[test]
+    fn nobody_listening_costs_no_memory() {
+        let mut line = Line::default();
+        for n in 0..1000 {
+            line.feed(&[[0.1; 2]; 480], n * 480);
+        }
+        assert!(line.waiting.len() <= MOST);
+        let mut out = [[0.0; 2]; 10];
+        line.take(1000 * 480 - 100, &mut out);
+        assert!((out[5][0] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_new_volume_comes_without_a_step() {
+        let (mut gain, mut mix) = (Gain(1.0), [[0.0; 2]; 480]);
+        let peak = gain.add(&[[1.0, 0.5]; 480], 0.0, &mut mix);
+        assert!(roughest(&mix) < 0.01 && mix[479][0].abs() < 1e-5);
+        assert!(peak[0] > 0.99 && peak[1] < 0.5);
+        assert_eq!(gain.add(&[[1.0; 2]; 480], 0.0, &mut mix), [0.0; 2]);
+    }
+
+    #[test]
+    fn decibels_and_back() {
+        assert_eq!((decibels(1.0), decibels(0.0), from_decibels(-60.0)), (0.0, -60.0, 0.0));
+        assert!((decibels(from_decibels(-12.0)) + 12.0).abs() < 1e-4);
+    }
+}

@@ -1,0 +1,541 @@
+//! What is shown and heard: the inputs, the scenes, and the layers that put one in the other.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::{Rect, Turned};
+
+pub type Id = u32;
+pub type Size = (u32, u32);
+
+/// The loudest an input can be made: 0 dB is 1.
+pub const LOUDEST: f32 = 4.0;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Source {
+    /// `device` is Windows' name for it, `\\.\DISPLAY1`.
+    Display { device: String, cursor: bool },
+    /// Found again by its program and title, or by the program alone.
+    Window { program: String, title: String, cursor: bool },
+    Webcam { device: String },
+    Picture { file: PathBuf },
+    Text(Text),
+    Color { rgb: [u8; 3] },
+    /// What the computer plays, on the default device or on this one.
+    Desktop { device: Option<String> },
+    Microphone { device: Option<String> },
+}
+
+impl Source {
+    pub fn is_sound(&self) -> bool {
+        matches!(self, Self::Desktop { .. } | Self::Microphone { .. })
+    }
+
+    /// What one is called until it is given a name.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Display { .. } => "Display",
+            Self::Window { .. } => "Window",
+            Self::Webcam { .. } => "Webcam",
+            Self::Picture { .. } => "Picture",
+            Self::Text(_) => "Text",
+            Self::Color { .. } => "Color",
+            Self::Desktop { .. } => "Desktop sound",
+            Self::Microphone { .. } => "Microphone",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Text {
+    pub text: String,
+    pub font: String,
+    /// In pixels of the canvas.
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub rgb: [u8; 3],
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self { text: "Text".into(), font: "Segoe UI".into(), size: 96.0, bold: false, italic: false, rgb: [255; 3] }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Input {
+    pub id: Id,
+    pub name: String,
+    pub source: Source,
+    /// How loud, 1 for as it comes.
+    #[serde(default = "one")]
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// Pixels of the input's picture that are left out on each side.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Crop {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Crop {
+    /// What is left of a picture, as parts of it from 0 to 1. A crop larger than the picture leaves a pixel.
+    pub fn window(&self, size: Size) -> Rect {
+        let side = |from: u32, to: u32, long: u32| {
+            let long = long.max(1);
+            let from = from.min(long - 1);
+            (from as f32 / long as f32, (long - from - to.min(long - from - 1)) as f32 / long as f32)
+        };
+        let ((x, w), (y, h)) = (side(self.left, self.right, size.0), side(self.top, self.bottom, size.1));
+        Rect { x, y, w, h }
+    }
+}
+
+/// An input in a scene.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Layer {
+    pub id: Id,
+    pub input: Id,
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    /// The room it has on the canvas.
+    pub place: Rect,
+    #[serde(default)]
+    pub degrees: f32,
+    /// Its picture fills the room instead of keeping its shape.
+    #[serde(default)]
+    pub stretch: bool,
+    #[serde(default)]
+    pub crop: Crop,
+    #[serde(default = "one")]
+    pub opacity: f32,
+}
+
+impl Layer {
+    /// Where its picture is drawn if that is `picture` large; unknown, the whole room.
+    pub fn drawn(&self, picture: Option<Size>) -> Turned {
+        let rect = match picture {
+            Some(size) if !self.stretch => {
+                let left = self.crop.window(size);
+                self.place.fitting(left.w * size.0 as f32, left.h * size.1 as f32)
+            }
+            _ => self.place,
+        };
+        Turned { rect, degrees: self.degrees }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: Id,
+    pub name: String,
+    /// The lowest first.
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub canvas: Size,
+    pub inputs: Vec<Input>,
+    pub scenes: Vec<Scene>,
+    /// The scene that is on.
+    pub current: Id,
+    /// The highest number given: none is used again, a step to undo may still have it.
+    #[serde(default)]
+    last: Id,
+}
+
+impl Project {
+    pub fn new(canvas: Size) -> Self {
+        let scene = Scene { id: 1, name: "Scene".into(), layers: Vec::new() };
+        Self { canvas, inputs: Vec::new(), scenes: vec![scene], current: 1, last: 1 }
+    }
+
+    fn next(&mut self) -> Id {
+        self.last += 1;
+        self.last
+    }
+
+    pub fn whole(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.canvas.0 as f32, self.canvas.1 as f32)
+    }
+
+    pub fn scene(&self) -> &Scene {
+        self.scenes.iter().find(|s| s.id == self.current).unwrap_or(&self.scenes[0])
+    }
+
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        let at = self.scenes.iter().position(|s| s.id == self.current).unwrap_or(0);
+        &mut self.scenes[at]
+    }
+
+    pub fn input(&self, id: Id) -> Option<&Input> {
+        self.inputs.iter().find(|i| i.id == id)
+    }
+
+    pub fn input_mut(&mut self, id: Id) -> Option<&mut Input> {
+        self.inputs.iter_mut().find(|i| i.id == id)
+    }
+
+    /// A layer of the current scene.
+    pub fn layer(&self, id: Id) -> Option<&Layer> {
+        self.scene().layers.iter().find(|l| l.id == id)
+    }
+
+    pub fn layer_mut(&mut self, id: Id) -> Option<&mut Layer> {
+        self.scene_mut().layers.iter_mut().find(|l| l.id == id)
+    }
+
+    pub fn sounds(&self) -> impl Iterator<Item = &Input> {
+        self.inputs.iter().filter(|i| i.source.is_sound())
+    }
+
+    /// Adds an input. One with a picture is put on top of the current scene, in `place`, and its layer is
+    /// returned.
+    pub fn add_input(&mut self, source: Source, place: Rect) -> Option<Id> {
+        let name = free_name(source.label(), |n| self.inputs.iter().any(|i| i.name == n));
+        let (id, sound) = (self.next(), source.is_sound());
+        self.inputs.push(Input { id, name, source, volume: 1.0, muted: false });
+        if sound { None } else { Some(self.show_input(id, place)) }
+    }
+
+    /// Puts an input there already is on top of the current scene.
+    pub fn show_input(&mut self, input: Id, place: Rect) -> Id {
+        let id = self.next();
+        let layer = Layer { id, input, visible: true, locked: false, place, degrees: 0.0, stretch: false, crop: Crop::default(), opacity: 1.0 };
+        self.scene_mut().layers.push(layer);
+        id
+    }
+
+    /// Takes a layer out of the current scene, and its input away if no other scene has it.
+    pub fn remove_layer(&mut self, id: Id) {
+        self.scene_mut().layers.retain(|l| l.id != id);
+        self.drop_unused();
+    }
+
+    pub fn remove_input(&mut self, id: Id) {
+        self.inputs.retain(|i| i.id != id);
+        self.scenes.iter_mut().for_each(|s| s.layers.retain(|l| l.input != id));
+    }
+
+    fn drop_unused(&mut self) {
+        let Self { inputs, scenes, .. } = self;
+        inputs.retain(|i| i.source.is_sound() || scenes.iter().flat_map(|s| &s.layers).any(|l| l.input == i.id));
+    }
+
+    /// Moves a layer of the current scene to `to`, counted from the bottom.
+    pub fn move_layer(&mut self, id: Id, to: usize) {
+        move_to(&mut self.scene_mut().layers, |l| l.id == id, to);
+    }
+
+    pub fn add_scene(&mut self) -> Id {
+        let (id, name) = (self.next(), free_name("Scene", |n| self.scenes.iter().any(|s| s.name == n)));
+        self.scenes.push(Scene { id, name, layers: Vec::new() });
+        self.current = id;
+        id
+    }
+
+    /// Another scene with the same inputs in the same places.
+    pub fn duplicate_scene(&mut self, id: Id) {
+        let Some(at) = self.scenes.iter().position(|s| s.id == id) else { return };
+        let mut copy = self.scenes[at].clone();
+        copy.id = self.next();
+        copy.name = free_name(&copy.name, |n| self.scenes.iter().any(|s| s.name == n));
+        for layer in &mut copy.layers {
+            layer.id = self.next();
+        }
+        self.current = copy.id;
+        self.scenes.insert(at + 1, copy);
+    }
+
+    /// The last scene stays.
+    pub fn remove_scene(&mut self, id: Id) {
+        let Some(at) = self.scenes.iter().position(|s| s.id == id).filter(|_| self.scenes.len() > 1) else { return };
+        self.scenes.remove(at);
+        if self.current == id {
+            self.current = self.scenes[at.min(self.scenes.len() - 1)].id;
+        }
+        self.drop_unused();
+    }
+
+    pub fn move_scene(&mut self, id: Id, to: usize) {
+        move_to(&mut self.scenes, |s| s.id == id, to);
+    }
+
+    /// An empty name changes nothing; one that is taken gets a number.
+    pub fn rename_scene(&mut self, id: Id, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let name = free_name(name.trim(), |n| self.scenes.iter().any(|s| s.id != id && s.name == n));
+        self.scenes.iter_mut().filter(|s| s.id == id).for_each(|s| s.name.clone_from(&name));
+    }
+
+    pub fn rename_input(&mut self, id: Id, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let name = free_name(name.trim(), |n| self.inputs.iter().any(|i| i.id != id && i.name == n));
+        self.inputs.iter_mut().filter(|i| i.id == id).for_each(|i| i.name.clone_from(&name));
+    }
+
+    /// Gives the canvas another size, with everything where it was.
+    pub fn resize(&mut self, canvas: Size) {
+        let old = self.whole();
+        self.canvas = canvas;
+        let new = self.whole();
+        // One scale for both ways: nothing gets another shape.
+        let scale = (new.w / old.w).min(new.h / old.h);
+        let (dx, dy) = ((new.w - old.w * scale) / 2.0, (new.h - old.h * scale) / 2.0);
+        for place in self.scenes.iter_mut().flat_map(|s| &mut s.layers).map(|l| &mut l.place) {
+            *place = Rect::new(place.x * scale + dx, place.y * scale + dy, place.w * scale, place.h * scale);
+        }
+    }
+
+    /// Reads a project, and makes what was edited by hand right. Nothing if it is none.
+    pub fn parse(json: &[u8]) -> Option<Self> {
+        let mut project: Self = serde_json::from_slice(json).ok()?;
+        let mut seen = std::collections::HashSet::new();
+        project.scenes.retain(|s| seen.insert(s.id));
+        project.inputs.retain(|i| seen.insert(i.id));
+        if project.scenes.is_empty() {
+            return None;
+        }
+        project.canvas = (project.canvas.0.clamp(64, 7680) & !1, project.canvas.1.clamp(64, 4320) & !1);
+        let Self { inputs, scenes, .. } = &mut project;
+        let pictures: Vec<Id> = inputs.iter().filter(|i| !i.source.is_sound()).map(|i| i.id).collect();
+        for scene in scenes.iter_mut() {
+            scene.layers.retain(|l| pictures.contains(&l.input) && seen.insert(l.id));
+            for layer in &mut scene.layers {
+                let p = &mut layer.place;
+                for (value, least, most) in [(&mut p.x, -1e5, 1e5), (&mut p.y, -1e5, 1e5), (&mut p.w, 1.0, 1e5), (&mut p.h, 1.0, 1e5)] {
+                    *value = if value.is_finite() { value.clamp(least, most) } else { 100.0 };
+                }
+                layer.degrees = if layer.degrees.is_finite() { layer.degrees.rem_euclid(360.0) } else { 0.0 };
+                layer.opacity = if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 1.0 };
+            }
+        }
+        for input in inputs {
+            input.volume = if input.volume.is_finite() { input.volume.clamp(0.0, LOUDEST) } else { 1.0 };
+            if let Source::Text(text) = &mut input.source {
+                text.size = if text.size.is_finite() { text.size.clamp(4.0, 2000.0) } else { 96.0 };
+            }
+        }
+        project.last = seen.into_iter().max().unwrap_or(1).max(project.last);
+        project.current = project.scene().id;
+        Some(project)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        write_whole(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// Writes a file so that there is always a whole one, the old or the new, whatever happens meanwhile.
+pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let new = path.with_extension("new");
+    let mut file = std::fs::File::create(&new)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(new, path)
+}
+
+fn move_to<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, to: usize) {
+    if let Some(at) = list.iter().position(is) {
+        let one = list.remove(at);
+        list.insert(to.min(list.len()), one);
+    }
+}
+
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let numbered = (2..).map(|n| format!("{name} {n}"));
+    std::iter::once(name.to_owned()).chain(numbered).find(|n| !taken(n)).expect("numbers do not end")
+}
+
+/// The steps to undo.
+#[derive(Default)]
+pub struct History {
+    past: Vec<Project>,
+    future: Vec<Project>,
+}
+
+impl History {
+    /// `before` is how it was before a step.
+    pub fn push(&mut self, before: Project) {
+        const MOST: usize = 100;
+        self.future.clear();
+        self.past.push(before);
+        if self.past.len() > MOST {
+            self.past.remove(0);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn undo(&mut self, now: &mut Project) {
+        Self::step(&mut self.past, &mut self.future, now);
+    }
+
+    pub fn redo(&mut self, now: &mut Project) {
+        Self::step(&mut self.future, &mut self.past, now);
+    }
+
+    fn step(from: &mut Vec<Project>, to: &mut Vec<Project>, now: &mut Project) {
+        let Some(mut other) = from.pop() else { return };
+        // The scene that is on stays on, and so does what is done with a sound: an undo while live changes
+        // the picture that was edited, not what is heard or which scene is seen.
+        if other.scenes.iter().any(|s| s.id == now.current) {
+            other.current = now.current;
+        }
+        for input in &mut other.inputs {
+            if let Some(same) = now.input(input.id) {
+                (input.volume, input.muted) = (same.volume, same.muted);
+            }
+        }
+        other.last = now.last;
+        to.push(std::mem::replace(now, other));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HALF: Rect = Rect::new(0.0, 0.0, 960.0, 540.0);
+
+    fn color(n: u8) -> Source {
+        Source::Color { rgb: [n; 3] }
+    }
+
+    #[test]
+    fn an_input_goes_with_the_last_scene_that_shows_it() {
+        let mut p = Project::new((1920, 1080));
+        let first = p.add_input(color(1), HALF).unwrap();
+        let input = p.layer(first).unwrap().input;
+        p.add_input(Source::Microphone { device: None }, HALF);
+        let scene = p.add_scene();
+        let second = p.show_input(input, HALF);
+        p.remove_layer(second);
+        assert!(p.input(input).is_some(), "the other scene has it");
+        p.current = 1;
+        p.remove_layer(first);
+        assert!(p.input(input).is_none());
+        assert_eq!(p.sounds().count(), 1, "a sound needs no scene");
+        p.remove_scene(scene);
+        p.remove_scene(1);
+        assert_eq!(p.scenes.len(), 1, "one stays");
+    }
+
+    #[test]
+    fn names_are_never_the_same() {
+        let mut p = Project::new((1920, 1080));
+        for _ in 0..3 {
+            p.add_input(color(1), HALF);
+        }
+        assert_eq!(p.inputs.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Color", "Color 2", "Color 3"]);
+        let id = p.inputs[2].id;
+        p.rename_input(id, " Color ");
+        assert_eq!(p.inputs[2].name, "Color 3");
+        p.rename_input(id, "  ");
+        assert_eq!(p.inputs[2].name, "Color 3");
+        p.duplicate_scene(1);
+        assert_eq!((p.scene().name.as_str(), p.scene().layers.len(), p.inputs.len()), ("Scene 2", 3, 3));
+        assert_ne!(p.scenes[0].layers[0].id, p.scenes[1].layers[0].id);
+    }
+
+    #[test]
+    fn a_picture_keeps_its_shape_and_its_crop() {
+        let mut p = Project::new((1920, 1080));
+        let id = p.add_input(color(1), HALF).unwrap();
+        let layer = p.layer_mut(id).unwrap();
+        assert_eq!(layer.drawn(Some((100, 100))).rect, Rect::new(210.0, 0.0, 540.0, 540.0));
+        layer.crop = Crop { left: 50, ..Crop::default() };
+        assert_eq!(layer.crop.window((100, 100)), Rect::new(0.5, 0.0, 0.5, 1.0));
+        assert_eq!(layer.drawn(Some((100, 100))).rect, Rect::new(345.0, 0.0, 270.0, 540.0));
+        layer.stretch = true;
+        assert_eq!(layer.drawn(Some((100, 100))).rect, HALF);
+        let all = Crop { left: 500, right: 500, top: 0, bottom: 0 }.window((100, 100));
+        assert!(all.w > 0.0 && all.x + all.w <= 1.0);
+    }
+
+    #[test]
+    fn an_undo_leaves_the_sound_and_the_scene_that_is_on() {
+        let mut p = Project::new((1920, 1080));
+        let mut history = History::default();
+        p.add_input(Source::Desktop { device: None }, HALF);
+        let other = p.add_scene();
+        let before = p.clone();
+        p.current = 1;
+        p.add_input(color(1), HALF);
+        history.push(before);
+        p.current = other;
+        p.inputs[0].volume = 0.5;
+        history.undo(&mut p);
+        assert_eq!((p.inputs.len(), p.inputs[0].volume, p.current), (1, 0.5, other));
+        history.redo(&mut p);
+        assert_eq!((p.inputs.len(), p.inputs[0].volume, p.current), (2, 0.5, other));
+        assert!(history.can_undo() && !history.can_redo());
+        let new = p.add_scene();
+        assert!(p.scenes.iter().filter(|s| s.id == new).count() == 1 && p.inputs.iter().all(|i| i.id != new));
+    }
+
+    #[test]
+    fn a_file_edited_by_hand_is_made_right() {
+        let mut p = Project::new((1920, 1080));
+        let id = p.add_input(color(1), HALF).unwrap();
+        let good = serde_json::to_value(&p).unwrap();
+        assert_eq!(Project::parse(good.to_string().as_bytes()).unwrap(), p);
+        let mut bad = good.clone();
+        bad["scenes"][0]["layers"][0]["place"]["w"] = (-5).into();
+        bad["scenes"][0]["layers"][0]["degrees"] = 725.into();
+        bad["scenes"][0]["layers"].as_array_mut().unwrap().push(serde_json::json!({"id": 99, "input": 12345, "visible": true, "place": HALF}));
+        bad["current"] = 777.into();
+        bad["canvas"] = serde_json::json!([1921, 0]);
+        let mended = Project::parse(bad.to_string().as_bytes()).unwrap();
+        assert_eq!((mended.canvas, mended.current, mended.scene().layers.len()), ((1920, 64), 1, 1));
+        let layer = mended.layer(id).unwrap();
+        assert_eq!((layer.place.w, layer.degrees), (1.0, 5.0));
+        assert!(Project::parse(b"{").is_none() && Project::parse(br#"{"canvas":[2,2],"inputs":[],"scenes":[],"current":1}"#).is_none());
+    }
+
+    #[test]
+    fn another_canvas_keeps_the_shapes() {
+        let mut p = Project::new((1920, 1080));
+        let id = p.add_input(color(1), Rect::new(0.0, 0.0, 1920.0, 1080.0)).unwrap();
+        p.resize((1080, 1920));
+        assert_eq!(p.layer(id).unwrap().place, Rect::new(0.0, 656.25, 1080.0, 607.5));
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole() {
+        let path = std::env::temp_dir().join(format!("rusty-core-{}.json", std::process::id()));
+        write_whole(&path, b"one").unwrap();
+        write_whole(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert!(!path.with_extension("new").exists());
+        std::fs::remove_file(path).unwrap();
+    }
+}

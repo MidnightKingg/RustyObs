@@ -1,0 +1,12 @@
+[package]
+name = "rusty-core"
+description = "The parts of RustyObs that need no Windows: scenes, mixing, MP4 and RTMP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
