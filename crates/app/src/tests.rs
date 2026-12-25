@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use rusty_core::Codec;
 use rusty_core::mix::Line;
 use rusty_core::project::{Project, Source};
 use rusty_core::rtmp::Address;
 use rusty_win::clock::{now, sample};
 use rusty_win::gpu::Gpu;
-use rusty_win::h264::{Quality, Settings};
+use rusty_win::encode::{Quality, Settings};
 
 use crate::record::Recording;
 use crate::reel::Phase;
@@ -86,7 +87,7 @@ impl Signal {
     }
 
     fn settings(&self, quality: Quality) -> Settings {
-        Settings { size: self.project.canvas, fps: 60, quality }
+        Settings { size: self.project.canvas, fps: 60, quality, key: 2, ..Settings::default() }
     }
 }
 
@@ -163,8 +164,8 @@ impl Server {
         Self(child, file)
     }
 
-    fn goal(id: u64, port: u16) -> Goal {
-        Goal { id, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into() }
+    fn goal(id: u64, port: u16, encoding: Settings) -> Goal {
+        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into() }
     }
 }
 
@@ -177,30 +178,71 @@ impl Drop for Server {
 
 #[test]
 #[ignore = "needs ffmpeg"]
+fn every_encoder_makes_files_that_can_be_played() {
+    let folder = Folder::new("codecs");
+    let mut signal = Signal::new();
+    let kit = signal.studio.kit();
+    let all = rusty_win::encode::makers().unwrap();
+    // All at once, as many as this computer has.
+    let recordings: Vec<_> = all.iter().enumerate().map(|(n, maker)| {
+        let folder = folder.0.join(n.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = Settings { codec: maker.codec, by: maker.name.clone(), ..signal.settings(Quality::Steady(6_000_000)) };
+        (maker, Recording::start(kit.clone(), settings, &folder))
+    }).collect();
+    for _ in 0..6 {
+        signal.flash(Duration::from_millis(1000));
+    }
+    recordings.iter().for_each(|(_, r)| r.stop());
+    for (maker, recording) in recordings {
+        wait_for("it ends", || recording.status.lock().unwrap().phase == Phase::Off);
+        let status = recording.status.lock().unwrap().clone();
+        assert_eq!(status.trouble, None, "{}", maker.label());
+        let file = recording.file.to_str().unwrap();
+        let info = String::from_utf8(run("ffprobe", &["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,codec_tag_string,avg_frame_rate", "-of", "csv=p=0", file])).unwrap();
+        let (white, loud) = onsets(&recording.file);
+        println!("{}: {} lost {}, white {white:.0?}", maker.label(), info.trim(), status.lost);
+        assert!(info.contains(["h264,avc1", "hevc,hvc1", "av1,av01"][maker.codec as usize]), "{info}");
+        assert!(white.len() >= 4, "{}: {white:?}", maker.label());
+        for at in &white {
+            assert!(loud.iter().any(|l| (-3.0..34.0).contains(&(at - l))), "{}: {at} has no sound in {loud:.0?}", maker.label());
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
 fn several_platforms_and_a_recording_at_once() {
     let folder = Folder::new("stream");
-    let mut servers: Vec<Server> = [19_351, 19_352].map(|port| Server::start(port, folder.0.join(format!("{port}.mkv")))).into();
+    let mut servers: Vec<Server> = [19_351, 19_352, 19_354, 19_355].map(|port| Server::start(port, folder.0.join(format!("{port}.mkv")))).into();
     sleep(Duration::from_millis(700));
     let mut signal = Signal::new();
     let recording = Recording::start(signal.studio.kit(), signal.settings(Quality::Picture(60)), &folder.0);
-    let settings = Settings { size: (960, 540), fps: 60, quality: Quality::Steady(3_000_000) };
-    // The third is nobody: the others must not notice.
-    let goals = vec![Server::goal(1, 19_351), Server::goal(2, 19_352), Server::goal(3, 19_353)];
-    let mut broadcast = Broadcast::start(signal.studio.kit(), settings, goals);
+    let settings = Settings { size: (960, 540), quality: Quality::Steady(3_000_000), ..signal.settings(Quality::Picture(0)) };
+    let other = |codec| Settings { codec, size: (640, 360), ..settings.clone() };
+    // The third is nobody: the others must not notice. The last two have encoders of their own.
+    let goals = vec![Server::goal(1, 19_351, settings.clone()), Server::goal(2, 19_352, settings.clone()), Server::goal(3, 19_353, settings.clone()), Server::goal(4, 19_354, other(Codec::Hevc)), Server::goal(5, 19_355, other(Codec::Av1))];
+    let mut broadcast = Broadcast::start(signal.studio.kit(), goals);
     for n in 0..10 {
         signal.flash(Duration::from_millis(1000));
         if n == 6 {
             let phases: Vec<Phase> = broadcast.channels.iter().map(|c| c.status.lock().unwrap().phase).collect();
-            assert_eq!(phases, [Phase::On, Phase::On, Phase::Again]);
+            assert_eq!(phases, [Phase::On, Phase::On, Phase::Again, Phase::On, Phase::On]);
+            assert_eq!(signal.studio.shared.outputs.lock().unwrap().len(), 4, "the first three share theirs");
             broadcast.remove(1);
         }
     }
     drop(broadcast);
     drop(recording);
+    let mut found = Vec::new();
     let long: Vec<f64> = servers.iter_mut().map(|server| {
         assert!(server.0.wait().unwrap().success());
         let (white, loud) = onsets(&server.1);
         println!("white {white:.1?}\nloud  {loud:.1?}");
+        // The size of a picture: the head of AV1 may name a larger one, the largest that could come.
+        let info = String::from_utf8(run("ffprobe", &["-v", "error", "-select_streams", "v", "-read_intervals", "%+#1", "-show_entries", "stream=codec_name:frame=width", "-of", "default=nk=1:nw=1", server.1.to_str().unwrap()])).unwrap();
+        let info: std::collections::BTreeSet<&str> = info.split_whitespace().collect();
+        found.push(info.into_iter().collect::<Vec<_>>().join(" "));
         for at in &white {
             assert!(loud.iter().any(|l| (-3.0..32.0).contains(&(at - l))), "{at} has no sound");
         }
@@ -208,6 +250,7 @@ fn several_platforms_and_a_recording_at_once() {
         white[white.len() - 1]
     }).collect();
     assert!(long[1] > long[0] + 2000.0, "the first was ended before: {long:?}");
+    assert_eq!(found, ["960 h264", "960 h264", "640 hevc", "640 av1"]);
 }
 
 #[test]

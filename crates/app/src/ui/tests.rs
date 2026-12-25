@@ -308,7 +308,7 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
     s.click("Apply");
     let destination: &Destination = &s.desk.settings.destinations[0];
     assert!(destination.platform == Platform::Kick && destination.on);
-    assert_eq!(destination.goal().unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(destination, (1280, 720)).unwrap().key, "sk_not_a_real_key");
     assert!(!serde_json::to_string(&s.desk.settings).unwrap().contains("not_a_real"));
     // Passing through the field changes nothing, and neither does what is cancelled.
     s.press(field + vec2(200.0, 0.0));
@@ -316,13 +316,13 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
     s.write("x");
     s.key(Key::Backspace, Modifiers::NONE);
     s.click("OK");
-    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720)).unwrap().key, "sk_not_a_real_key");
     s.click("Stream Settings");
     s.wait(10);
     s.press(s.at("Stream Key") + vec2(200.0, 0.0));
     s.write("sk_cancelled");
     s.click("Cancel");
-    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_not_a_real_key");
+    assert_eq!(s.desk.settings.goal(&s.desk.settings.destinations[0], (1280, 720)).unwrap().key, "sk_not_a_real_key");
     s.click("Stream Settings");
     s.wait(10);
     s.click("Forget It");
@@ -598,7 +598,7 @@ fn a_new_profile_and_a_new_collection_leave_the_others_as_they_are() {
     let mut project = quiet_project();
     project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
     let mut s = Stand::new(project, folder());
-    s.desk.settings.stream_rate = 4321;
+    s.desk.settings.stream.rate = 4321;
     for (menu, name) in [("Scene Collection", "Talk"), ("Profile", "Slow")] {
         s.click(menu);
         s.click("New");
@@ -609,13 +609,13 @@ fn a_new_profile_and_a_new_collection_leave_the_others_as_they_are() {
         assert!(s.desk.dialogs.question.is_none(), "{:?}", s.desk.dialogs.wrong);
     }
     assert_eq!((s.desk.prefs.collection.as_str(), s.desk.prefs.profile.as_str()), ("Talk", "Slow"));
-    assert!(s.desk.project.scene().layers.is_empty() && s.desk.settings.stream_rate == Settings::default().stream_rate);
+    assert!(s.desk.project.scene().layers.is_empty() && s.desk.settings.stream.rate == Settings::default().stream.rate);
     for menu in ["Scene Collection", "Profile"] {
         s.click(menu);
         s.click("Untitled");
         s.wait(3);
     }
-    assert_eq!((s.desk.project.scene().layers.len(), s.desk.settings.stream_rate), (1, 4321));
+    assert_eq!((s.desk.project.scene().layers.len(), s.desk.settings.stream.rate), (1, 4321));
 }
 
 #[test]

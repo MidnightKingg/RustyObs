@@ -10,10 +10,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rusty_core::mp4::{Mp4, Track};
-use rusty_win::h264::Settings;
+use rusty_core::{PICTURE_CLOCK, RATE};
+use rusty_win::clock::{SECOND, now};
+use rusty_win::encode::Settings;
 
-use crate::feed::{Cue, Feed, Ready};
-use crate::reel::{Kit, Phase, Reel, Told, tell};
+use crate::feed::{Cue, Item, Ready};
+use crate::reel::{Kit, Phase, Told, tell};
+
+/// How long what was encoded before the end may take to come.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// A file that is on the disk, and not only on its way there, after each piece: it has to be there after a
 /// power cut too.
@@ -82,34 +87,37 @@ fn record(kit: Kit, settings: Settings, path: &Path, status: &Told, stop: &Atomi
     path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(cannot)?;
     // First of all: without a file there is nothing to encode for.
     let mut empty = Some(File::create_new(path).map_err(cannot)?);
-    let feed = Arc::new(Feed::default());
-    let items = feed.listen();
-    let mut reel = match Reel::start(kit, settings, feed) {
-        Ok(reel) => Some(reel),
+    let (reel, items) = match kit.reel(&settings) {
+        Ok(both) => both,
         Err(why) => {
             drop(empty);
             _ = std::fs::remove_file(path);
             return Err(why);
         }
     };
-    let lost = reel.as_ref().map(|r| r.lost.clone()).unwrap_or_default();
+    // Of an encoder that was there before, only what is lost from now on.
+    let before = reel.lost.load(Ordering::Relaxed);
     let (mut cue, mut file): (Cue, Option<Mp4<Lasting>>) = Default::default();
-    let mut ended = Ok(());
+    let (mut ended, mut end) = (Ok(()), None);
     loop {
-        if stop.load(Ordering::Relaxed) && let Some(reel) = reel.take() {
-            reel.stop();
+        if stop.load(Ordering::Relaxed) && end.is_none() {
+            end = Some(End { at: now(), since: Instant::now(), picture: false, sound: false });
+        }
+        if end.as_ref().is_some_and(|end| end.picture && end.sound || end.since.elapsed() > PATIENCE) {
+            break;
         }
         let item = match items.recv_timeout(Duration::from_millis(100)) {
             Ok(item) => item,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
-                // Not because it was to stop: it could not write what waited.
-                if reel.is_some() {
-                    ended = Err("The recording ended: the disk is too slow for it.".into());
-                }
+                // It could not write what waited.
+                ended = Err("The recording ended: the disk is too slow for it.".into());
                 break;
             }
         };
+        if end.as_mut().is_some_and(|end| end.is_over(&item)) {
+            continue;
+        }
         let written = cue.next(item).and_then(|ready| {
             for one in ready {
                 if let (None, Some(new), Some((video, audio))) = (&file, empty.take_if(|_| cue.began()), &cue.formats) {
@@ -133,13 +141,10 @@ fn record(kit: Kit, settings: Settings, path: &Path, status: &Told, stop: &Atomi
             break;
         }
         if let Some(file) = &file {
-            tell(status, |s| (s.bytes, s.lost) = (file.size(), lost.load(Ordering::Relaxed)));
+            tell(status, |s| (s.bytes, s.lost) = (file.size(), reel.lost.load(Ordering::Relaxed) - before));
         }
     }
-    if let Some(reel) = reel {
-        reel.stop();
-    }
-    match file {
+    let done = match file {
         // Even after an error: what is there is worth its index.
         Some(file) => ended.and(file.finish().map(|_| ()).map_err(cannot)),
         None => {
@@ -147,5 +152,30 @@ fn record(kit: Kit, settings: Settings, path: &Path, status: &Told, stop: &Atomi
             _ = std::fs::remove_file(path);
             ended.and(Err("Nothing was recorded.".into()))
         }
+    };
+    // Last: the file is whole, and the encoder may take a moment.
+    drop(reel);
+    done
+}
+
+/// Where a recording that was stopped ends. What was before it is still on its way from the encoder, which
+/// may go on for others.
+struct End {
+    at: i64,
+    since: Instant,
+    picture: bool,
+    sound: bool,
+}
+
+impl End {
+    /// Whether this comes after the end.
+    fn is_over(&mut self, item: &Item) -> bool {
+        let after = |time: i64, clock: u32| time >= self.at / 1000 * i64::from(clock) / (SECOND / 1000);
+        match item {
+            Item::Picture(p) if after(p.time, PICTURE_CLOCK) => self.picture = true,
+            Item::Sound(p) if after(p.time, RATE) => self.sound = true,
+            _ => return false,
+        }
+        true
     }
 }

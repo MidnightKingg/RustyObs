@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -11,10 +11,11 @@ use rusty_core::project::{Id, Project, Scene, Size};
 use rusty_win::clock::{SECOND, now};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::gpu::{Canvas, Gpu, Picture};
-use rusty_win::h264::Encoder;
+use rusty_win::encode::Encoder;
 use rusty_win::{Result, say};
 
 use crate::mixer::Mixer;
+use crate::reel::Reel;
 use crate::sources::{Look, Open, Sources};
 
 /// How wide the small pictures of the scenes are.
@@ -49,6 +50,8 @@ pub struct Shared {
     project: Mutex<Arc<Project>>,
     fps: AtomicU32,
     pub outputs: Mutex<Vec<Output>>,
+    /// The encoders at work, for others that want the same.
+    pub reels: Mutex<Vec<Weak<Reel>>>,
     view: Mutex<View>,
     /// Somebody looks: the window is not minimized.
     pub watched: AtomicBool,
@@ -75,6 +78,7 @@ impl Studio {
             project: Mutex::new(Arc::new(project.clone())),
             fps: fps.into(),
             outputs: Mutex::default(),
+            reels: Mutex::default(),
             view: Mutex::default(),
             watched: true.into(),
             frames: 0.into(),

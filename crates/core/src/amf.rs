@@ -8,6 +8,8 @@ pub enum Value {
     Bool(bool),
     Text(String),
     Object(Vec<(String, Value)>),
+    /// Written only.
+    List(Vec<Value>),
     Null,
 }
 
@@ -55,6 +57,11 @@ impl Value {
             Self::Text(text) => {
                 out.push(TEXT);
                 append_text(text, out);
+            }
+            Self::List(values) => {
+                out.push(LIST);
+                out.extend_from_slice(&(values.len() as u32).to_be_bytes());
+                values.iter().for_each(|value| value.append(out));
             }
             Self::Object(pairs) => {
                 out.push(OBJECT);

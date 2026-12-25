@@ -3,7 +3,7 @@
 
 use std::io::{self, Seek, SeekFrom, Write};
 
-use crate::{AudioFormat, PICTURE_CLOCK, Packet, RATE, VideoFormat};
+use crate::{AudioFormat, Codec, PICTURE_CLOCK, Packet, RATE, VideoFormat};
 
 /// Of the times in the file's head.
 const CLOCK: u32 = 1000;
@@ -79,7 +79,7 @@ impl<W: Write + Seek> Mp4<W> {
         boxed(&mut head, b"ftyp", |b| {
             b.extend(b"isom");
             u32s(b, &[0x200]);
-            b.extend(b"isomiso6avc1mp41");
+            b.extend(b"isomiso6mp41");
         });
         let mut lengths = Vec::new();
         boxed(&mut head, b"moov", |b| {
@@ -278,13 +278,18 @@ fn media(b: &mut Vec<u8>, track: &Track) {
 }
 
 fn picture_entry(b: &mut Vec<u8>, v: &VideoFormat) {
-    boxed(b, b"avc1", |b| {
+    boxed(b, v.codec.mark(), |b| {
         u16s(b, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, v.width as u16, v.height as u16]);
         u32s(b, &[0x48_0000, 0x48_0000, 0]);
         u16s(b, &[1]);
         b.extend([0; 32]);
         u16s(b, &[24, 0xFFFF]);
-        boxed(b, b"avcC", |b| b.extend(v.avcc()));
+        let config = match v.codec {
+            Codec::H264 => b"avcC",
+            Codec::Hevc => b"hvcC",
+            Codec::Av1 => b"av1C",
+        };
+        boxed(b, config, |b| b.extend(&v.config));
         // BT.709, not the full range.
         boxed(b, b"colr", |b| {
             b.extend(b"nclx");
@@ -317,7 +322,7 @@ mod tests {
     use std::io::Cursor;
 
     fn formats() -> Vec<Track> {
-        let video = VideoFormat { width: 64, height: 36, fps: 30, sps: vec![0x67, 100, 0, 30, 1], pps: vec![0x68, 2], bitrate: 1000 };
+        let video = VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 1000 };
         vec![Track::Video(video), Track::Audio(AudioFormat { config: vec![0x11, 0x90], bitrate: 160_000 })]
     }
 

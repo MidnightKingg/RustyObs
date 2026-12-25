@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use egui::{ComboBox, CornerRadius, DragValue, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rusty_core::project::{Project, Size, Source};
+use rusty_core::{Codec, Effort};
+use rusty_win::encode::Maker;
 use rusty_win::sound::Device;
 use rusty_win::{ask, desk, secret};
 
@@ -12,7 +14,7 @@ use super::sources::field;
 use super::{Desk, Purpose, quiet};
 use crate::look::{self, Icon, TONES, tone};
 use crate::reel::Phase;
-use crate::settings::{Destination, Platform, Prefs, Settings, home};
+use crate::settings::{Coding, Destination, Platform, Prefs, Settings, home};
 
 const SIZES: [(&str, Size); 7] = [
     ("1920x1080", (1920, 1080)),
@@ -23,6 +25,9 @@ const SIZES: [(&str, Size); 7] = [
     ("1080x1920 (vertical)", (1080, 1920)),
     ("1080x1350 (vertical)", (1080, 1350)),
 ];
+
+/// How high a smaller picture can be.
+const HEIGHTS: [u32; 6] = [2160, 1440, 1080, 936, 720, 480];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Page {
@@ -199,12 +204,15 @@ impl Desk {
             });
         });
         ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts the keys so that only you can read them, on this computer."));
+        let found = self.devices.found();
         let mut gone = None;
+        // To look sizes up in while they are changed.
+        let all = sheet.settings.clone();
         for (at, destination) in sheet.settings.destinations.iter_mut().enumerate() {
             let key = sheet.keys.entry(destination.id).or_default();
             egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(4).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.push_id(destination.id, |ui| {
-                    if self.edit_destination(ui, destination, key) {
+                    if self.edit_destination(ui, destination, key, &Choices { makers: &found.encoders, settings: &all, canvas: sheet.canvas }) {
                         gone = Some(at);
                     }
                 });
@@ -213,15 +221,18 @@ impl Desk {
         if let Some(at) = gone {
             sheet.keys.remove(&sheet.settings.destinations.remove(at).id);
         }
-        let on = sheet.settings.destinations.iter().filter(|d| d.on).count() as u32;
-        if on > 1 {
+        let on: Vec<Coding> = sheet.settings.destinations.iter().filter(|d| d.on).map(|d| sheet.settings.coding(d)).collect();
+        if on.len() > 1 {
             // With 160 for the sound.
-            ui.label(quiet(format!("{on} platforms together need {:.1} Mbit/s of upload.", (on * (sheet.settings.stream_rate + 160)) as f32 / 1000.0)));
+            let rate: u32 = on.iter().map(|c| c.rate + 160).sum();
+            let encoders = on.iter().enumerate().filter(|(n, c)| !on[..*n].contains(c)).count();
+            let by = if encoders == 1 { "one encoder makes the picture for all of them".to_owned() } else { format!("{encoders} encoders work at the same time") };
+            ui.label(quiet(format!("{} platforms together need {:.1} Mbit/s of upload, and {by}.", on.len(), rate as f32 / 1000.0)));
         }
     }
 
     /// Returns whether it should be removed.
-    fn edit_destination(&self, ui: &mut Ui, destination: &mut Destination, key: &mut String) -> bool {
+    fn edit_destination(&self, ui: &mut Ui, destination: &mut Destination, key: &mut String, choices: &Choices) -> bool {
         // One that has ended can be put right while the others go on.
         let live = self.broadcast.as_ref().is_some_and(|b| b.channels.iter().any(|c| c.id == destination.id && c.status.lock().unwrap().phase != Phase::Off));
         let title = destination.title().to_owned();
@@ -249,7 +260,24 @@ impl Desk {
                 typed
             });
             field(ui, "Server", |ui| ui.add(TextEdit::singleline(&mut destination.server).hint_text(destination.platform.server()).desired_width(ui.available_width()).char_limit(300)));
+            field(ui, "", |ui| {
+                let mut own = destination.own.is_some();
+                let asked = ui.checkbox(&mut own, "Own encoder settings");
+                if asked.changed() {
+                    destination.own = own.then(|| choices.settings.coding(destination));
+                }
+                asked
+            });
+            if let Some(coding) = &mut destination.own {
+                let platform = destination.platform;
+                choices.encoder(ui, coding, |codec| platform.takes(codec), None);
+                choices.details(ui, coding, true);
+            }
         });
+        if destination.own.is_none() && !destination.platform.takes(choices.settings.stream.codec) {
+            let stream = choices.settings.stream.codec.name();
+            field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{} takes H.264 only. It gets that, and the others get {stream}.", destination.platform.name()))).wrap()));
+        }
         field(ui, "", |ui| ui.add(egui::Label::new(quiet(destination.platform.where_is_the_key())).wrap()));
         let trouble = match destination.address() {
             None if destination.platform == Platform::Other && destination.server.trim().is_empty() => None,
@@ -264,14 +292,17 @@ impl Desk {
     }
 
     fn output_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        let found = self.devices.found();
+        let all = sheet.settings.clone();
+        let choices = Choices { makers: &found.encoders, settings: &all, canvas: sheet.canvas };
         heading(ui, "Streaming");
         ui.add_enabled_ui(self.broadcast.is_none(), |ui| {
-            field(ui, "Video Bitrate", |ui| {
-                let rate = ui.add(DragValue::new(&mut sheet.settings.stream_rate).range(300..=50_000).speed(20).suffix(" kbps"));
-                ui.label(quiet("For each platform. 6000 suits most."));
-                rate
+            ui.push_id("stream", |ui| {
+                choices.encoder(ui, &mut sheet.settings.stream, |_| true, None);
+                choices.details(ui, &mut sheet.settings.stream, true);
             });
         });
+        ui.label(quiet("For all platforms. One can have its own, on the page Stream."));
         heading(ui, "Recording");
         ui.add_enabled_ui(self.recording.is_none(), |ui| {
             field(ui, "Recording Path", |ui| {
@@ -283,6 +314,22 @@ impl Desk {
                 }
                 browse
             });
+            let settings = &mut sheet.settings;
+            ui.push_id("record", |ui| choices.encoder(ui, &mut settings.record, |_| true, Some(&mut settings.record_stream)));
+            if settings.record_stream {
+                ui.label(quiet("The recording is what the stream is. While both run, one encoder makes both."));
+                return;
+            }
+            field(ui, "Rate Control", |ui| {
+                let name = |steady: bool| if steady { "CBR, the same bitrate all the time" } else { "Quality, as much as the picture needs" };
+                ComboBox::from_id_salt("control").width(280.0).selected_text(name(settings.steady)).show_ui(ui, |ui| {
+                    [false, true].into_iter().for_each(|steady| _ = ui.selectable_value(&mut settings.steady, steady, name(steady)));
+                }).response
+            });
+            ui.push_id("record", |ui| choices.details(ui, &mut settings.record, settings.steady));
+            if settings.steady {
+                return;
+            }
             field(ui, "Recording Quality", |ui| {
                 ui.spacing_mut().slider_width = 200.0;
                 let slider = ui.add(Slider::new(&mut sheet.settings.quality, 20..=95));
@@ -337,16 +384,15 @@ impl Desk {
             let (canvas, settings) = (sheet.canvas, &mut sheet.settings);
             field(ui, "Output (Scaled) Resolution", |ui| {
                 let label = |height: u32| {
-                    let (w, h) = Settings { stream_height: height, ..Settings::default() }.stream_size(canvas);
+                    let (w, h) = Settings { height, ..Settings::default() }.size(0, canvas);
                     format!("{w}x{h}")
                 };
-                let combo = ComboBox::from_id_salt("height").width(220.0).selected_text(label(settings.stream_height)).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut settings.stream_height, 0, label(0));
-                    for height in [1440, 1080, 936, 720, 480].into_iter().filter(|h| *h < canvas.1) {
-                        ui.selectable_value(&mut settings.stream_height, height, label(height));
+                let combo = ComboBox::from_id_salt("height").width(220.0).selected_text(label(settings.height)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut settings.height, 0, label(0));
+                    for height in HEIGHTS.into_iter().filter(|h| *h < canvas.1) {
+                        ui.selectable_value(&mut settings.height, height, label(height));
                     }
                 });
-                ui.label(quiet("Of the stream"));
                 combo.response
             });
             field(ui, "Common FPS Values", |ui| {
@@ -356,6 +402,88 @@ impl Desk {
                     }
                 }).response
             });
+        });
+    }
+}
+
+/// What there is to choose from for an encoder.
+struct Choices<'a> {
+    makers: &'a [Maker],
+    settings: &'a Settings,
+    canvas: Size,
+}
+
+impl Choices<'_> {
+    /// Which encoder it is. `stream`: whether it is that of the stream, where that can be chosen.
+    fn encoder(&self, ui: &mut Ui, coding: &mut Coding, takes: impl Fn(Codec) -> bool, mut stream: Option<&mut bool>) {
+        const STREAM: &str = "(Use stream encoder)";
+        let best = |codec: Codec| format!("Automatic {}", codec.name());
+        let shown = if stream.as_ref().is_some_and(|s| **s) {
+            STREAM.to_owned()
+        } else if coding.by.is_empty() {
+            best(coding.codec)
+        } else {
+            match self.makers.iter().find(|m| m.codec == coding.codec && m.name == coding.by) {
+                Some(maker) => maker.label(),
+                // Until they are found.
+                None if self.makers.is_empty() => coding.by.clone(),
+                None => format!("{} is gone, so automatic", coding.by),
+            }
+        };
+        field(ui, "Video Encoder", |ui| {
+            ComboBox::from_id_salt("encoder").width(280.0).selected_text(shown).show_ui(ui, |ui| {
+                if let Some(stream) = &mut stream
+                    && ui.selectable_label(**stream, STREAM).clicked()
+                {
+                    **stream = true;
+                }
+                let mine = stream.as_ref().is_none_or(|s| !**s);
+                for codec in Codec::ALL.into_iter().filter(|c| takes(*c)) {
+                    let makers: Vec<&Maker> = self.makers.iter().filter(|m| m.codec == codec).collect();
+                    if makers.is_empty() {
+                        continue;
+                    }
+                    for (by, name) in std::iter::once((String::new(), best(codec))).chain(makers.iter().map(|m| (m.name.clone(), m.label()))) {
+                        if ui.selectable_label(mine && coding.codec == codec && coding.by == by, name).clicked() {
+                            (coding.codec, coding.by) = (codec, by);
+                            stream.iter_mut().for_each(|s| **s = false);
+                        }
+                    }
+                }
+            }).response
+        });
+    }
+
+    /// How it works. `rate`: it has a steady one.
+    fn details(&self, ui: &mut Ui, coding: &mut Coding, rate: bool) {
+        field(ui, "Rescale Output", |ui| {
+            let label = |height: u32| {
+                let (w, h) = self.settings.size(height, self.canvas);
+                if height == 0 { format!("No ({w}x{h})") } else { format!("{w}x{h}") }
+            };
+            ComboBox::from_id_salt("rescale").width(160.0).selected_text(label(coding.height)).show_ui(ui, |ui| {
+                for height in std::iter::once(0).chain(HEIGHTS.into_iter().filter(|h| *h < self.canvas.1)) {
+                    ui.selectable_value(&mut coding.height, height, label(height));
+                }
+            }).response
+        });
+        if rate {
+            field(ui, "Bitrate", |ui| ui.add(DragValue::new(&mut coding.rate).range(300..=200_000).speed(20).suffix(" kbps")));
+        }
+        field(ui, "Keyframe Interval", |ui| {
+            let key = ui.add(DragValue::new(&mut coding.key).range(1..=10).speed(0.05).suffix(" s"));
+            ui.label(quiet("Platforms want 2 s"));
+            key
+        });
+        field(ui, "Preset", |ui| {
+            let name = |effort: Effort| match effort {
+                Effort::Low => "Fast, for a busy computer",
+                Effort::Normal => "Balanced",
+                Effort::High => "Best picture, takes longer",
+            };
+            ComboBox::from_id_salt("preset").width(200.0).selected_text(name(coding.effort)).show_ui(ui, |ui| {
+                [Effort::Low, Effort::Normal, Effort::High].into_iter().for_each(|e| _ = ui.selectable_value(&mut coding.effort, e, name(e)));
+            }).response
         });
     }
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 
+use crate::Codec;
 use crate::amf::{self, Value};
 
 /// How large the pieces are that messages are sent in.
@@ -90,19 +91,23 @@ fn odd(what: &str) -> io::Error {
 }
 
 impl<S: Read + Write> Publisher<S> {
-    /// Connects to the app and starts to publish as `key`. `patience`: for all of it.
-    pub fn open(stream: S, to: &Address, key: &str, patience: Duration) -> io::Result<Self> {
+    /// Connects to the app and starts to publish pictures in `codec` as `key`. `patience`: for all of it.
+    pub fn open(stream: S, to: &Address, key: &str, codec: Codec, patience: Duration) -> io::Result<Self> {
         let until = Instant::now() + patience;
         let mut this = Self { stream, unread: Vec::new(), coming: HashMap::new(), their_chunk: 128, window: 0, received: 0, told: 0 };
         this.shake_hands(until)?;
         this.message(2, 1, 0, 0, &(CHUNK as u32).to_be_bytes())?;
-        let app = Value::Object(vec![
+        let mut app = vec![
             ("app".into(), Value::text(&to.app)),
             ("type".into(), Value::text("nonprivate")),
             ("flashVer".into(), Value::text(concat!("FMLE/3.0 (compatible; RustyObs/", env!("CARGO_PKG_VERSION"), ")"))),
             ("tcUrl".into(), Value::text(to.url())),
-        ]);
-        this.command(0, &[Value::text("connect"), Value::Number(1.0), app])?;
+        ];
+        if codec != Codec::H264 {
+            // Nobody has to be asked for H.264, and an old server need not hear of anything else.
+            app.push(("fourCcList".into(), Value::List(vec![Value::text(String::from_utf8_lossy(codec.mark()))])));
+        }
+        this.command(0, &[Value::text("connect"), Value::Number(1.0), Value::Object(app)])?;
         this.answer(1.0, until)?;
         // The first two are what Adobe's own encoder says; some servers wait for them.
         this.command(0, &[Value::text("releaseStream"), Value::Number(2.0), Value::Null, Value::text(key)])?;
@@ -376,7 +381,7 @@ mod tests {
     fn connect(to: &Address, key: &str) -> io::Result<Publisher<TcpStream>> {
         let stream = TcpStream::connect((to.host.as_str(), to.port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        Publisher::open(stream, to, key, Duration::from_secs(10))
+        Publisher::open(stream, to, key, Codec::H264, Duration::from_secs(10))
     }
 
     #[test]
@@ -426,7 +431,7 @@ mod tests {
             stream
         };
         let begun = Instant::now();
-        let e = Publisher::open(connected(), &to, "k", Duration::from_millis(300)).err().unwrap();
+        let e = Publisher::open(connected(), &to, "k", Codec::H264, Duration::from_millis(300)).err().unwrap();
         assert_eq!(e.kind(), ErrorKind::TimedOut);
         let mut live = Publisher { stream: connected(), unread: Vec::new(), coming: HashMap::new(), their_chunk: 128, window: 0, received: 0, told: 0 };
         live.shake_hands(Instant::now() + Duration::from_secs(2)).unwrap();
@@ -443,7 +448,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
             let (mut server, _) = listener.accept().unwrap();
             says.iter().for_each(|says| server.write_all(says).unwrap());
-            let e = Publisher::open(stream, &to, "k", Duration::from_millis(300)).err().unwrap();
+            let e = Publisher::open(stream, &to, "k", Codec::H264, Duration::from_millis(300)).err().unwrap();
             assert_eq!(e.kind(), kind);
         }
     }

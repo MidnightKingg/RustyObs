@@ -1,12 +1,12 @@
-//! An encoder at work: the stage gives it pictures, and the feed gets what it makes with the sound.
+//! Encoders at work: the stage gives them pictures, and a feed gets what each makes with the sound.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use rusty_win::clock::now;
+use rusty_win::encode::{Encoder, Out, Settings};
 use rusty_win::gpu::Gpu;
-use rusty_win::h264::{Encoder, Out, Settings};
 use rusty_win::say;
 
 use crate::feed::{Feed, Item};
@@ -27,23 +27,44 @@ impl Studio {
     }
 }
 
+/// An encoder, for as long as somebody has it. Gone, it still makes everything up to then.
 pub struct Reel {
     kit: Kit,
     id: u64,
+    settings: Settings,
     feed: Arc<Feed>,
     pub lost: Arc<AtomicU64>,
 }
 
+impl Kit {
+    /// An encoder that works like this, and what it makes from now on. If there is one already, it is that
+    /// one: the same picture is not encoded twice. Takes a moment.
+    pub fn reel(&self, settings: &Settings) -> Result<(Arc<Reel>, Receiver<Item>), String> {
+        let mut reels = self.stage.reels.lock().unwrap();
+        reels.retain(|r| r.strong_count() > 0);
+        if let Some(reel) = reels.iter().filter_map(Weak::upgrade).find(|r| r.settings == *settings && !r.feed.failed()) {
+            let items = reel.feed.listen();
+            // Whoever comes later does not wait for the next one that is due.
+            self.stage.outputs.lock().unwrap().iter().filter(|o| o.id == reel.id).for_each(|o| o.encoder.key());
+            return Ok((reel, items));
+        }
+        let (reel, items) = Reel::start(self.clone(), settings.clone())?;
+        let reel = Arc::new(reel);
+        reels.push(Arc::downgrade(&reel));
+        Ok((reel, items))
+    }
+}
+
 impl Reel {
-    /// Takes a moment: the encoder has to start.
-    pub fn start(kit: Kit, settings: Settings, feed: Arc<Feed>) -> Result<Self, String> {
+    fn start(kit: Kit, settings: Settings) -> Result<(Self, Receiver<Item>), String> {
         static IDS: AtomicU64 = AtomicU64::new(0);
-        let (id, lost) = (IDS.fetch_add(1, Ordering::Relaxed), Arc::new(AtomicU64::new(0)));
+        let (id, lost, feed) = (IDS.fetch_add(1, Ordering::Relaxed), Arc::new(AtomicU64::new(0)), Arc::new(Feed::default()));
+        let items = feed.listen();
         // The sound first: a file or a stream cannot begin before both are there, and the picture would
         // have to wait for its next key.
         kit.tap.open(&feed);
         let into = feed.clone();
-        let encoder = Encoder::start(&kit.gpu, settings, move |out| match out {
+        let encoder = Encoder::start(&kit.gpu, settings.clone(), move |out| match out {
             Out::Format(format) => into.video(format),
             Out::Packet(packet) => into.send(Item::Picture(packet)),
             Out::Failed(why) => into.send(Item::Failed(format!("The picture cannot be encoded: {why}"))),
@@ -54,19 +75,18 @@ impl Reel {
         })?;
         feed.wait_for_audio();
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, lost: lost.clone() });
-        Ok(Self { kit, id, feed, lost })
+        Ok((Self { kit, id, settings, feed, lost }, items))
     }
+}
 
-    /// Everything up to now is still made, and then the feed ends.
-    pub fn stop(self) {
+impl Drop for Reel {
+    fn drop(&mut self) {
         let mine = {
             let mut outputs = self.kit.stage.outputs.lock().unwrap();
             outputs.iter().position(|o| o.id == self.id).map(|at| outputs.remove(at))
         };
-        let end = now();
         // Finishes the pictures it has. Not while the stage waits for the list.
         drop(mine);
-        self.kit.tap.wait_for(end);
         self.kit.tap.close(&self.feed);
         self.feed.close();
     }

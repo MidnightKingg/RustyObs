@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use rusty_core::project::{Project, Size, Source, write_whole};
 use rusty_core::rtmp::Address;
-use rusty_win::h264::{Quality, Settings as Encoding};
+use rusty_core::{Codec, Effort};
+use rusty_win::encode::{Quality, Settings as Encoding};
 use rusty_win::{ask, clock, secret};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,11 @@ impl Platform {
         }
     }
 
+    /// Whether it accepts such a stream.
+    pub fn takes(self, codec: Codec) -> bool {
+        codec == Codec::H264 || matches!(self, Self::YouTube | Self::Other)
+    }
+
     pub fn where_is_the_key(self) -> &'static str {
         match self {
             Self::Twitch => "On twitch.tv: Creator Dashboard, Settings, Stream.",
@@ -59,6 +65,42 @@ impl Platform {
             Self::Kick => "On kick.com: Creator Dashboard, Settings, Stream key. If the server shown there is another one, enter it here.",
             Self::Other => "The platform tells you its server and your key. Enter the key only in its own field: the server is saved as it is.",
         }
+    }
+}
+
+/// How a picture is encoded.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Coding {
+    pub codec: Codec,
+    /// What Windows calls the encoder; empty for the best there is.
+    pub by: String,
+    /// How high the picture is; 0 for as high as it is for all.
+    pub height: u32,
+    /// In thousand bits a second.
+    pub rate: u32,
+    /// Seconds from one key picture to the next.
+    pub key: u32,
+    pub effort: Effort,
+}
+
+impl Default for Coding {
+    fn default() -> Self {
+        Self { codec: Codec::H264, by: String::new(), height: 0, rate: 6000, key: 2, effort: Effort::Normal }
+    }
+}
+
+impl Coding {
+    fn mend(&mut self) {
+        self.rate = self.rate.clamp(300, 200_000);
+        self.key = self.key.clamp(1, 10);
+        mend_height(&mut self.height);
+    }
+}
+
+fn mend_height(height: &mut u32) {
+    if *height > 0 {
+        *height = (*height).max(120);
     }
 }
 
@@ -76,6 +118,9 @@ pub struct Destination {
     pub sealed: String,
     #[serde(default)]
     pub on: bool,
+    /// How the stream is encoded for it, if not as for the others.
+    #[serde(default)]
+    pub own: Option<Coding>,
 }
 
 impl Destination {
@@ -88,14 +133,14 @@ impl Destination {
     }
 
     /// Where to stream to, or what is missing.
-    pub fn goal(&self) -> Result<Goal, String> {
+    fn goal(&self, encoding: Encoding) -> Result<Goal, String> {
         let title = self.title();
         let address = self.address().ok_or_else(|| format!("{title}: the server has to look like rtmps://live.example.com/app"))?;
         if self.sealed.is_empty() {
             return Err(format!("{title}: the stream key is missing."));
         }
         let key = secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?;
-        Ok(Goal { id: self.id, address, key })
+        Ok(Goal { id: self.id, encoding, address, key })
     }
 }
 
@@ -103,13 +148,18 @@ impl Destination {
 #[serde(default)]
 pub struct Settings {
     pub fps: u32,
+    /// How high the picture is that is streamed and recorded; 0 for as high as the canvas.
+    pub height: u32,
     pub destinations: Vec<Destination>,
-    /// How high the picture of the stream is; 0 for as high as the canvas.
-    pub stream_height: u32,
-    /// Of the stream, in thousand bits a second.
-    pub stream_rate: u32,
+    /// For all platforms that have no other.
+    pub stream: Coding,
     pub folder: PathBuf,
-    /// Of recordings, from 0 to 100.
+    pub record: Coding,
+    /// Recordings are what the stream is: one encoder makes both.
+    pub record_stream: bool,
+    /// Recordings have the rate of `record`, rather than what their pictures need for `quality`.
+    pub steady: bool,
+    /// From 0 to 100.
     pub quality: u32,
 }
 
@@ -207,7 +257,7 @@ impl Prefs {
 impl Default for Settings {
     fn default() -> Self {
         let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
-        Self { fps: 60, destinations: Vec::new(), stream_height: 0, stream_rate: 6000, folder, quality: 65 }
+        Self { fps: 60, height: 0, destinations: Vec::new(), stream: Coding::default(), folder, record: Coding { rate: 40_000, ..Coding::default() }, record_stream: false, steady: false, quality: 65 }
     }
 }
 
@@ -215,11 +265,9 @@ impl Settings {
     /// Makes what was edited by hand right.
     fn mended(mut self) -> Self {
         self.fps = self.fps.clamp(10, 240);
-        self.stream_rate = self.stream_rate.clamp(300, 50_000);
         self.quality = self.quality.clamp(20, 95);
-        if self.stream_height > 0 {
-            self.stream_height = self.stream_height.max(120);
-        }
+        mend_height(&mut self.height);
+        [&mut self.stream, &mut self.record].into_iter().chain(self.destinations.iter_mut().filter_map(|d| d.own.as_mut())).for_each(Coding::mend);
         let mut seen = std::collections::HashSet::new();
         self.destinations.retain(|d| seen.insert(d.id));
         self
@@ -227,24 +275,42 @@ impl Settings {
 
     pub fn add_destination(&mut self, platform: Platform) {
         let id = self.destinations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
-        self.destinations.push(Destination { id, platform, name: String::new(), server: String::new(), sealed: String::new(), on: true });
+        self.destinations.push(Destination { id, platform, name: String::new(), server: String::new(), sealed: String::new(), on: true, own: None });
     }
 
-    /// How large the picture of the stream is, never larger than the canvas.
-    pub fn stream_size(&self, canvas: Size) -> Size {
-        if self.stream_height == 0 || self.stream_height >= canvas.1 {
+    /// How large a picture of this height is, never larger than the canvas. 0 for as high as for all.
+    pub fn size(&self, height: u32, canvas: Size) -> Size {
+        let height = if height == 0 { self.height } else { height };
+        if height == 0 || height >= canvas.1 {
             return canvas;
         }
-        let wide = (u64::from(canvas.0) * u64::from(self.stream_height) / u64::from(canvas.1)) as u32;
-        ((wide + 1) & !1, self.stream_height & !1)
+        let wide = (u64::from(canvas.0) * u64::from(height) / u64::from(canvas.1)) as u32;
+        ((wide + 1) & !1, height & !1)
     }
 
-    pub fn stream(&self, canvas: Size) -> Encoding {
-        Encoding { size: self.stream_size(canvas), fps: self.fps, quality: Quality::Steady(self.stream_rate * 1000) }
+    /// How the stream is encoded for a platform: as it is for all, unless it has its own way or does not
+    /// take what the others get.
+    pub fn coding(&self, destination: &Destination) -> Coding {
+        let coding = destination.own.as_ref().unwrap_or(&self.stream).clone();
+        if destination.platform.takes(coding.codec) { coding } else { Coding { codec: Codec::H264, by: String::new(), ..coding } }
+    }
+
+    fn encoding(&self, coding: &Coding, canvas: Size) -> Encoding {
+        let Coding { codec, by, height, rate, key, effort } = coding.clone();
+        Encoding { codec, by, size: self.size(height, canvas), fps: self.fps, quality: Quality::Steady(rate * 1000), key, effort }
+    }
+
+    /// Where a stream goes and how, or what is missing.
+    pub fn goal(&self, destination: &Destination, canvas: Size) -> Result<Goal, String> {
+        destination.goal(self.encoding(&self.coding(destination), canvas))
     }
 
     pub fn recording(&self, canvas: Size) -> Encoding {
-        Encoding { size: canvas, fps: self.fps, quality: Quality::Picture(self.quality) }
+        if self.record_stream {
+            return self.encoding(&self.stream, canvas);
+        }
+        let like = self.encoding(&self.record, canvas);
+        if self.steady { like } else { Encoding { quality: Quality::Picture(self.quality), ..like } }
     }
 }
 
@@ -414,7 +480,7 @@ mod tests {
         assert!(!fs::read_to_string(&file).unwrap().contains("sk_secret"));
         let mut trouble = Vec::new();
         assert_eq!(load(&home, &mut trouble).unwrap(), (prefs, project, settings.clone()));
-        let goal = settings.destinations[0].goal().unwrap();
+        let goal = settings.goal(&settings.destinations[0], (1280, 720)).unwrap();
         assert_eq!((goal.key.as_str(), goal.address.encrypted), ("sk_secret", true));
         // Damaged: kept, and said.
         fs::write(&file, "{ not json").unwrap();
@@ -437,16 +503,33 @@ mod tests {
         }
         let mut settings = Settings::default();
         settings.add_destination(Platform::Other);
-        assert!(settings.destinations[0].goal().err().unwrap().contains("rtmps://"));
+        assert!(settings.goal(&settings.destinations[0], (1280, 720)).err().unwrap().contains("rtmps://"));
         settings.destinations[0].server = "rtmp://127.0.0.1/live".into();
-        assert!(settings.destinations[0].goal().err().unwrap().contains("key is missing"));
+        assert!(settings.goal(&settings.destinations[0], (1280, 720)).err().unwrap().contains("key is missing"));
     }
 
     #[test]
-    fn the_stream_is_never_larger_than_the_canvas() {
-        let mut settings = Settings { stream_height: 1080, ..Settings::default() };
-        assert_eq!((settings.stream_size((2560, 1440)), settings.stream_size((1280, 720))), ((1920, 1080), (1280, 720)));
-        settings.stream_height = 720;
-        assert_eq!(settings.stream_size((1080, 1920)), (406, 720));
+    fn a_picture_is_never_larger_than_the_canvas() {
+        let mut settings = Settings { height: 1080, ..Settings::default() };
+        assert_eq!((settings.size(0, (2560, 1440)), settings.size(0, (1280, 720))), ((1920, 1080), (1280, 720)));
+        assert_eq!(settings.size(720, (2560, 1440)), (1280, 720), "its own height counts");
+        settings.height = 720;
+        assert_eq!(settings.size(0, (1080, 1920)), (406, 720));
+    }
+
+    #[test]
+    fn each_platform_gets_what_it_takes() {
+        let mut settings = Settings { stream: Coding { codec: Codec::Hevc, by: "One for H.265".into(), rate: 9000, ..Coding::default() }, ..Settings::default() };
+        [Platform::Twitch, Platform::YouTube, Platform::Kick].into_iter().for_each(|p| settings.add_destination(p));
+        settings.destinations[2].own = Some(Coding { rate: 3000, height: 480, ..Coding::default() });
+        let all: Vec<Coding> = settings.destinations.iter().map(|d| settings.coding(d)).collect();
+        assert_eq!((all[0].codec, all[0].by.as_str(), all[0].rate), (Codec::H264, "", 9000), "not an encoder for something else");
+        assert_eq!(all[1], settings.stream);
+        assert_eq!((all[2].codec, all[2].rate, all[2].height), (Codec::H264, 3000, 480));
+        // A recording is the stream, or has its own way.
+        settings.record_stream = true;
+        assert_eq!((settings.recording((1920, 1080)).codec, settings.recording((1920, 1080)).quality), (Codec::Hevc, Quality::Steady(9_000_000)));
+        settings.record_stream = false;
+        assert_eq!((settings.recording((1920, 1080)).codec, settings.recording((1920, 1080)).quality), (Codec::H264, Quality::Picture(65)));
     }
 }

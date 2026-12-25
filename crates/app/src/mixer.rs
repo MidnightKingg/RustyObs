@@ -121,18 +121,6 @@ impl Tap {
     pub fn close(&self, feed: &Arc<Feed>) {
         self.0.feeds.lock().unwrap().retain(|f| !Arc::ptr_eq(f, feed));
     }
-
-    /// Waits until everything up to a time of Windows' is mixed and encoded; not for long.
-    pub fn wait_for(&self, time: i64) {
-        // What the encoder holds back is still to come.
-        let wanted = sample(time) + 3 * rusty_win::aac::PACKET;
-        for _ in 0..100 {
-            if self.0.at.load(Ordering::Acquire) >= wanted {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
 }
 
 /// The encoder, and the position its first sample had.

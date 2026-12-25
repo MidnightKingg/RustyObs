@@ -5,9 +5,10 @@ use std::sync::Arc;
 use rusty_core::project::Size;
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, ID3DBlob};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
 use windows::core::{BOOL, Error, Interface, PCSTR, Result};
 
 struct Parts {
@@ -36,10 +37,26 @@ impl Drop for Turn<'_> {
 impl Gpu {
     /// The first graphics card, or the processor where there is none that can.
     pub fn new() -> Result<Self> {
-        Self::on(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| Self::on(D3D_DRIVER_TYPE_WARP))
+        Self::on(None, D3D_DRIVER_TYPE_HARDWARE).or_else(|_| Self::on(None, D3D_DRIVER_TYPE_WARP))
     }
 
-    fn on(kind: D3D_DRIVER_TYPE) -> Result<Self> {
+    /// The first graphics card of this maker, by its number.
+    pub fn made_by(vendor: u32) -> Result<Self> {
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+            let mut n = 0;
+            // The search ends with an error when there are no more.
+            loop {
+                let card = factory.EnumAdapters1(n)?;
+                if card.GetDesc1()?.VendorId == vendor {
+                    return Self::on(Some(&card.cast()?), D3D_DRIVER_TYPE_UNKNOWN);
+                }
+                n += 1;
+            }
+        }
+    }
+
+    fn on(card: Option<&IDXGIAdapter>, kind: D3D_DRIVER_TYPE) -> Result<Self> {
         let (mut device, mut context) = (None, None);
         let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         if kind != D3D_DRIVER_TYPE_WARP {
@@ -47,7 +64,7 @@ impl Gpu {
             flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         }
         let levels = [D3D_FEATURE_LEVEL_11_0];
-        unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))? };
+        unsafe { D3D11CreateDevice(card, kind, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))? };
         let (device, context) = (device.ok_or_else(Error::empty)?, context.ok_or_else(Error::empty)?);
         let turns: ID3D11Multithread = context.cast()?;
         _ = unsafe { turns.SetMultithreadProtected(true) };
@@ -87,7 +104,9 @@ impl Gpu {
         };
         let first = match pixels {
             Some((data, pitch)) => {
-                if data.len() < (pitch * (size.1 - 1) + size.0) as usize {
+                // The colours come after the brightness, in half as many rows.
+                let rows = if format == DXGI_FORMAT_NV12 { size.1 * 3 / 2 } else { size.1 };
+                if data.len() < (pitch * (rows - 1) + size.0) as usize {
                     return Err(Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
                 }
                 Some(D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), SysMemPitch: pitch, SysMemSlicePitch: 0 })
@@ -279,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_processor_does_where_there_is_no_card() {
-        let gpu = Gpu::on(D3D_DRIVER_TYPE_WARP).unwrap();
+        let gpu = Gpu::on(None, D3D_DRIVER_TYPE_WARP).unwrap();
         let canvas = gpu.canvas((64, 36)).unwrap();
         crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty()).unwrap();
         assert_eq!(gpu.read(&canvas).unwrap().len(), 64 * 36 * 4);

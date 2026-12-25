@@ -1,17 +1,29 @@
-//! How RTMP carries H.264 and AAC: the bodies of FLV tags.
+//! How RTMP carries pictures and AAC: the bodies of FLV tags. HEVC and AV1 as "enhanced RTMP" has them.
 
 use crate::amf::{self, Value};
-use crate::{AudioFormat, RATE, VideoFormat};
+use crate::{AudioFormat, Codec, RATE, VideoFormat};
 
 pub fn video_header(format: &VideoFormat) -> Vec<u8> {
-    let mut out = vec![0x17, 0, 0, 0, 0];
-    out.extend(format.avcc());
+    let mut out = match format.codec {
+        Codec::H264 => vec![0x17, 0, 0, 0, 0],
+        // A key picture, and what comes is for the decoder.
+        codec => [&[0x90], &codec.mark()[..]].concat(),
+    };
+    out.extend(&format.config);
     out
 }
 
-pub fn video(data: &[u8], key: bool) -> Vec<u8> {
+pub fn video(codec: Codec, data: &[u8], key: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 5);
-    out.extend([if key { 0x17 } else { 0x27 }, 1, 0, 0, 0]);
+    let kind = if key { 0x10 } else { 0x20 };
+    match codec {
+        Codec::H264 => out.extend([kind | 7, 1, 0, 0, 0]),
+        // 3: shown when it is decoded, so there is no time between the two to be told. AV1 has none anyway.
+        _ => {
+            out.push(0x80 | kind | if codec == Codec::Hevc { 3 } else { 1 });
+            out.extend(codec.mark());
+        }
+    }
     out.extend(data);
     out
 }
@@ -39,7 +51,7 @@ pub fn describe(video: &VideoFormat, audio: &AudioFormat) -> Vec<u8> {
             number("width", video.width.into()),
             number("height", video.height.into()),
             number("framerate", video.fps.into()),
-            number("videocodecid", 7.0),
+            number("videocodecid", if video.codec == Codec::H264 { 7.0 } else { u32::from_be_bytes(*video.codec.mark()).into() }),
             number("videodatarate", f64::from(video.bitrate) / 1000.0),
             number("audiocodecid", 10.0),
             number("audiodatarate", f64::from(audio.bitrate) / 1000.0),
@@ -50,4 +62,18 @@ pub fn describe(video: &VideoFormat, audio: &AudioFormat) -> Vec<u8> {
             ("encoder".to_owned(), Value::text(concat!("RustyObs ", env!("CARGO_PKG_VERSION")))),
         ]),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_codecs_say_their_name() {
+        let format = VideoFormat { codec: Codec::Av1, width: 2, height: 2, fps: 30, config: vec![0x81], bitrate: 0 };
+        assert_eq!(video_header(&format), [0x90, b'a', b'v', b'0', b'1', 0x81]);
+        assert_eq!(video(Codec::Av1, &[7], false), [0xA1, b'a', b'v', b'0', b'1', 7]);
+        assert_eq!(video(Codec::Hevc, &[7], true), [0x93, b'h', b'v', b'c', b'1', 7]);
+        assert_eq!(video(Codec::H264, &[7], true), [0x17, 1, 0, 0, 0, 7]);
+    }
 }

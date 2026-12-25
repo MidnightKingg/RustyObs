@@ -23,6 +23,7 @@ use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::project::{History, Id, Input, Layer, Project, Source};
 use rusty_win::gpu::Picture;
+use rusty_win::encode::{self, Maker};
 use rusty_win::{ask, desk, draw, sound as devices, webcam};
 
 use crate::library::Shelf;
@@ -556,6 +557,7 @@ struct Found {
     speakers: Vec<devices::Device>,
     microphones: Vec<devices::Device>,
     fonts: Vec<String>,
+    encoders: Vec<Maker>,
 }
 
 impl Devices {
@@ -565,7 +567,8 @@ impl Devices {
             self.asked = Some(Instant::now());
             let out = self.found.clone();
             std::thread::spawn(move || {
-                let fonts = out.lock().unwrap().fonts.clone();
+                // These do not come and go.
+                let (fonts, encoders) = { let known = out.lock().unwrap(); (known.fonts.clone(), known.encoders.clone()) };
                 let found = Found {
                     displays: desk::displays(),
                     windows: desk::windows(),
@@ -573,6 +576,7 @@ impl Devices {
                     speakers: devices::devices(devices::Kind::Desktop),
                     microphones: devices::devices(devices::Kind::Microphone),
                     fonts: if fonts.is_empty() { draw::fonts() } else { fonts },
+                    encoders: if encoders.is_empty() { encode::makers().unwrap_or_default() } else { encoders },
                 };
                 *out.lock().unwrap() = Arc::new(found);
             });

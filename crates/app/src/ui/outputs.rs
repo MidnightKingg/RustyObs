@@ -179,11 +179,15 @@ impl Desk {
             broadcast.remove(*id);
         }
         let mut wrong = Vec::new();
-        for destination in self.settings.destinations.iter_mut().filter(|d| d.on && !there.contains(&d.id)) {
-            match destination.goal() {
+        for at in 0..self.settings.destinations.len() {
+            let destination = &self.settings.destinations[at];
+            if !destination.on || there.contains(&destination.id) {
+                continue;
+            }
+            match self.settings.goal(destination, self.project.canvas) {
                 Ok(goal) => broadcast.add(goal),
                 Err(why) => {
-                    destination.on = false;
+                    self.settings.destinations[at].on = false;
                     wrong.push(why);
                 }
             }
@@ -289,7 +293,7 @@ impl Desk {
     }
 
     pub(super) fn go_live(&mut self) {
-        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(crate::settings::Destination::goal).collect();
+        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| self.settings.goal(d, self.project.canvas)).collect();
         if on.is_empty() {
             self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform and your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
             if self.settings.destinations.is_empty() {
@@ -307,7 +311,7 @@ impl Desk {
         // The others go live anyway: one that is not set up should not keep them.
         if !goals.is_empty() {
             self.paces.clear();
-            self.broadcast = Some(Broadcast::start(self.studio.kit(), self.settings.stream(self.project.canvas), goals));
+            self.broadcast = Some(Broadcast::start(self.studio.kit(), goals));
             if self.prefs.record_streams && self.recording.is_none() {
                 self.record();
             }

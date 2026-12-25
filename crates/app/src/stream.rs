@@ -1,5 +1,4 @@
-//! A stream: one encoder, and a thread for each platform it goes to. One that is slow or gone does not
-//! disturb the others.
+//! A stream: a thread for each platform it goes to. One that is slow or gone does not disturb the others.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
@@ -12,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use native_tls::{HandshakeError, TlsConnector};
 use rusty_core::rtmp::{Address, Kind, Publisher};
-use rusty_core::{PICTURE_CLOCK, RATE, flv};
-use rusty_win::h264::Settings;
+use rusty_core::{Codec, PICTURE_CLOCK, RATE, flv};
+use rusty_win::encode::Settings;
 
-use crate::feed::{Cue, Feed, Item, Ready};
-use crate::reel::{Kit, Phase, Reel, Told, tell};
+use crate::feed::{Cue, Item, Ready};
+use crate::reel::{Kit, Phase, Told, tell};
 
 /// How long a platform may take to answer or to take what it is sent.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -27,10 +26,11 @@ const TURN: Duration = Duration::from_millis(500);
 /// The longest between two tries.
 const LONGEST: Duration = Duration::from_secs(30);
 
-/// Where a stream goes. The key is in memory only while it is needed.
+/// Where a stream goes, and how it is encoded for there. The key is in memory only while it is needed.
 #[derive(Clone)]
 pub struct Goal {
     pub id: u64,
+    pub encoding: Settings,
     pub address: Address,
     pub key: String,
 }
@@ -42,30 +42,15 @@ pub struct Channel {
 }
 
 pub struct Broadcast {
-    feed: Arc<Feed>,
+    kit: Kit,
     pub channels: Vec<Channel>,
-    stop: Arc<AtomicBool>,
     pub since: Instant,
 }
 
 impl Broadcast {
-    pub fn start(kit: Kit, settings: Settings, goals: Vec<Goal>) -> Self {
-        let mut this = Self { feed: Arc::default(), channels: Vec::new(), stop: Arc::default(), since: Instant::now() };
-        // They connect while the encoder starts.
+    pub fn start(kit: Kit, goals: Vec<Goal>) -> Self {
+        let mut this = Self { kit, channels: Vec::new(), since: Instant::now() };
         goals.into_iter().for_each(|goal| this.add(goal));
-        let (feed, stop) = (this.feed.clone(), this.stop.clone());
-        thread::spawn(move || match Reel::start(kit, settings, feed.clone()) {
-            Ok(reel) => {
-                while !stop.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                reel.stop();
-            }
-            Err(why) => {
-                feed.send(Item::Failed(why));
-                feed.close();
-            }
-        });
         this
     }
 
@@ -75,8 +60,11 @@ impl Broadcast {
         let (status, stop): (Told, Arc<AtomicBool>) = Default::default();
         tell(&status, |s| s.phase = Phase::Starting);
         self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone() });
-        let sender = Sender { items: self.feed.listen(), goal, status, stop, cue: Cue::default() };
-        thread::spawn(move || sender.run());
+        let kit = self.kit.clone();
+        thread::spawn(move || match kit.reel(&goal.encoding) {
+            Ok((_reel, items)) => Sender { items, goal, status, stop, cue: Cue::default() }.run(),
+            Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why))),
+        });
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -89,7 +77,6 @@ impl Broadcast {
 
 impl Drop for Broadcast {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
         self.channels.iter().for_each(|c| c.stop.store(true, Ordering::Relaxed));
         // A moment for each to say that it is over; the threads end by themselves.
         let until = Instant::now() + Duration::from_millis(1500);
@@ -251,7 +238,7 @@ impl Sender {
     }
 
     fn connect(&self) -> io::Result<Publisher<Box<dyn Both>>> {
-        Publisher::open(dial(&self.goal.address, &self.stop)?, &self.goal.address, &self.goal.key, PATIENCE)
+        Publisher::open(dial(&self.goal.address, &self.stop)?, &self.goal.address, &self.goal.key, self.goal.encoding.codec, PATIENCE)
     }
 
     /// Waits before the next try. What comes meanwhile is not sent.
@@ -304,7 +291,7 @@ impl Sender {
                             if skipping {
                                 tell(&self.status, |s| s.lost += 1);
                             } else {
-                                pictures.push_back(Tag { time: (p.time * 1000 / i64::from(PICTURE_CLOCK)) as u32, key: p.key, body: flv::video(&p.data, p.key) });
+                                pictures.push_back(Tag { time: (p.time * 1000 / i64::from(PICTURE_CLOCK)) as u32, key: p.key, body: flv::video(self.cue.formats.as_ref().map_or(Codec::H264, |(video, _)| video.codec), &p.data, p.key) });
                             }
                         }
                         Ready::Sound(p) => sounds.push_back(Tag { time: (p.time * 1000 / i64::from(RATE)) as u32, key: true, body: flv::audio(&p.data) }),
@@ -362,6 +349,7 @@ fn in_order(pictures: &mut VecDeque<Tag>, sounds: &mut VecDeque<Tag>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::Feed;
 
     fn tags(times: impl IntoIterator<Item = u32>, keys: &[u32]) -> VecDeque<Tag> {
         times.into_iter().map(|time| Tag { time, key: keys.contains(&time), body: Vec::new() }).collect()
@@ -391,7 +379,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(), goal: Goal { id: 1, address, key: key.into() }, status: Told::default(), stop: Arc::default(), cue: Cue::default() }
+        Sender { items: feed.listen(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into() }, status: Told::default(), stop: Arc::default(), cue: Cue::default() }
     }
 
     fn greet(client: &mut TcpStream) {
@@ -406,7 +394,7 @@ mod tests {
         use rusty_core::amf::{Value, write_all};
         use rusty_core::{AudioFormat, Packet, VideoFormat};
         let feed = Feed::default();
-        feed.video(VideoFormat { width: 2, height: 2, fps: 60, sps: vec![0x67, 1, 2, 3], pps: vec![0x68], bitrate: 0 });
+        feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
         feed.audio(AudioFormat { config: vec![1, 2], bitrate: 0 });
         let sender = sender(&feed, "key", |mut client| {
             greet(&mut client);

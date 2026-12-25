@@ -23,6 +23,7 @@ struct Inner {
     video: Option<VideoFormat>,
     audio: Option<AudioFormat>,
     told: bool,
+    failed: bool,
     listeners: Vec<SyncSender<Item>>,
 }
 
@@ -65,7 +66,14 @@ impl Feed {
     }
 
     pub fn send(&self, item: Item) {
-        self.0.lock().unwrap().tell(&item);
+        let mut inner = self.0.lock().unwrap();
+        inner.failed |= matches!(item, Item::Failed(_));
+        inner.tell(&item);
+    }
+
+    /// Nothing comes any more, though somebody waits.
+    pub fn failed(&self) -> bool {
+        self.0.lock().unwrap().failed
     }
 
     /// Nothing more comes: whoever listens hears that it is over.
@@ -167,6 +175,7 @@ impl Cue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_core::Codec;
 
     fn packet(time: i64, key: bool) -> Packet {
         Packet { data: [].into(), time, key }
@@ -185,7 +194,7 @@ mod tests {
 
     #[test]
     fn it_begins_with_a_picture_that_needs_no_other() {
-        let video = VideoFormat { width: 2, height: 2, fps: 30, sps: vec![], pps: vec![], bitrate: 0 };
+        let video = VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 30, config: vec![], bitrate: 0 };
         let audio = AudioFormat { config: vec![], bitrate: 0 };
         let feed = Feed::default();
         feed.video(video);

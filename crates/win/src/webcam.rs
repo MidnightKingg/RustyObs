@@ -192,7 +192,7 @@ mod tests {
     use crate::aac::Aac;
     use crate::clock::SECOND;
     use crate::compose::{Composer, Fill, Nv12};
-    use crate::h264::{Encoder, Out, Quality, Settings};
+    use crate::encode::{Encoder, Out, Quality, Settings};
     use rusty_core::geometry::{Rect, Turned};
     use rusty_core::mp4::{Mp4, Track};
     use rusty_core::Packet;
@@ -207,7 +207,7 @@ mod tests {
         let half = |y| Turned { rect: Rect::new(0.0, y, 640.0, 180.0), degrees: 0.0 };
         composer.paint(&canvas, size, [(Fill::Color([220, 20, 20]), half(0.0), 1.0), (Fill::Color([20, 20, 220]), half(180.0), 1.0)].into_iter()).unwrap();
         let (tell, told) = channel();
-        let encoder = Encoder::start(gpu, Settings { size, fps: 30, quality }, move |out| tell.send(out).unwrap()).unwrap();
+        let encoder = Encoder::start(gpu, Settings { size, fps: 30, quality, key: 2, ..Settings::default() }, move |out| tell.send(out).unwrap()).unwrap();
         println!("encoded by {}", encoder.name);
         for n in 0..60 {
             let picture = Arc::new(Nv12::new(gpu, size).unwrap());
