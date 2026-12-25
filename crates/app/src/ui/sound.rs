@@ -80,7 +80,7 @@ impl Desk {
         let Some(input) = self.project.input(id).cloned() else { return };
         ui.horizontal(|ui| {
             let (icon, tip) = if input.muted { (Icon::Silent, "Unmute") } else { (Icon::Heard, "Mute") };
-            if look::icon_toggle(ui, icon, tip, if input.muted { GLOW } else { LICHEN }).clicked()
+            if look::icon_toggle(ui, icon, &format!("{tip} {name}"), if input.muted { GLOW } else { LICHEN }).clicked()
                 && let Some(input) = self.project.input_mut(id)
             {
                 input.muted = !input.muted;

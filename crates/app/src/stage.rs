@@ -29,7 +29,7 @@ pub struct Output {
     pub id: u64,
     pub encoder: Encoder,
     pub size: Size,
-    /// How many it was too slow for.
+    /// How many are missing: it or the stage was too slow for them.
     pub lost: Arc<AtomicU64>,
 }
 
@@ -49,8 +49,6 @@ pub struct Shared {
     fps: AtomicU32,
     pub outputs: Mutex<Vec<Output>>,
     view: Mutex<View>,
-    /// Frames that were not drawn in time, and are missing.
-    pub late: AtomicU64,
     /// Somebody looks: the window is not minimized.
     pub watched: AtomicBool,
     stop: AtomicBool,
@@ -72,7 +70,6 @@ impl Studio {
             fps: fps.into(),
             outputs: Mutex::default(),
             view: Mutex::default(),
-            late: 0.into(),
             watched: true.into(),
             stop: false.into(),
         });
@@ -162,9 +159,7 @@ impl Stage {
                 // Too late for this one: goes on with the one that is due.
                 let missed = -wait / long;
                 frame += missed;
-                if working {
-                    shared.late.fetch_add(missed as u64, Ordering::Relaxed);
-                }
+                shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add(missed as u64, Ordering::Relaxed));
             }
             let at = time(frame);
             let small = watched && at >= thumbs_due;

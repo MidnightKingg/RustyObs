@@ -41,7 +41,7 @@ use crate::ui::Desk;
 
 const TITLE: &str = "RustyObs";
 
-/// Set for the one that takes over after the graphics card was lost.
+/// Set for the one that takes over after the graphics card was lost: to what the user has to know.
 const AGAIN: &str = "RUSTYOBS_AGAIN";
 
 enum Event {
@@ -84,7 +84,8 @@ impl Open {
         let cannot = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
         let home = settings::home();
         let mut notices = Vec::new();
-        let (project, settings) = settings::load(&home, &mut notices);
+        let (project, settings) = settings::load(&home, &mut notices)?;
+        notices.extend(std::env::var(AGAIN).ok());
         let (begin, (w, h, maximized)) = (desk::begin(), settings.window);
         let icon = Icon::from_resource(1, None).ok();
         let look = Window::default_attributes().with_title(TITLE).with_visible(false).with_window_icon(icon);
@@ -142,10 +143,8 @@ impl Open {
         let drawn = self.textures.draw(&self.gpu, &self.ctx, out, size, &self.desk.pictures, |scale, pieces| surface.draw(brush, background, scale, pieces));
         if self.desk.closed() {
             self.end(events);
-        } else if drawn.is_err()
-            && let Some(why) = self.gpu.lost()
-        {
-            self.again(events, &say(&why));
+        } else if drawn.is_err() {
+            self.check_card(events);
         }
     }
 
@@ -155,14 +154,17 @@ impl Open {
         events.exit();
     }
 
-    /// The graphics card was lost, as when its driver is updated: everything on it is gone. A new RustyObs
-    /// begins where this one was.
-    fn again(&mut self, events: &ActiveEventLoop, why: &str) {
+    /// If the graphics card was lost, as when its driver is updated, everything on it is gone. A new
+    /// RustyObs begins where this one was.
+    fn check_card(&mut self, events: &ActiveEventLoop) {
+        let Some(why) = self.gpu.lost() else { return };
+        let ended = if self.desk.busy() { " What was recorded up to then is saved, and streams have ended." } else { "" };
+        let told = format!("The graphics card was restarted, and RustyObs with it: {}.{ended}", say(&why).trim_end_matches('.'));
         self.end(events);
         if std::env::var_os(AGAIN).is_some() && self.since.elapsed() < Duration::from_secs(30) {
-            ask::tell(&format!("The graphics card stopped working: {why}"));
+            ask::tell(&told);
         } else if let Ok(me) = std::env::current_exe() {
-            _ = std::process::Command::new(me).env(AGAIN, "1").spawn();
+            _ = std::process::Command::new(me).env(AGAIN, told).spawn();
         }
     }
 
@@ -204,6 +206,7 @@ impl ApplicationHandler<Event> for App {
             Event::Drawn => {
                 open.waiting.store(false, Ordering::Relaxed);
                 open.desk.unseen();
+                open.check_card(events);
             }
             Event::Repaint(Duration::ZERO) => open.window.request_redraw(),
             Event::Repaint(delay) => {

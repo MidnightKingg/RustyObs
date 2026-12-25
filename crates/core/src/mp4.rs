@@ -125,10 +125,10 @@ impl<W: Write + Seek> Mp4<W> {
     pub fn push(&mut self, track: usize, packet: Packet) -> io::Result<()> {
         let first = self.tracks[track].waiting.first().map(|p| p.time);
         let clock = i64::from(self.tracks[track].track.clock());
-        // A piece ends where a picture begins that needs no other, or after two seconds of sound alone.
+        // A piece ends where a picture begins that needs no other. An encoder may not make them as often as
+        // it was told to: what waits is lost if the program is stopped, so it does not wait for long.
         let video = matches!(self.tracks[track].track, Track::Video(_));
-        let alone = !self.tracks.iter().any(|t| matches!(t.track, Track::Video(_)));
-        if first.is_some_and(|first| video && packet.key || (alone && packet.time - first >= 2 * clock)) {
+        if first.is_some_and(|first| video && packet.key || packet.time - first >= 5 * clock) {
             let end = packet.time;
             self.write_piece(Some((track, end)))?;
         }
@@ -391,6 +391,15 @@ mod tests {
         }
         let foot = int(inside(&file, &["mfra", "mfro"]), 4) as usize;
         assert_eq!(&file[file.len() - foot + 4..file.len() - foot + 8], b"mfra");
+    }
+
+    #[test]
+    fn an_encoder_that_makes_no_more_key_pictures_does_not_keep_the_film_in_memory() {
+        let mut file = Mp4::new(Cursor::new(Vec::new()), formats()).unwrap();
+        for n in 0..360 {
+            file.push(0, packet(n * 3000, n == 0, &[1])).unwrap();
+        }
+        assert_eq!(boxes(&file.out.into_inner()).iter().filter(|(name, _)| name == "moof").count(), 2);
     }
 
     #[test]

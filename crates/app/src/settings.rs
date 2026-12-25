@@ -1,14 +1,18 @@
 //! What is set once: where a stream goes, how good it is, and where recordings are kept.
 
+use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use rusty_core::project::{Project, Size, Source, write_whole};
 use rusty_core::rtmp::Address;
 use rusty_win::h264::{Quality, Settings as Encoding};
-use rusty_win::{ask, secret};
+use rusty_win::{ask, clock, secret};
 use serde::{Deserialize, Serialize};
 
 use crate::stream::Goal;
@@ -51,7 +55,7 @@ impl Platform {
             Self::Twitch => "On twitch.tv: Creator Dashboard, Settings, Stream.",
             Self::YouTube => "In YouTube Studio: Create, Go live, Stream.",
             Self::Kick => "On kick.com: Creator Dashboard, Settings, Stream key. If the server shown there is another one, enter it here.",
-            Self::Other => "The platform tells you its server and your key.",
+            Self::Other => "The platform tells you its server and your key. Enter the key only in its own field: the server is saved as it is.",
         }
     }
 }
@@ -124,6 +128,10 @@ impl Settings {
         self.fps = self.fps.clamp(10, 240);
         self.stream_rate = self.stream_rate.clamp(300, 50_000);
         self.quality = self.quality.clamp(20, 95);
+        if self.stream_height > 0 {
+            self.stream_height = self.stream_height.max(120);
+        }
+        self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
         let mut seen = std::collections::HashSet::new();
         self.destinations.retain(|d| seen.insert(d.id));
         self
@@ -152,6 +160,9 @@ impl Settings {
     }
 }
 
+/// How long a file may be held by another program.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
+
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {
     let own = std::env::var_os("RUSTYOBS_HOME").map(PathBuf::from);
@@ -159,28 +170,38 @@ pub fn home() -> PathBuf {
 }
 
 /// Reads a file with `parse`. One that cannot be understood is kept under another name, and `trouble`
-/// says so.
-fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<String>) -> Option<T> {
-    let bytes = fs::read(file).ok()?;
+/// says so. One that is there but cannot be read, as while it is backed up, is an error: the next save
+/// would write over it.
+fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<String>) -> Result<Option<T>, String> {
+    let cannot = |what: &str, e: std::io::Error| format!("{} cannot be {what}: {e}\n\nRustyObs does not start without it, so that nothing in it is lost.", file.display());
+    let until = Instant::now() + PATIENCE;
+    let bytes = loop {
+        match fs::read(file) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if Instant::now() > until => return Err(cannot("read", e)),
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    };
     let parsed = parse(&bytes);
     if parsed.is_none() {
-        let kept = file.with_extension("damaged.json");
-        _ = fs::rename(file, &kept);
+        let kept = file.with_extension(format!("damaged {}.json", clock::today()));
+        fs::rename(file, &kept).map_err(|e| cannot("kept under another name, though it is damaged", e))?;
         trouble.push(format!("{} was damaged. It is kept as {}, and RustyObs starts with a new one.", file.display(), kept.display()));
     }
-    parsed
+    Ok(parsed)
 }
 
 /// What was saved the last time, or what a new user begins with.
-pub fn load(home: &Path, trouble: &mut Vec<String>) -> (Project, Settings) {
-    let project = read(&home.join("project.json"), Project::parse, trouble).unwrap_or_else(|| {
+pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Project, Settings), String> {
+    let project = read(&home.join("project.json"), Project::parse, trouble)?.unwrap_or_else(|| {
         let mut project = Project::new((1920, 1080));
         // Not a microphone: nobody is listened to who did not ask for it.
         project.add_input(Source::Desktop { device: None }, project.whole());
         project
     });
-    let settings = read(&home.join("settings.json"), |bytes| serde_json::from_slice::<Settings>(bytes).ok(), trouble).unwrap_or_default();
-    (project, settings.mended())
+    let settings = read(&home.join("settings.json"), |bytes| serde_json::from_slice::<Settings>(bytes).ok(), trouble)?.unwrap_or_default();
+    Ok((project, settings.mended()))
 }
 
 /// Writes in the background, and finishes before it is gone.
@@ -188,18 +209,31 @@ pub struct Saver {
     todo: Option<Sender<(PathBuf, Vec<u8>)>>,
     worker: Option<JoinHandle<()>>,
     home: PathBuf,
+    trouble: Arc<Mutex<Option<String>>>,
 }
 
 impl Saver {
     pub fn new(home: PathBuf) -> Self {
         let (todo, next) = channel::<(PathBuf, Vec<u8>)>();
+        let trouble: Arc<Mutex<Option<String>>> = Arc::default();
+        let told = trouble.clone();
         let worker = thread::spawn(move || {
-            for (file, data) in next {
-                // shortcut: a full disk is not reported here, the next change tries again.
-                _ = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| write_whole(&file, &data));
-            }
+            let mut failed = HashMap::new();
+            let mut write = |file: PathBuf, data: Vec<u8>| {
+                let done = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| write_whole(&file, &data));
+                *told.lock().unwrap() = done.as_ref().err().map(|e| format!("{} cannot be saved: {e}", file.display()));
+                if done.is_ok() { failed.remove(&file) } else { failed.insert(file, data) };
+            };
+            next.into_iter().for_each(|(file, data)| write(file, data));
+            // The last chance for what is still only here.
+            std::mem::take(&mut failed).into_iter().for_each(|(file, data)| _ = write_whole(&file, &data).map_err(|e| *told.lock().unwrap() = Some(format!("{} cannot be saved: {e}", file.display()))));
         });
-        Self { todo: Some(todo), worker: Some(worker), home }
+        Self { todo: Some(todo), worker: Some(worker), home, trouble }
+    }
+
+    /// Why something was not saved, said once. The next change tries again.
+    pub fn trouble(&self) -> Option<String> {
+        self.trouble.lock().unwrap().take()
     }
 
     pub fn save(&self, project: &Project, settings: &Settings) {
@@ -217,11 +251,17 @@ impl Drop for Saver {
         if let Some(worker) = self.worker.take() {
             _ = worker.join();
         }
+        // The window is gone, but this must not go unsaid.
+        if let Some(why) = self.trouble() {
+            ask::tell(&why);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
 
     #[test]
@@ -236,13 +276,19 @@ mod tests {
         let text = fs::read_to_string(home.join("settings.json")).unwrap();
         assert!(!text.contains("sk_secret"));
         let mut trouble = Vec::new();
-        assert_eq!(load(&home, &mut trouble), (project, settings.clone()));
+        assert_eq!(load(&home, &mut trouble).unwrap(), (project, settings.clone()));
         let goal = settings.destinations[0].goal().unwrap();
         assert_eq!((goal.key.as_str(), goal.address.encrypted), ("sk_secret", true));
         // Damaged: kept, and said.
         fs::write(home.join("settings.json"), "{ not json").unwrap();
-        assert_eq!(load(&home, &mut trouble).1, Settings::default());
-        assert!(trouble.len() == 1 && home.join("settings.damaged.json").exists());
+        assert_eq!(load(&home, &mut trouble).unwrap().1, Settings::default());
+        let kept = fs::read_dir(&home).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("settings.damaged"));
+        assert!(trouble.len() == 1 && kept);
+        // Held by another program: nothing is taken for new, and nothing is written over.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(home.join("project.json")).unwrap();
+        assert!(load(&home, &mut trouble).unwrap_err().contains("cannot be read"));
+        drop(held);
+        assert_eq!(load(&home, &mut trouble).unwrap().0.scenes.len(), 2);
         fs::remove_dir_all(home).unwrap();
     }
 

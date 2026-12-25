@@ -1,8 +1,8 @@
 //! The scenes, as live pictures. The one that is on has the frame.
 
-use egui::{CornerRadius, Popup, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{CornerRadius, Key, Modifiers, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::{Desk, Named, show_picture, title};
+use super::{Desk, Named, context_menu, show_picture, title};
 use crate::look::{self, BONE, HOVER, Icon, LICHEN, PATINA};
 
 impl Desk {
@@ -49,10 +49,11 @@ impl Desk {
             self.project.current = id;
             self.chosen = None;
         }
-        if response.double_clicked() {
+        let key = |key| response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if response.double_clicked() || key(Key::F2) {
             self.rename(Named::Scene(id), name);
         }
-        Popup::context_menu(&response).show(|ui| {
+        context_menu(ui, &response).show(|ui| {
             if ui.button("Rename").clicked() {
                 self.rename(Named::Scene(id), name);
             }

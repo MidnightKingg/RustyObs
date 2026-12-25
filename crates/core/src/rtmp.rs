@@ -173,13 +173,16 @@ impl<S: Read + Write> Publisher<S> {
 
     /// Reads at least a byte.
     fn read_more(&mut self, until: Instant) -> io::Result<()> {
-        while !self.read_now()? {
+        loop {
+            // Also if there is always more: it may never be the answer.
             if Instant::now() > until {
                 return Err(io::Error::new(ErrorKind::TimedOut, "the server does not answer"));
             }
+            if self.read_now()? {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
-        Ok(())
     }
 
     /// Reads what is there. Returns whether there was anything.
@@ -292,9 +295,9 @@ impl<S: Read + Write> Publisher<S> {
         self.message(on, kind as u8, time, 1, body)
     }
 
-    /// Hears what the server has to say meanwhile. An error is the end of the stream, and says why.
+    /// Hears what the server has to say meanwhile, a little at a time. An error is the end of the stream, and says why.
     pub fn listen(&mut self) -> io::Result<()> {
-        while self.read_now()? {
+        if self.read_now()? {
             while let Some(message) = self.next_message()? {
                 let values = amf::read_all(&message.body);
                 let info = values.get(3).unwrap_or(&Value::Null);
@@ -397,6 +400,38 @@ mod tests {
         let to = server(mpsc::channel().0);
         let e = connect(&to, "guess").err().unwrap();
         assert_eq!((e.kind(), e.to_string().as_str()), (ErrorKind::PermissionDenied, "wrong key"));
+    }
+
+    #[test]
+    fn a_server_that_never_stops_does_not_hold_anyone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let mut client = client.unwrap();
+                let mut hello = vec![0; 1537];
+                client.read_exact(&mut hello).unwrap();
+                hello.extend_from_within(1..);
+                // A greeting, and then nothing but how much it wants to be told.
+                let endless = [2, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0x7F, 0, 0, 0].repeat(4000);
+                thread::spawn(move || {
+                    _ = client.write_all(&hello);
+                    while client.write_all(&endless).is_ok() {}
+                });
+            }
+        });
+        let connected = || {
+            let stream = TcpStream::connect((to.host.as_str(), to.port)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+            stream
+        };
+        let begun = Instant::now();
+        let e = Publisher::open(connected(), &to, "k", Duration::from_millis(300)).err().unwrap();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        let mut live = Publisher { stream: connected(), unread: Vec::new(), coming: HashMap::new(), their_chunk: 128, window: 0, received: 0, told: 0 };
+        live.shake_hands(Instant::now() + Duration::from_secs(2)).unwrap();
+        live.listen().unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

@@ -168,10 +168,6 @@ impl Picture {
         let texture = gpu.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some((pixels, size.0 * 4)))?;
         Self::of(gpu, &texture, size, opaque)
     }
-
-    pub fn view(&self) -> &ID3D11ShaderResourceView {
-        &self.view
-    }
 }
 
 /// A picture that can be drawn on.

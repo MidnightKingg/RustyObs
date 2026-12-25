@@ -343,13 +343,13 @@ impl Project {
                 text.size = if text.size.is_finite() { text.size.clamp(4.0, 2000.0) } else { 96.0 };
             }
         }
-        project.last = seen.into_iter().max().unwrap_or(1).max(project.last);
+        project.last = seen.iter().copied().max().unwrap_or(1).max(project.last);
+        // 0 is none, and there have to be numbers left for what is new.
+        if seen.contains(&0) || project.last > Id::MAX / 2 {
+            return None;
+        }
         project.current = project.scene().id;
         Some(project)
-    }
-
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        write_whole(path, &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -404,23 +404,27 @@ impl History {
         self.before < self.steps.len()
     }
 
-    pub fn undo(&mut self, now: &mut Project) {
+    /// `live`: something runs, and the canvas has to stay as large as it is.
+    pub fn undo(&mut self, now: &mut Project, live: bool) {
         if self.can_undo() {
             self.before -= 1;
-            self.trade(self.before, now);
+            self.trade(self.before, now, live);
         }
     }
 
-    pub fn redo(&mut self, now: &mut Project) {
+    pub fn redo(&mut self, now: &mut Project, live: bool) {
         if self.can_redo() {
-            self.trade(self.before, now);
+            self.trade(self.before, now, live);
             self.before += 1;
         }
     }
 
     /// The present project and a step change places.
-    fn trade(&mut self, step: usize, now: &mut Project) {
+    fn trade(&mut self, step: usize, now: &mut Project, live: bool) {
         let step = &mut self.steps[step];
+        if live && step.canvas != now.canvas {
+            step.resize(now.canvas);
+        }
         // The scene that is on stays on, and so does what is done with a sound: an undo while live changes
         // the picture that was edited, not what is heard or which scene is seen.
         if step.number_of(now.current).is_some() {
@@ -509,9 +513,9 @@ mod tests {
         history.push(before);
         p.current = other;
         p.inputs[0].volume = 0.5;
-        history.undo(&mut p);
+        history.undo(&mut p, false);
         assert_eq!((p.inputs.len(), p.inputs[0].volume, p.current), (1, 0.5, other));
-        history.redo(&mut p);
+        history.redo(&mut p, false);
         assert_eq!((p.inputs.len(), p.inputs[0].volume, p.current), (2, 0.5, other));
         assert!(history.can_undo() && !history.can_redo());
         let new = p.add_scene();
@@ -534,6 +538,11 @@ mod tests {
         assert_eq!((mended.canvas, mended.current, mended.scene().layers.len()), ((1920, 64), 1, 1));
         let layer = mended.layer(id).unwrap();
         assert_eq!((layer.place.w, layer.degrees), (1.0, 5.0));
+        for id in [0, Id::MAX] {
+            let mut bad = good.clone();
+            bad["scenes"][0]["id"] = id.into();
+            assert_eq!(Project::parse(bad.to_string().as_bytes()), None, "{id} leaves no number for what is new");
+        }
         assert!(Project::parse(b"{").is_none() && Project::parse(br#"{"canvas":[2,2],"inputs":[],"scenes":[],"current":1}"#).is_none());
     }
 

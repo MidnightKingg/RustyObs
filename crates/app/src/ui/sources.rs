@@ -7,7 +7,7 @@ use rusty_core::geometry::{Handle, Rect as Room};
 use rusty_core::project::{Id, Layer, Source, Text};
 use rusty_win::draw;
 
-use super::{Desk, Named, Purpose, quiet, title};
+use super::{Desk, Named, Purpose, context_menu, quiet, title};
 use crate::look::{self, BONE, GLOW, Icon, LICHEN, PATINA, RAISED};
 
 const ROW: f32 = 30.0;
@@ -88,7 +88,14 @@ impl Desk {
             if response.clicked() || response.secondary_clicked() || response.drag_started() {
                 self.chosen = Some(layer.id);
             }
-            if response.double_clicked() {
+            if response.has_focus() {
+                self.focused = true;
+                // The arrows move what is chosen, not the focus.
+                let arrows = egui::EventFilter { horizontal_arrows: chosen, vertical_arrows: chosen, ..Default::default() };
+                ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+            }
+            if response.double_clicked() || response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
+                self.chosen = Some(layer.id);
                 self.rename(Named::Input(layer.input), &name);
             }
             if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged()) {
@@ -102,7 +109,7 @@ impl Desk {
                 Some(why) => response.on_hover_text(why),
                 None => response,
             };
-            Popup::context_menu(&response).show(|ui| {
+            context_menu(ui, &response).show(|ui| {
                 if ui.button("Rename").clicked() {
                     self.rename(Named::Input(input), &name);
                 }
@@ -166,12 +173,14 @@ impl Desk {
         if !others.is_empty() {
             ui.separator();
             ui.menu_button("One there already is", |ui| {
-                for (id, name) in others {
-                    if ui.button(name).clicked() {
-                        let place = self.project.scenes.iter().flat_map(|s| &s.layers).find(|l| l.input == id).map(|l| l.place);
-                        self.chosen = Some(self.project.show_input(id, place.unwrap_or(self.project.whole())));
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for (id, name) in others {
+                        if ui.button(name).clicked() {
+                            let place = self.project.scenes.iter().flat_map(|s| &s.layers).find(|l| l.input == id).map(|l| l.place);
+                            self.chosen = Some(self.project.show_input(id, place.unwrap_or(self.project.whole())));
+                        }
                     }
-                }
+                });
             });
         }
     }
@@ -285,7 +294,9 @@ impl Desk {
                 });
             }
             Source::Text(text) => {
-                ui.add(TextEdit::multiline(&mut text.text).desired_width(wide).desired_rows(2).char_limit(4000));
+                let label = ui.label(quiet("What it says"));
+                // One of its own for each source, or undoing would bring back the text of another.
+                ui.add(TextEdit::multiline(&mut text.text).id_salt(id).desired_width(wide).desired_rows(2).char_limit(4000)).labelled_by(label.id);
                 field(ui, "Font", |ui| {
                     ComboBox::from_id_salt("font").width(ui.available_width()).selected_text(text.font.as_str()).truncate().show_ui(ui, |ui| {
                         for font in &found.fonts {
@@ -322,13 +333,17 @@ impl Desk {
             field(ui, "Turned", |ui| ui.add(Slider::new(&mut layer.degrees, 0.0..=360.0).suffix("°").max_decimals(0)));
             let mut seen = layer.opacity * 100.0;
             field(ui, "Opacity", |ui| ui.add(Slider::new(&mut seen, 0.0..=100.0).suffix("%").max_decimals(0)));
-            layer.opacity = (seen / 100.0).clamp(0.0, 1.0);
+            if seen != layer.opacity * 100.0 {
+                layer.opacity = (seen / 100.0).clamp(0.0, 1.0);
+            }
             if let Some(size) = size {
                 field(ui, "Stretch", |ui| look::switch(ui, &mut layer.stretch, "Stretch").on_hover_text("Fills its place, whatever that does to its shape"));
                 egui::Grid::new("crop").num_columns(4).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
                     let cut = |ui: &mut Ui, value: &mut u32, name: &str, most: u32| {
                         let text = ui.label(quiet(name));
-                        ui.add(DragValue::new(value).range(0..=most.saturating_sub(1)).speed(1.0)).labelled_by(text.id);
+                        // A picture that is smaller for a moment does not change what was set.
+                        let field = DragValue::new(value).range(0..=most.saturating_sub(1)).clamp_existing_to_range(false).speed(1.0);
+                        ui.add(field).labelled_by(text.id);
                     };
                     cut(ui, &mut layer.crop.left, "Cut left", size.0.saturating_sub(layer.crop.right));
                     cut(ui, &mut layer.crop.right, "Cut right", size.0.saturating_sub(layer.crop.left));

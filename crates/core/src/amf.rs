@@ -21,6 +21,8 @@ const UNDEFINED: u8 = 6;
 /// An object that says first how long it is, which need not be true.
 const COUNTED: u8 = 8;
 const END: u8 = 9;
+const LIST: u8 = 10;
+const DATE: u8 = 11;
 const LONG_TEXT: u8 = 12;
 
 /// How deep objects are in each other at most: a server could send them without end.
@@ -77,6 +79,17 @@ impl Value {
                 Self::Text(text(from, long)?)
             }
             NULL | UNDEFINED => Self::Null,
+            // Nothing here needs these two, but what comes after them.
+            DATE => {
+                bytes::<10>(from)?;
+                Self::Null
+            }
+            LIST if depth < DEEPEST => {
+                for _ in 0..u32::from_be_bytes(bytes(from)?) {
+                    Self::read(from, depth + 1)?;
+                }
+                Self::Null
+            }
             OBJECT | COUNTED if depth < DEEPEST => {
                 if kind == COUNTED {
                     bytes::<4>(from)?;
@@ -95,7 +108,7 @@ impl Value {
 }
 
 fn append_text(text: &str, out: &mut Vec<u8>) {
-    // shortcut: 65535 bytes at most, nothing RustyObs sends is near that.
+    // shortcut: cut off after 65535 bytes. Write a `LONG_TEXT` once something that long is sent.
     let long = u16::try_from(text.len()).unwrap_or(u16::MAX);
     out.extend_from_slice(&long.to_be_bytes());
     out.extend_from_slice(&text.as_bytes()[..long.into()]);
@@ -148,6 +161,14 @@ mod tests {
         ];
         assert_eq!(read_all(&write_all(&values)), values);
         assert_eq!(values[2].get("app"), Some("live"));
+    }
+
+    #[test]
+    fn what_is_not_needed_is_passed_over() {
+        let date = [&[DATE][..], &[0; 10]].concat();
+        let list = [&[LIST, 0, 0, 0, 2][..], &date, &[NULL]].concat();
+        let info = [&[OBJECT, 0, 1, b'd'][..], &date, &[0, 1, b'l'], &list, &[0, 4], b"code", &write_all(&[Value::text("ok")]), &[0, 0, END]].concat();
+        assert_eq!(read_all(&info)[0].get("code"), Some("ok"));
     }
 
     #[test]

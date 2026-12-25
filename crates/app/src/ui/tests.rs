@@ -8,6 +8,7 @@ use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
 use super::*;
+use crate::reel::Phase;
 use crate::settings::{Destination, Platform};
 use crate::window::Textures;
 
@@ -30,6 +31,8 @@ struct Stand {
     scale: f32,
     /// What there is to press, and where.
     there: HashMap<NodeId, (String, Rect)>,
+    /// What of it takes keys.
+    takes_keys: Vec<NodeId>,
     events: Vec<Event>,
     modifiers: Modifiers,
     begun: Instant,
@@ -55,6 +58,7 @@ impl Stand {
             size: (1280, 800),
             scale: 1.0,
             there: HashMap::new(),
+            takes_keys: Vec::new(),
             events: Vec::new(),
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
@@ -76,6 +80,7 @@ impl Stand {
         let mut out = self.ctx.run_ui(input, |ui| self.desk.show(ui));
         if let Some(update) = std::mem::take(&mut out.platform_output).accesskit_update {
             self.there.clear();
+            self.takes_keys = update.nodes.iter().filter(|(_, node)| node.supports_action(egui::accesskit::Action::Focus)).map(|(id, _)| *id).collect();
             for (id, node) in update.nodes {
                 if let (Some(name), Some(b)) = (node.label().or(node.value()), node.bounds()) {
                     let rect = Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
@@ -133,6 +138,8 @@ impl Stand {
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers) {
+        // As it comes from Windows.
+        let modifiers = Modifiers { command: modifiers.ctrl, ..modifiers };
         self.modifiers = modifiers;
         for pressed in [true, false] {
             self.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
@@ -145,6 +152,35 @@ impl Stand {
     fn write(&mut self, text: &str) {
         self.events.push(Event::Text(text.into()));
         self.wait(1);
+    }
+
+    /// As a screen reader does it.
+    fn focus(&mut self, name: &str) {
+        let (target_node, _) = self.there.iter().find(|(id, (n, _))| n == name && self.takes_keys.contains(id)).unwrap_or_else(|| panic!("no {name:?}"));
+        let request = egui::accesskit::ActionRequest { action: egui::accesskit::Action::Focus, target_tree: egui::accesskit::TreeId::ROOT, target_node: *target_node, data: None };
+        self.events.push(Event::AccessKitActionRequest(request));
+        self.wait(2);
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Desk) -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done(&self.desk) {
+            assert!(Instant::now() < until, "{what}: {:?}", self.desk.notices);
+            self.wait(1);
+        }
+    }
+
+    fn records(&mut self) {
+        self.click("Record");
+        self.until("it records", |d| d.recording.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
+    }
+
+    /// Ends the recording and takes its file away.
+    fn over(&mut self) {
+        let file = self.desk.recording.as_ref().unwrap().file.clone();
+        self.desk.finish();
+        std::fs::remove_file(&file).unwrap();
+        _ = std::fs::remove_dir(file.parent().unwrap());
     }
 
     /// Where a point of the canvas is in the window.
@@ -253,12 +289,25 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
     // The name is a label; its field is to the right of it.
     s.press(field + vec2(200.0, 0.0));
     s.write("sk_not_a_real_key");
+    s.press(s.at("Name") + vec2(200.0, 0.0));
     let destination: &Destination = &s.desk.settings.destinations[0];
-    assert!(destination.platform == Platform::Kick && destination.on && !destination.sealed.is_empty());
+    assert!(destination.platform == Platform::Kick && destination.on);
     assert_eq!(destination.goal().unwrap().key, "sk_not_a_real_key");
     assert!(!serde_json::to_string(&s.desk.settings).unwrap().contains("not_a_real"));
+    // It is forgotten here: nothing brings it back, and passing through the field changes nothing.
+    s.press(field + vec2(200.0, 0.0));
+    s.key(Key::Z, Modifiers::CTRL);
+    s.write("x");
+    s.key(Key::Backspace, Modifiers::NONE);
+    assert!(s.desk.keys.values().all(String::is_empty));
+    // The studio is entered with something in the field: that is kept.
+    s.write("sk_another");
     s.click("Back to the studio");
     assert!(s.desk.keys.is_empty() && s.desk.page == Page::Studio);
+    assert_eq!(s.desk.settings.destinations[0].goal().unwrap().key, "sk_another");
+    s.click("Settings");
+    s.click("Forget it");
+    assert!(s.desk.settings.destinations[0].sealed.is_empty());
 }
 
 #[test]
@@ -268,12 +317,7 @@ fn closing_asks_while_something_is_recorded() {
     let settings = folder();
     let films = settings.folder.clone();
     let mut s = Stand::new(project, settings);
-    s.click("Record");
-    let until = Instant::now() + Duration::from_secs(20);
-    while s.desk.recording.as_ref().is_none_or(|r| r.status.lock().unwrap().phase != crate::reel::Phase::On) {
-        assert!(Instant::now() < until, "{:?}", s.desk.notices);
-        s.wait(1);
-    }
+    s.records();
     assert!(!s.desk.close());
     s.wait(2);
     s.click("Keep going");
@@ -290,6 +334,233 @@ fn closing_asks_while_something_is_recorded() {
     assert_eq!(Project::parse(&std::fs::read(s.home.join("project.json")).unwrap()).unwrap().scenes.len(), 2);
     std::fs::remove_file(file).unwrap();
     _ = std::fs::remove_dir(films);
+}
+
+#[test]
+fn a_double_click_does_not_undo_what_the_first_click_did() {
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut settings = folder();
+    settings.add_destination(Platform::Other);
+    settings.destinations[0].server = format!("rtmp://{}/live", nobody.local_addr().unwrap());
+    settings.destinations[0].sealed = rusty_win::secret::seal("test").unwrap();
+    let mut s = Stand::new(quiet_project(), settings);
+    s.click("Go live");
+    assert!(s.desk.broadcast.is_some(), "{:?}", s.desk.notices);
+    s.click("End stream");
+    assert!(s.desk.broadcast.is_some());
+    s.wait(50);
+    s.click("End stream");
+    s.click("Go live");
+    assert!(s.desk.broadcast.is_none());
+    s.records();
+    s.wait(50);
+    s.click("Stop recording");
+    s.until("it has ended", |d| d.recording.is_none());
+    s.click("Record");
+    assert!(s.desk.recording.is_none(), "{:?}", s.desk.notices);
+    let file = s.desk.last_recording.clone().unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn undo_leaves_the_size_of_the_canvas_alone_while_something_runs() {
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [60, 120, 90] }, project.whole());
+    let mut s = Stand::new(project, folder());
+    s.desk.project.resize((1080, 1920));
+    s.wait(3);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.desk.project.canvas, (1920, 1080));
+    s.key(Key::Y, Modifiers::CTRL);
+    s.records();
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.desk.project.canvas, (1080, 1920));
+    s.over();
+}
+
+#[test]
+fn undo_goes_back_one_step_and_keeps_the_scene_that_is_on() {
+    let mut project = quiet_project();
+    project.add_scene();
+    let three = project.add_scene();
+    let mut s = Stand::new(project, folder());
+    s.click("Add a scene");
+    assert_ne!(s.desk.project.current, three);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!((s.desk.project.current, s.desk.project.scenes.len()), (three, 3));
+    s.click("Add a source");
+    s.click("Text");
+    s.press(s.at("What it says") + vec2(20.0, 30.0));
+    s.write("more");
+    s.click("Undo (Ctrl+Z)");
+    let Source::Text(text) = &s.desk.project.inputs[0].source else { panic!() };
+    assert_eq!(text.text, Text::default().text, "only what was typed is gone");
+    // The mouse is still down on what is taken away.
+    let id = s.desk.project.scene().layers[0].id;
+    let middle = s.on_canvas(960.0, 540.0);
+    s.button(middle, PointerButton::Primary, true);
+    s.events.push(Event::PointerMoved(middle + vec2(30.0, 0.0)));
+    s.wait(2);
+    s.key(Key::Delete, Modifiers::NONE);
+    assert!(s.desk.project.layer(id).is_none());
+    s.key(Key::Z, Modifiers::CTRL);
+    s.button(middle, PointerButton::Primary, false);
+    assert!(s.desk.project.layer(id).is_some());
+}
+
+#[test]
+fn a_key_that_is_held_is_one_step() {
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    let mut s = Stand::new(project, folder());
+    s.press(s.on_canvas(300.0, 200.0));
+    for n in 0..20 {
+        s.events.push(Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: n > 0, modifiers: Modifiers::NONE });
+        s.wait(1);
+    }
+    s.events.push(Event::Key { key: Key::ArrowRight, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    s.wait(2);
+    assert_eq!(s.desk.project.layer(id).unwrap().place.x, 120.0);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.desk.project.layer(id).unwrap().place.x, 100.0);
+}
+
+#[test]
+fn each_text_has_its_own_undo() {
+    let mut project = quiet_project();
+    let text = |text: &str| Source::Text(Text { text: text.into(), ..Text::default() });
+    let one = project.add_input(text("one"), Room::new(0.0, 0.0, 400.0, 100.0)).unwrap();
+    let two = project.add_input(text("two"), Room::new(0.0, 500.0, 400.0, 100.0)).unwrap();
+    let mut s = Stand::new(project, folder());
+    for id in [one, two] {
+        s.desk.chosen = Some(id);
+        s.wait(3);
+        s.press(s.at("What it says") + vec2(20.0, 30.0));
+        if id == one {
+            s.write("x");
+            s.wait(80);
+            s.write("y");
+        }
+    }
+    s.key(Key::Z, Modifiers::CTRL);
+    let texts: Vec<&str> = s.desk.project.inputs.iter().filter_map(|i| if let Source::Text(t) = &i.source { Some(t.text.as_str()) } else { None }).collect();
+    assert!(texts[0].contains('x') && texts[1] == "two", "{texts:?}");
+}
+
+#[test]
+fn a_crop_outlasts_a_smaller_picture() {
+    let file = std::env::temp_dir().join(format!("rustyobs-crop-{}.bmp", std::process::id()));
+    std::fs::write(&file, sunset(64, 36)).unwrap();
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Picture { file: file.clone() }, project.whole()).unwrap();
+    project.layer_mut(id).unwrap().crop.left = 500;
+    let mut s = Stand::new(project, folder());
+    s.desk.chosen = Some(id);
+    s.until("the picture is there", |d| !d.view.sizes.is_empty());
+    s.wait(5);
+    assert_eq!(s.desk.project.layer(id).unwrap().crop.left, 500);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn escape_leaves_only_what_is_in_front() {
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole()).unwrap();
+    let mut s = Stand::new(project, folder());
+    s.press(s.on_canvas(300.0, 200.0));
+    s.click("Add a source");
+    s.key(Key::Escape, Modifiers::NONE);
+    s.wait(10);
+    assert!(s.find("Webcam").is_none() && s.desk.chosen == Some(id), "the menu is gone and nothing else");
+    s.desk.rename(Named::Input(s.desk.project.inputs[0].id), "Color");
+    s.wait(3);
+    s.write("less");
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(s.desk.naming.is_none() && s.desk.project.inputs[0].name == "Color" && s.desk.chosen == Some(id));
+    s.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(s.desk.chosen, None);
+}
+
+#[test]
+fn the_keyboard_is_enough() {
+    let mut project = quiet_project();
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0)).unwrap();
+    project.add_scene();
+    project.current = 1;
+    let mut s = Stand::new(project, folder());
+    s.focus("Scene 2");
+    s.key(Key::F2, Modifiers::NONE);
+    s.key(Key::A, Modifiers::CTRL);
+    s.write("Game");
+    s.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(s.desk.project.scenes[1].name, "Game");
+    s.focus("Game");
+    s.key(Key::F10, Modifiers::SHIFT);
+    s.wait(10);
+    s.focus("Move up");
+    s.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(s.desk.project.scenes[0].name, "Game");
+    s.wait(10);
+    s.focus("Color");
+    s.key(Key::Space, Modifiers::NONE);
+    assert_eq!(s.desk.chosen, Some(id));
+    s.key(Key::ArrowRight, Modifiers::NONE);
+    s.key(Key::ArrowDown, Modifiers::SHIFT);
+    let place = s.desk.project.layer(id).unwrap().place;
+    assert_eq!((place.x, place.y), (101.0, 110.0));
+    // A button has the focus: undo works all the same, and is a button's own keys.
+    s.focus("Record");
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.desk.project.layer(id).unwrap().place.y, 100.0);
+    s.key(Key::Delete, Modifiers::NONE);
+    assert!(s.desk.project.layer(id).is_some());
+    s.focus("Color");
+    s.key(Key::Delete, Modifiers::NONE);
+    assert!(s.desk.project.layer(id).is_none());
+}
+
+/// A platform that refuses every key.
+fn refuses() -> std::net::SocketAddr {
+    use rusty_core::amf::{Value, write_all};
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let mut greeting = [0; 1537];
+            client.read_exact(&mut greeting).unwrap();
+            client.write_all(&[&greeting[..], &greeting[1..]].concat()).unwrap();
+            client.read_exact(&mut greeting[1..]).unwrap();
+            let why = Value::Object(vec![("description".into(), Value::text("no such key"))]);
+            let body = write_all(&[Value::text("_error"), Value::Number(1.0), Value::Null, why]);
+            client.write_all(&[&[3, 0, 0, 0, 0, 0, body.len() as u8, 20, 0, 0, 0, 0], &body[..]].concat()).unwrap();
+            _ = client.read_to_end(&mut Vec::new());
+        }
+    });
+    address
+}
+
+#[test]
+fn a_platform_that_refuses_is_told_about_while_the_others_go_on() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut settings = folder();
+    for (name, server) in [("Silent", silent.local_addr().unwrap()), ("Strict", refuses())] {
+        settings.add_destination(Platform::Other);
+        let new = settings.destinations.last_mut().unwrap();
+        (new.name, new.server, new.sealed) = (name.into(), format!("rtmp://{server}/live"), rusty_win::secret::seal("test").unwrap());
+    }
+    let mut s = Stand::new(quiet_project(), settings);
+    s.click("Go live");
+    s.until("it is told", |d| !d.notices.is_empty());
+    assert_eq!(s.desk.notices, ["Strict: no such key"]);
+    s.wait(5);
+    assert!(s.desk.broadcast.is_some() && s.desk.notices.len() == 1);
+    // The question stays while there is something to read, though all has ended.
+    assert!(!s.desk.close());
+    s.desk.end_stream();
+    s.wait(3);
+    assert!(!s.desk.closed() && s.desk.closing == Closing::No);
 }
 
 /// A scene that shows something without showing anybody's screen.
@@ -342,7 +613,9 @@ fn sunset(w: usize, h: usize) -> Vec<u8> {
 #[test]
 #[ignore = "makes pictures to look at"]
 fn pictures_of_the_window() {
-    let to = PathBuf::from(std::env::var_os("RUSTYOBS_SHOTS").expect("RUSTYOBS_SHOTS names a folder"));
+    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    };
     let mut project = demo();
     project.add_input(Source::Desktop { device: Some("none".into()) }, project.whole());
     project.add_input(Source::Microphone { device: Some("none".into()) }, project.whole());

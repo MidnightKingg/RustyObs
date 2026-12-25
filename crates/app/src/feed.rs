@@ -1,9 +1,12 @@
 //! What an encoder makes, handed to everyone who wants it.
 
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use rusty_core::{AudioFormat, PICTURE_CLOCK, Packet, RATE, VideoFormat};
+
+/// How many wait for a listener at most: a good minute. One that is slower would fill the memory.
+const MOST: usize = 8192;
 
 /// Times are on the one clock: a picture's in `PICTURE_CLOCK`, a sound's in samples.
 #[derive(Clone, Debug)]
@@ -20,7 +23,7 @@ struct Inner {
     video: Option<VideoFormat>,
     audio: Option<AudioFormat>,
     told: bool,
-    listeners: Vec<Sender<Item>>,
+    listeners: Vec<SyncSender<Item>>,
 }
 
 /// One encoder's pictures, and the sound that goes with them.
@@ -28,11 +31,12 @@ struct Inner {
 pub struct Feed(Mutex<Inner>);
 
 impl Feed {
+    /// What comes from now on. It ends early for one that takes nothing for too long.
     pub fn listen(&self) -> Receiver<Item> {
-        let (tell, told) = channel();
+        let (tell, told) = sync_channel(MOST);
         let mut inner = self.0.lock().unwrap();
         if let (Some(video), Some(audio)) = (&inner.video, &inner.audio) {
-            _ = tell.send(Item::Formats(video.clone(), audio.clone()));
+            _ = tell.try_send(Item::Formats(video.clone(), audio.clone()));
         }
         inner.listeners.push(tell);
         told
@@ -61,7 +65,7 @@ impl Feed {
     }
 
     pub fn send(&self, item: Item) {
-        self.0.lock().unwrap().listeners.retain(|l| l.send(item.clone()).is_ok());
+        self.0.lock().unwrap().tell(&item);
     }
 
     /// Nothing more comes: whoever listens hears that it is over.
@@ -71,12 +75,16 @@ impl Feed {
 }
 
 impl Inner {
+    fn tell(&mut self, item: &Item) {
+        self.listeners.retain(|l| l.try_send(item.clone()).is_ok());
+    }
+
     /// Both are told together, once: nobody can begin with one alone.
     fn tell_formats(&mut self) {
         if let (false, Some(video), Some(audio)) = (self.told, &self.video, &self.audio) {
             self.told = true;
             let item = Item::Formats(video.clone(), audio.clone());
-            self.listeners.retain(|l| l.send(item.clone()).is_ok());
+            self.tell(&item);
         }
     }
 }
@@ -100,7 +108,6 @@ impl Start {
         (time >= 0).then_some(Packet { time, ..packet })
     }
 }
-
 
 /// Turns what comes from a feed into what a file or a stream begins with: nothing before the first picture
 /// that needs no other, and times that count from it.
@@ -163,6 +170,17 @@ mod tests {
 
     fn packet(time: i64, key: bool) -> Packet {
         Packet { data: [].into(), time, key }
+    }
+
+    #[test]
+    fn one_that_takes_nothing_does_not_fill_the_memory() {
+        let feed = Feed::default();
+        let (idle, busy) = (feed.listen(), feed.listen());
+        for time in 0..MOST as i64 + 10 {
+            feed.send(Item::Sound(packet(time, true)));
+            assert!(busy.try_recv().is_ok());
+        }
+        assert_eq!(idle.iter().count(), MOST, "it gets what it was sent up to then, and then the end");
     }
 
     #[test]

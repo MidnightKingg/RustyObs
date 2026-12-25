@@ -22,6 +22,8 @@ use crate::reel::{Kit, Phase, Reel, Told, tell};
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How many milliseconds may wait to be sent before pictures are left out.
 const BEHIND: u32 = 3000;
+/// How long it may send before it looks at what is new.
+const TURN: Duration = Duration::from_millis(500);
 /// The longest between two tries.
 const LONGEST: Duration = Duration::from_secs(30);
 
@@ -105,6 +107,9 @@ struct Wire {
 
 impl Read for Wire {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::new(ErrorKind::ConnectionAborted, "stopped"));
+        }
         self.tcp.read(buffer)
     }
 }
@@ -239,8 +244,10 @@ impl Sender {
 
     /// What went wrong, without the key: some servers repeat it.
     fn say(&self, e: &io::Error) -> String {
-        let text = e.to_string();
-        if self.goal.key.is_empty() { text } else { text.replace(&self.goal.key, "•••") }
+        // Some keys have options after a question mark, which a server may leave out.
+        let secret = self.goal.key.split('?').next().unwrap_or_default();
+        let parts = [self.goal.key.as_str(), secret].into_iter().filter(|part| !part.is_empty());
+        parts.fold(e.to_string(), |text, part| text.replace(part, "•••"))
     }
 
     fn connect(&self) -> io::Result<Publisher<Box<dyn Both>>> {
@@ -264,7 +271,10 @@ impl Sender {
     }
 
     fn publish(&mut self, mut to: Publisher<Box<dyn Both>>) -> End {
-        let end = self.send_all(&mut to).err().unwrap_or(End::Over);
+        let mut end = self.send_all(&mut to).err().unwrap_or(End::Over);
+        if self.stopped() {
+            end = End::Over;
+        }
         if let End::Over = end {
             _ = to.close(&self.goal.key);
         }
@@ -313,12 +323,12 @@ impl Sender {
             if left_out > 0 {
                 tell(&self.status, |s| s.lost += left_out);
             }
-            while let Some((kind, tag)) = in_order(&mut pictures, &mut sounds) {
+            let until = Instant::now() + TURN;
+            while Instant::now() < until && !self.stopped()
+                && let Some((kind, tag)) = in_order(&mut pictures, &mut sounds)
+            {
                 to.send(kind, tag.time, &tag.body)?;
                 tell(&self.status, |s| s.bytes += tag.body.len() as u64);
-                if self.stopped() {
-                    break;
-                }
             }
         }
         Ok(())
@@ -374,6 +384,85 @@ mod tests {
         assert_eq!((catch_up(&mut pictures, &mut skipping), pictures.len(), skipping), (120, 1, false));
         let mut pictures = tags((0..121).map(|n| n * 33), &[0]);
         assert_eq!((catch_up(&mut pictures, &mut skipping), pictures.len(), skipping), (121, 0, true));
+    }
+
+    /// A sender to a server at this computer, that does with the connection what `server` says.
+    fn sender(feed: &Feed, key: &str, server: impl FnOnce(TcpStream) + Send + 'static) -> Sender {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
+        thread::spawn(move || server(listener.accept().unwrap().0));
+        Sender { items: feed.listen(), goal: Goal { id: 1, address, key: key.into() }, status: Told::default(), stop: Arc::default(), cue: Cue::default() }
+    }
+
+    fn greet(client: &mut TcpStream) {
+        let mut greeting = [0; 1537];
+        client.read_exact(&mut greeting).unwrap();
+        client.write_all(&[&greeting[..], &greeting[1..]].concat()).unwrap();
+        client.read_exact(&mut greeting[1..]).unwrap();
+    }
+
+    #[test]
+    fn a_platform_that_is_too_slow_misses_pictures_instead_of_filling_the_memory() {
+        use rusty_core::amf::{Value, write_all};
+        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        let feed = Feed::default();
+        feed.video(VideoFormat { width: 2, height: 2, fps: 60, sps: vec![0x67, 1, 2, 3], pps: vec![0x68], bitrate: 0 });
+        feed.audio(AudioFormat { config: vec![1, 2], bitrate: 0 });
+        let sender = sender(&feed, "key", |mut client| {
+            greet(&mut client);
+            // All answers at once: it does not look at what is asked.
+            let ok = |n: f64| vec![Value::text("_result"), Value::Number(n), Value::Null, Value::Number(1.0)];
+            let start = Value::Object(vec![("code".into(), Value::text("NetStream.Publish.Start"))]);
+            for values in [ok(1.0), ok(4.0), vec![Value::text("onStatus"), Value::Number(0.0), Value::Null, start]] {
+                let body = write_all(&values);
+                client.write_all(&[&[3, 0, 0, 0, 0, 0, body.len() as u8, 20, 0, 0, 0, 0], &body[..]].concat()).unwrap();
+            }
+            // About 1 MB a second.
+            while client.read(&mut [0; 10_000]).is_ok_and(|n| n > 0) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let (status, stop) = (sender.status.clone(), sender.stop.clone());
+        let worker = thread::spawn(move || sender.run());
+        // Ten seconds of film each second, 40 MB of it.
+        for n in 0..3000i64 {
+            feed.send(Item::Picture(Packet { data: vec![0; 70_000].into(), time: n * 1500, key: n % 120 == 0 }));
+            feed.send(Item::Sound(Packet { data: vec![0; 100].into(), time: n * 800, key: true }));
+            thread::sleep(Duration::from_micros(1500));
+        }
+        let told = status.lock().unwrap().clone();
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert!(told.phase == Phase::On && told.lost > 1000, "{told:?}");
+    }
+
+    #[test]
+    fn one_that_is_ended_while_it_connects_does_not_go_live() {
+        let feed = Feed::default();
+        let (tell, told) = std::sync::mpsc::channel();
+        let sender = sender(&feed, "key", move |mut client| {
+            greet(&mut client);
+            tell.send(Vec::new()).unwrap();
+            let mut said = Vec::new();
+            _ = client.read_to_end(&mut said);
+            tell.send(said).unwrap();
+        });
+        let (status, stop) = (sender.status.clone(), sender.stop.clone());
+        let worker = thread::spawn(move || sender.run());
+        told.recv().unwrap();
+        let since = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert!(since.elapsed() < Duration::from_secs(1) && status.lock().unwrap().phase == Phase::Off);
+        assert!(!told.recv().unwrap().windows(7).any(|w| w == b"publish"));
+    }
+
+    #[test]
+    fn a_key_is_not_shown_even_if_a_server_repeats_a_part_of_it() {
+        let sender = sender(&Feed::default(), "live_1_secret?bandwidthtest=true", |_| {});
+        for said in ["live_1_secret?bandwidthtest=true", "live_1_secret"] {
+            assert_eq!(sender.say(&io::Error::other(format!("{said} is not allowed"))), "••• is not allowed");
+        }
     }
 
     #[test]

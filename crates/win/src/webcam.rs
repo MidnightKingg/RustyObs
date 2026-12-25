@@ -1,6 +1,6 @@
 //! Webcams and capture cards, through Media Foundation.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -45,7 +45,8 @@ pub fn devices() -> Vec<Device> {
 struct Shared {
     stop: AtomicBool,
     latest: Mutex<Option<Picture>>,
-    count: AtomicU64,
+    #[cfg(test)]
+    count: std::sync::atomic::AtomicU32,
     trouble: Mutex<Option<String>>,
 }
 
@@ -73,10 +74,6 @@ impl Webcam {
 
     pub fn picture(&self) -> Option<Picture> {
         self.0.latest.lock().unwrap().clone()
-    }
-
-    pub fn count(&self) -> u64 {
-        self.0.count.load(Ordering::Acquire)
     }
 
     /// Why there is no picture, if so.
@@ -180,7 +177,8 @@ impl Shared {
                 Some(picture) if picture.size == size => gpu.context().UpdateSubresource(&picture.texture, 0, None, pixels.as_ptr().cast(), row as u32, 0),
                 _ => *latest = Some(Picture::from_pixels(gpu, size, &pixels, true)?),
             }
-            self.count.fetch_add(1, Ordering::Release);
+            #[cfg(test)]
+            self.count.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
     }

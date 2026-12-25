@@ -1,11 +1,11 @@
 //! The canvas: what is recorded and streamed, and on it the layers to move, size, turn and crop.
 
-use egui::{Color32, CornerRadius, CursorIcon, Popup, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use egui::{Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 use rusty_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
 use rusty_core::project::{Crop, Id, Layer, Project, Size, Source};
 use rusty_win::desk;
 
-use super::{Desk, PROGRAM, quiet, show_picture};
+use super::{Desk, PROGRAM, context_menu, quiet, show_picture};
 use crate::look::{self, BONE, GLOW, PATINA, RAISED, RUST};
 
 /// How near an edge comes to a guide, in units of the window, before it jumps there.
@@ -178,8 +178,13 @@ impl Desk {
             self.empty(ui, sight.rect);
         }
         self.handle(ui, sight, &response);
+        if response.has_focus() {
+            self.focused = true;
+            let arrows = egui::EventFilter { horizontal_arrows: self.chosen.is_some(), vertical_arrows: self.chosen.is_some(), ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+        }
         let mouse = response.hover_pos().or(response.interact_pointer_pos());
-        Popup::context_menu(&response).show(|ui| match self.chosen {
+        context_menu(ui, &response).show(|ui| match self.chosen {
             Some(id) => self.layer_menu(ui, id),
             None => {
                 ui.label(quiet("Nothing is chosen here."));

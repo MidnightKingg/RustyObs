@@ -7,6 +7,7 @@ use rusty_win::{ask, desk, secret};
 use super::sources::field;
 use super::{Desk, Purpose, quiet, title};
 use crate::look::{self, GLOW, Icon};
+use crate::reel::Phase;
 use crate::settings::{Destination, Platform, home};
 
 const CANVASES: [(&str, Size); 6] = [
@@ -44,18 +45,21 @@ impl Desk {
                 for platform in Platform::ALL {
                     if ui.button(platform.name()).clicked() {
                         self.settings.add_destination(platform);
+                        // It is not streamed to before its key is entered and it is switched on.
+                        if let (true, Some(new)) = (self.broadcast.is_some(), self.settings.destinations.last_mut()) {
+                            new.on = false;
+                        }
                     }
                 }
             });
         });
         ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts the keys so that only you can read them, on this computer."));
-        let live = self.broadcast.is_some();
         let mut gone = None;
         for at in 0..self.settings.destinations.len() {
             ui.push_id(self.settings.destinations[at].id, |ui| {
                 ui.separator();
                 let mut destination = self.settings.destinations[at].clone();
-                if self.edit_destination(ui, &mut destination, live) {
+                if self.edit_destination(ui, &mut destination) {
                     gone = Some(at);
                 }
                 self.settings.destinations[at] = destination;
@@ -64,12 +68,17 @@ impl Desk {
         if let Some(at) = gone {
             let destination = self.settings.destinations.remove(at);
             self.keys.remove(&destination.id);
+            if let Some(broadcast) = &mut self.broadcast {
+                broadcast.remove(destination.id);
+            }
         }
     }
 
     /// Returns whether it should be removed.
-    fn edit_destination(&mut self, ui: &mut Ui, destination: &mut Destination, live: bool) -> bool {
+    fn edit_destination(&mut self, ui: &mut Ui, destination: &mut Destination) -> bool {
         let mut gone = false;
+        // One that has ended can be put right while the others go on.
+        let live = self.broadcast.as_ref().is_some_and(|b| b.channels.iter().any(|c| c.id == destination.id && c.status.lock().unwrap().phase != Phase::Off));
         ui.horizontal(|ui| {
             ui.label(RichText::new(destination.title()).font(look::strong(14.5)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -81,13 +90,20 @@ impl Desk {
             field(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut destination.name).hint_text(destination.platform.name()).desired_width(f32::INFINITY).char_limit(40)));
             field(ui, "Stream key", |ui| {
                 let key = self.keys.entry(destination.id).or_default();
-                let hint = if destination.sealed.is_empty() { "Paste it here" } else { "Saved. Paste another one to replace it" };
-                let typed = ui.add(TextEdit::singleline(key).password(true).hint_text(hint).desired_width(f32::INFINITY).char_limit(500));
-                if typed.changed() {
-                    destination.sealed = match key.trim() {
-                        "" => String::new(),
-                        key => secret::seal(key).unwrap_or_default(),
-                    };
+                let saved = !destination.sealed.is_empty();
+                let hint = if saved { "Saved. Paste another one to replace it" } else { "Paste it here" };
+                let wide = ui.available_width() - if saved { 96.0 } else { 0.0 };
+                let typed = ui.add(TextEdit::singleline(key).id_salt(destination.id).password(true).hint_text(hint).desired_width(wide).char_limit(500));
+                if saved && ui.button("Forget it").clicked() {
+                    destination.sealed.clear();
+                }
+                if typed.lost_focus() {
+                    let key = std::mem::take(key);
+                    self.keep_key(destination, &key);
+                }
+                if !typed.has_focus() {
+                    // It would still know the key, to undo the typing.
+                    ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(typed.id));
                 }
                 typed
             });
@@ -104,6 +120,28 @@ impl Desk {
             ui.add(egui::Label::new(RichText::new(trouble).color(GLOW).text_style(egui::TextStyle::Small)).wrap());
         }
         gone
+    }
+
+    /// Seals a key that was typed. Nothing typed changes nothing.
+    fn keep_key(&mut self, destination: &mut Destination, key: &str) {
+        if key.trim().is_empty() {
+            return;
+        }
+        match secret::seal(key.trim()) {
+            Some(sealed) => destination.sealed = sealed,
+            None => self.notice(format!("{}: Windows could not encrypt the stream key, so it was not saved.", destination.title())),
+        }
+    }
+
+    /// The settings are left: seals what is still in the fields.
+    pub(super) fn keep_keys(&mut self) {
+        for (id, key) in std::mem::take(&mut self.keys) {
+            if let Some(at) = self.settings.destinations.iter().position(|d| d.id == id) {
+                let mut destination = self.settings.destinations[at].clone();
+                self.keep_key(&mut destination, &key);
+                self.settings.destinations[at] = destination;
+            }
+        }
     }
 
     fn stream_settings(&mut self, ui: &mut Ui) {
@@ -154,7 +192,7 @@ impl Desk {
                 slider
             });
         });
-        ui.label(quiet("MP4 with H.264 and AAC. The file can be played even if the computer stops in the middle."));
+        ui.label(quiet("MP4 with H.264 and AAC. If RustyObs is stopped in the middle, the file can still be played; the last seconds are missing."));
     }
 
     fn picture_settings(&mut self, ui: &mut Ui) {

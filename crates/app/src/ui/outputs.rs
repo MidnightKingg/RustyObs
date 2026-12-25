@@ -11,6 +11,9 @@ use crate::record::Recording;
 use crate::reel::{Phase, Status};
 use crate::stream::Broadcast;
 
+/// The second click of a double click would do the opposite of the first.
+const TWICE: Duration = Duration::from_millis(700);
+
 /// How fast a stream goes out, looked at once a second.
 #[derive(Clone, Copy)]
 pub(super) struct Pace {
@@ -40,14 +43,14 @@ impl Desk {
                 Some(s) if s.phase == Phase::Stopping => ("Finishing…", true, false),
                 Some(_) => ("Stop recording", true, true),
             };
-            if ui.add_enabled_ui(can, |ui| look::large_button(ui, half, text, on, false)).inner.clicked() {
+            if ui.add_enabled_ui(can, |ui| look::large_button(ui, half, text, on, false)).inner.clicked() && self.once(0) {
                 match &self.recording {
                     Some(recording) => recording.stop(),
                     None => self.record(),
                 }
             }
             let live = self.broadcast.is_some();
-            if look::large_button(ui, half, if live { "End stream" } else { "Go live" }, live, true).clicked() {
+            if look::large_button(ui, half, if live { "End stream" } else { "Go live" }, live, true).clicked() && self.once(1) {
                 if live { self.end_stream() } else { self.go_live() }
             }
         });
@@ -63,12 +66,21 @@ impl Desk {
         egui::ScrollArea::vertical().id_salt("destinations").auto_shrink(false).show(ui, |ui| self.destinations(ui, half));
     }
 
+    /// Whether a press of one of the large buttons counts.
+    fn once(&mut self, button: usize) -> bool {
+        let counts = self.pressed[button].is_none_or(|at| at.elapsed() > TWICE);
+        if counts {
+            self.pressed[button] = Some(Instant::now());
+        }
+        counts
+    }
+
     fn recorded(&mut self, ui: &mut Ui, status: Option<&Status>) {
         match status {
             Some(status) => {
                 figures(ui, time(status.since.map_or(Duration::ZERO, |s| s.elapsed())), &bytes(status.bytes));
                 if status.lost > 0 {
-                    ui.label(RichText::new(format!("{} lost", status.lost)).color(GLOW).text_style(egui::TextStyle::Small)).on_hover_text("Pictures that were not encoded in time");
+                    ui.label(RichText::new(format!("{} lost", status.lost)).color(GLOW).text_style(egui::TextStyle::Small)).on_hover_text("Pictures that were not made in time");
                 }
                 if let Some(room) = self.room.filter(|room| *room < 5_000_000_000) {
                     ui.label(RichText::new(format!("{} free", bytes(room))).color(GLOW).text_style(egui::TextStyle::Small)).on_hover_text("The disk is nearly full");
@@ -125,13 +137,18 @@ impl Desk {
             },
             None => (String::new(), LICHEN),
         };
+        let why = status.and_then(|s| s.trouble);
+        if !text.is_empty() {
+            let said = format!("{title}: {text}. {}", why.as_deref().unwrap_or_default());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+        }
         let painter = ui.painter();
         let galley = painter.layout_no_wrap(text, look::numbers(14.5), color);
         let right = rect.right() - 8.0 - galley.size().x;
         painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
         let ink = if destination.on { BONE } else { LICHEN };
         look::short_text(painter, pos2(rect.left() + 48.0, rect.center().y), right - rect.left() - 54.0, &title, egui::FontId::proportional(14.0), ink);
-        if let Some(why) = status.and_then(|s| s.trouble) {
+        if let Some(why) = why {
             response.on_hover_text(why);
         }
         if switched {
@@ -177,7 +194,7 @@ impl Desk {
         }
     }
 
-    fn end_stream(&mut self) {
+    pub(super) fn end_stream(&mut self) {
         if let Some(broadcast) = self.broadcast.take() {
             // It says goodbye to the platforms, which takes a moment.
             self.ending.push(std::thread::spawn(move || drop(broadcast)));
@@ -198,6 +215,7 @@ impl Desk {
             }
         }
         let Some(broadcast) = &self.broadcast else { return };
+        let mut ended = Vec::new();
         let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
         for (id, status) in &all {
             let pace = self.paces.entry(*id).or_insert(Pace { at: Instant::now(), bytes: status.bytes, rate: 0.0 });
@@ -207,13 +225,15 @@ impl Desk {
                 *pace = Pace { at: Instant::now(), bytes: status.bytes, rate };
             }
         }
+        for (id, status) in &all {
+            let Some(why) = status.trouble.as_ref().filter(|_| status.phase == Phase::Off) else { continue };
+            // Said once.
+            broadcast.channels.iter().filter(|c| c.id == *id).for_each(|c| c.status.lock().unwrap().trouble = None);
+            let title = self.settings.destinations.iter().find(|d| d.id == *id).map_or("Stream", |d| d.title());
+            ended.push(format!("{title}: {why}"));
+        }
+        ended.into_iter().for_each(|why| self.notice(why));
         if all.iter().all(|(_, s)| s.phase == Phase::Off) {
-            for (id, status) in all {
-                let title = self.settings.destinations.iter().find(|d| d.id == id).map_or("Stream", |d| d.title()).to_owned();
-                if let Some(why) = status.trouble {
-                    self.notice(format!("{title}: {why}"));
-                }
-            }
             self.end_stream();
         }
     }

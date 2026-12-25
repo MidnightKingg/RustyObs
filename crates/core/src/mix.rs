@@ -18,6 +18,18 @@ const MOST: usize = RATE as usize * 2;
 /// The strongest it is stretched.
 const STRETCH: f64 = 0.004;
 
+/// How punctual a sound was since it was last looked at.
+#[derive(Default)]
+struct Watch {
+    since: i64,
+    came: u32,
+    late: u32,
+    /// The latest was this much too late.
+    worst: i64,
+    /// How many times in a row it was no good.
+    bad: u32,
+}
+
 /// One sound on its way to the mixer.
 #[derive(Default)]
 pub struct Line {
@@ -30,6 +42,11 @@ pub struct Line {
     along: f64,
     /// How far behind the clock the line is, evened out.
     behind: f64,
+    /// Up to where it was taken.
+    taken: i64,
+    watch: Watch,
+    /// How much later than its device says a sound counts as recorded.
+    delay: i64,
 }
 
 impl Line {
@@ -39,6 +56,7 @@ impl Line {
 
     /// `piece` was recorded from position `at` on.
     pub fn feed(&mut self, piece: &[Frame], at: i64) {
+        let at = at + self.delay(at);
         let off = at - self.end();
         if !self.running || off.abs() > LOST {
             self.jump(at);
@@ -62,6 +80,28 @@ impl Line {
         }
     }
 
+    /// Some devices deliver so late, or have such a wrong clock, that nothing they bring would be heard. If
+    /// that goes on for three seconds, all they bring counts as recorded later.
+    /// shortcut: it stays so until the device is opened anew. Take it back if devices turn out to recover.
+    fn delay(&mut self, at: i64) -> i64 {
+        let late = self.taken - (at + self.delay);
+        let watch = &mut self.watch;
+        watch.came += 1;
+        watch.late += u32::from(late > 0);
+        watch.worst = watch.worst.max(late);
+        if self.taken - watch.since >= i64::from(RATE) {
+            let bad = if watch.late * 4 > watch.came { watch.bad + 1 } else { 0 };
+            let worst = watch.worst;
+            *watch = Watch { since: self.taken, bad: bad % 3, ..Watch::default() };
+            if bad == 3 {
+                self.delay += worst + i64::from(RATE) / 100;
+                // At once, not little by little.
+                self.running = false;
+            }
+        }
+        self.delay
+    }
+
     /// Goes on at `at`: with silence up to there, or without what was to come after it.
     fn jump(&mut self, at: i64) {
         let gap = at - self.end();
@@ -81,7 +121,7 @@ impl Line {
         let late = (from - self.start).clamp(0, self.waiting.len() as i64);
         self.waiting.drain(..late as usize);
         self.start += late;
-        for (at, frame) in (from..).zip(out) {
+        for (at, frame) in (from..).zip(out.iter_mut()) {
             *frame = if at < self.start || self.waiting.is_empty() {
                 [0.0; 2]
             } else {
@@ -92,6 +132,7 @@ impl Line {
         if self.waiting.is_empty() {
             self.start = self.start.max(from + 1);
         }
+        self.taken = from + out.len() as i64;
     }
 }
 
@@ -194,6 +235,38 @@ mod tests {
         line.feed(&[[1.0; 2]; 480], 49_000);
         line.take(60_000, &mut out);
         assert_eq!(out[0], [0.0; 2]);
+    }
+
+    #[test]
+    fn a_device_that_is_always_too_late_is_heard_all_the_same() {
+        for late in [30i64, 65, 80, 400, -20_000] {
+            let mut line = Line::default();
+            let mut silent = 0;
+            // What is recorded at `n` comes `late` milliseconds after that, and 60 ms are waited for.
+            for n in 0..1000i64 {
+                line.feed(&[[0.5; 2]; 480], n * 480);
+                let mut out = [[0.0; 2]; 480];
+                line.take((n + 1) * 480 + (late - 60) * 48, &mut out);
+                silent += usize::from(n >= 500 && out.iter().any(|f| f[0] < 0.4));
+            }
+            // A clock that is ahead by 20 seconds is not a late one: that sound is to come.
+            assert!(if late < 0 { silent == 500 } else { silent == 0 }, "{late} ms: {silent} of 500 with holes");
+        }
+    }
+
+    #[test]
+    fn a_device_that_stalled_once_goes_back_to_its_place() {
+        let mut line = Line::default();
+        for n in 0..1000i64 {
+            // For a second nothing comes, then all at once.
+            match n {
+                300..400 => {}
+                400 => (300..=400).for_each(|m| line.feed(&[[0.5; 2]; 480], m * 480)),
+                _ => line.feed(&[[0.5; 2]; 480], n * 480),
+            }
+            line.take((n + 1) * 480 - 1440, &mut [[0.0; 2]; 480]);
+        }
+        assert_eq!(line.delay, 0);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, RichText, TextureId, Ui};
+use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::project::{History, Id, Project};
 use rusty_win::gpu::Picture;
 use rusty_win::{ask, desk, draw, sound as devices, webcam};
@@ -48,6 +48,8 @@ struct Naming {
     of: Named,
     text: String,
     begun: bool,
+    /// Its field was there in this picture. If not, as after another scene was chosen, nobody types any more.
+    shown: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,10 @@ pub struct Desk {
     page: Page,
     chosen: Option<Id>,
     drag: Option<canvas::Drag>,
+    /// The canvas or a source in the list has the focus: arrows and Delete are for what is chosen.
+    focused: bool,
+    /// When the two large buttons were pressed last.
+    pressed: [Option<Instant>; 2],
     naming: Option<Naming>,
     devices: Devices,
     asking: Option<(Purpose, Receiver<PathBuf>)>,
@@ -81,7 +87,7 @@ pub struct Desk {
     notices: Vec<String>,
     meters: HashMap<Id, sound::Meter>,
     troubles: (Instant, HashMap<Id, String>),
-    /// Keys as they are typed; they are sealed at once, and forgotten when the settings are left.
+    /// Keys as they are typed. They are sealed and forgotten when their field or the settings are left.
     keys: HashMap<u64, String>,
     paces: HashMap<u64, outputs::Pace>,
     last_recording: Option<PathBuf>,
@@ -119,6 +125,8 @@ impl Desk {
             page: Page::Studio,
             chosen: None,
             drag: None,
+            focused: false,
+            pressed: [None; 2],
             naming: None,
             devices: Devices::default(),
             asking: None,
@@ -175,7 +183,11 @@ impl Desk {
         }
         self.answered();
         self.watch_outputs();
+        if let Some(why) = self.saver.trouble() {
+            self.notice(why);
+        }
         self.shortcuts(ui.ctx());
+        self.focused = false;
         let bare = Frame::new().fill(ENAMEL).inner_margin(Margin::symmetric(8, 4));
         Panel::top("header").frame(bare).show_separator_line(false).show(ui, |ui| self.header(ui));
         match self.page {
@@ -191,6 +203,11 @@ impl Desk {
                 egui::CentralPanel::default().frame(bare).show(ui, |ui| self.settings_page(ui));
             }
         }
+        if let Some(naming) = &mut self.naming
+            && !std::mem::take(&mut naming.shown)
+        {
+            self.naming = None;
+        }
         self.settle(ui.ctx());
     }
 
@@ -203,7 +220,7 @@ impl Desk {
                 if self.page == Page::Settings {
                     if ui.button("Back to the studio").clicked() {
                         self.page = Page::Studio;
-                        self.keys.clear();
+                        self.keep_keys();
                     }
                     return;
                 }
@@ -212,12 +229,10 @@ impl Desk {
                 }
                 ui.add_space(8.0);
                 if ui.add_enabled_ui(self.history.can_redo(), |ui| look::icon_button(ui, Icon::Redo, "Redo (Ctrl+Y)")).inner.clicked() {
-                    self.history.redo(&mut self.project);
-                    self.settled = self.project.clone();
+                    self.travel(History::redo);
                 }
                 if ui.add_enabled_ui(self.history.can_undo(), |ui| look::icon_button(ui, Icon::Undo, "Undo (Ctrl+Z)")).inner.clicked() {
-                    self.history.undo(&mut self.project);
-                    self.settled = self.project.clone();
+                    self.travel(History::undo);
                 }
             });
         });
@@ -256,9 +271,9 @@ impl Desk {
                     });
                 });
             });
-            // It ended while the question was open.
-            if !self.busy() {
-                self.closing = Closing::Yes;
+            // It ended while the question was open. If something went wrong, that has to be read first.
+            if self.closing == Closing::Asked && !self.busy() {
+                self.closing = if self.notices.is_empty() { Closing::Yes } else { Closing::No };
             }
         }
         if !texts.is_empty() {
@@ -287,16 +302,19 @@ impl Desk {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        // What is typed, or meant for an open menu, is not for here.
+        if ctx.text_edit_focused() || self.naming.is_some() || Popup::is_any_open(ctx) {
             return;
         }
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)));
         if pressed(Modifiers::CTRL, Key::Y) || pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) {
-            self.history.redo(&mut self.project);
-            self.settled = self.project.clone();
+            self.travel(History::redo);
         } else if pressed(Modifiers::CTRL, Key::Z) {
-            self.history.undo(&mut self.project);
-            self.settled = self.project.clone();
+            self.travel(History::undo);
+        }
+        // Another button or slider has a use of its own for these keys.
+        if !self.focused && ctx.memory(|m| m.focused()).is_some() {
+            return;
         }
         let Some(id) = self.chosen.filter(|_| self.page == Page::Studio) else { return };
         let Some(layer) = self.project.layer(id) else { return };
@@ -325,9 +343,43 @@ impl Desk {
         self.chosen = self.chosen.filter(|c| *c != id);
     }
 
+    /// Undo or redo.
+    fn travel(&mut self, how: fn(&mut History, &mut Project, bool)) {
+        // What was changed just now is a step of its own.
+        self.step();
+        how(&mut self.history, &mut self.project, self.recording.is_some() || self.broadcast.is_some());
+        self.settled = self.project.clone();
+        self.drag = None;
+    }
+
+    /// Makes what changed since the last step one that can be undone.
+    fn step(&mut self) {
+        if self.project == self.settled {
+            return;
+        }
+        let mut before = std::mem::replace(&mut self.settled, self.project.clone());
+        // The scene that is on and how loud something is are not steps.
+        if before.scenes.iter().any(|s| s.id == self.project.current) {
+            before.current = self.project.current;
+        }
+        for input in &mut before.inputs {
+            if let Some(now) = self.project.input(input.id) {
+                (input.volume, input.muted) = (now.volume, now.muted);
+            }
+        }
+        if before != self.project {
+            self.history.push(before);
+        }
+    }
+
     /// Passes on what changed: to the studio at once, to the steps that can be undone when the hand is
     /// off the mouse and the keys, and to the disk a little later.
     fn settle(&mut self, ctx: &egui::Context) {
+        // A menu closes by itself at a click, but not when something in it was chosen with a key.
+        let chosen = self.project != self.followed || self.settings != self.saved.1 || self.naming.is_some() || self.asking.is_some();
+        if chosen && ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+            Popup::close_all(ctx);
+        }
         if self.project != self.followed {
             self.studio.follow(&self.project);
             self.followed = self.project.clone();
@@ -339,25 +391,13 @@ impl Desk {
         if !self.busy() {
             self.studio.set_fps(self.settings.fps);
         }
-        let still = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
-        if still && self.project != self.settled {
-            // The scene that is on and how loud something is are not steps.
-            let mut before = self.settled.clone();
-            before.current = self.project.current;
-            for input in &mut before.inputs {
-                if let Some(now) = self.project.input(input.id) {
-                    (input.volume, input.muted) = (now.volume, now.muted);
-                }
-            }
-            if before != self.project {
-                self.history.push(before);
-            }
-            self.settled = self.project.clone();
+        if !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) && !ctx.text_edit_focused() {
+            self.step();
         }
         if self.project.layer(self.chosen.unwrap_or(0)).is_none() {
             self.chosen = None;
         }
-        if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) && still {
+        if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.save();
         }
     }
@@ -373,6 +413,7 @@ impl Desk {
 
     /// Ends everything that runs, and waits for it.
     pub fn finish(&mut self) {
+        self.keep_keys();
         self.save();
         if let Some(recording) = &self.recording {
             recording.stop();
@@ -423,7 +464,9 @@ impl Desk {
     /// does not.
     fn name_field(&mut self, ui: &mut Ui, of: Named, width: f32) -> bool {
         let Some(naming) = self.naming.as_mut().filter(|n| n.of == of) else { return false };
+        naming.shown = true;
         let field = ui.add_sized([width, 24.0], egui::TextEdit::singleline(&mut naming.text).char_limit(60));
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New name"));
         if !naming.begun {
             field.request_focus();
             naming.begun = true;
@@ -440,7 +483,23 @@ impl Desk {
     }
 
     fn rename(&mut self, of: Named, name: &str) {
-        self.naming = Some(Naming { of, text: name.into(), begun: false });
+        self.naming = Some(Naming { of, text: name.into(), begun: false, shown: true });
+    }
+}
+
+/// The menu of something in the window: with the right mouse button, or with the menu key or Shift+F10
+/// while it has the focus.
+fn context_menu(ui: &Ui, response: &Response) -> Popup<'static> {
+    let by_key = response.id.with("by key");
+    let asked = response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Menu) || i.consume_key(Modifiers::SHIFT, Key::F10));
+    if asked || response.secondary_clicked() {
+        ui.data_mut(|d| d.insert_temp(by_key, asked));
+    }
+    if ui.data(|d| d.get_temp(by_key)).unwrap_or(false) {
+        // There is no pointer to show it at.
+        Popup::menu(response).open_memory(asked.then_some(egui::SetOpenCommand::Bool(true)))
+    } else {
+        Popup::context_menu(response)
     }
 }
 
