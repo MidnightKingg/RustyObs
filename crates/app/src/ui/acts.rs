@@ -3,7 +3,7 @@
 use std::thread;
 
 use rusty_core::keys::{Act, Held, pressed};
-use rusty_core::project::{Id, Layer};
+use rusty_core::project::Id;
 use rusty_win::gpu::Picture;
 use rusty_win::{draw, say};
 
@@ -57,7 +57,7 @@ impl Desk {
     /// Whether there is anything to do.
     fn can(&self, act: Act) -> bool {
         let recording = self.recording.as_ref().map(|r| (r.phase(), r.paused()));
-        let seen = |id| self.project.scenes.iter().flat_map(|s| &s.layers).find(|l| l.id == id).map(|l| l.visible);
+        let seen = |id| self.project.all_layers().find(|l| l.id == id).map(|l| l.visible);
         let muted = |id| self.project.input(id).map(|i| i.muted);
         match act {
             Act::StartStream => self.broadcast.is_none(),
@@ -109,15 +109,10 @@ impl Desk {
                     self.show_scene(id);
                 }
             }
-            Act::Show(id) | Act::Hide(id) => self.any_layer(id).into_iter().for_each(|l| l.visible = act == Act::Show(id)),
+            Act::Show(id) | Act::Hide(id) => self.project.all_layers_mut().filter(|l| l.id == id).for_each(|l| l.visible = act == Act::Show(id)),
             Act::Mute(id) | Act::Unmute(id) => self.project.input_mut(id).into_iter().for_each(|i| i.muted = act == Act::Mute(id)),
             Act::PushToMute(_) | Act::PushToTalk(_) => {}
         }
-    }
-
-    /// A layer in whichever scene it is.
-    fn any_layer(&mut self, id: Id) -> Option<&mut Layer> {
-        self.project.scenes.iter_mut().flat_map(|s| &mut s.layers).find(|l| l.id == id)
     }
 
     /// The keys that have to be looked after now.

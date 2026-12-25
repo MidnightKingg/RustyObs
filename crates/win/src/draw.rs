@@ -1,19 +1,15 @@
 //! Pictures from files, and texts.
 
+use std::ffi::c_void;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use rusty_core::project::{Size, Text};
+use rusty_core::project::{Align, Size, Text};
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE};
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_OVERHANG_METRICS,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
-};
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Imaging::{
@@ -23,8 +19,8 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{Error, HSTRING, Interface, Result};
-use windows_numerics::Vector2;
+use windows::core::{BOOL, Error, HSTRING, IUnknown, Interface, Ref, Result, implement};
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::com;
 use crate::gpu::{Gpu, Picture};
@@ -142,21 +138,49 @@ fn letters() -> Result<&'static Letters> {
 
 /// The letters in their places, how large a picture they need, and where in it they begin.
 fn lay_out(text: &Text) -> Result<(IDWriteTextLayout, Size, Vector2)> {
-    let what: Vec<u16> = text.text.encode_utf16().collect();
+    let what: Vec<u16> = text.spelled().encode_utf16().collect();
     let weight = if text.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
     let style = if text.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+    let across = match text.across {
+        Align::Start => DWRITE_TEXT_ALIGNMENT_LEADING,
+        Align::Middle => DWRITE_TEXT_ALIGNMENT_CENTER,
+        Align::End => DWRITE_TEXT_ALIGNMENT_TRAILING,
+    };
+    // Half of the outline is outside of the letters.
+    let edge = text.outline.map_or(0.0, |o| (o.wide / 2.0).ceil());
     unsafe {
         let write = &letters()?.write;
         let format = write.CreateTextFormat(&HSTRING::from(&text.font), None, weight, style, DWRITE_FONT_STRETCH_NORMAL, text.size, windows::core::w!("en-us"))?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let layout = write.CreateTextLayout(&what, &format, 0.0, 0.0)?;
+        if let Some(frame) = text.frame {
+            let (w, h) = (frame.size.0 as f32, frame.size.1 as f32);
+            if frame.wrap {
+                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            }
+            layout.SetMaxWidth((w - 2.0 * edge).max(1.0))?;
+            layout.SetMaxHeight((h - 2.0 * edge).max(1.0))?;
+            layout.SetTextAlignment(across)?;
+            layout.SetParagraphAlignment(match text.down {
+                Align::Start => DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                Align::Middle => DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                Align::End => DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+            })?;
+            return Ok((layout, frame.size, Vector2 { X: edge, Y: edge }));
+        }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
-        // Slanted letters and swashes reach over the edges of their box.
+        if text.across != Align::Start {
+            // The lines go by the longest of them.
+            layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace)?;
+            layout.SetTextAlignment(across)?;
+        }
+        // Slanted letters and swashes reach over the edges of their box. They are measured from the box that
+        // the layout was given, not from the one the letters need.
         let over: DWRITE_OVERHANG_METRICS = layout.GetOverhangMetrics()?;
-        let (left, top) = (over.left.max(0.0).ceil(), over.top.max(0.0).ceil());
-        let right = metrics.widthIncludingTrailingWhitespace.max(over.right).ceil();
-        let bottom = metrics.height.max(over.bottom).ceil();
+        let (left, top) = (over.left.max(0.0).ceil() + edge, over.top.max(0.0).ceil() + edge);
+        let right = metrics.widthIncludingTrailingWhitespace.max(over.right + layout.GetMaxWidth()).ceil() + edge;
+        let bottom = metrics.height.max(over.bottom).ceil() + edge;
         let size = (((left + right) as u32).clamp(1, LARGEST), ((top + bottom) as u32).clamp(1, LARGEST));
         Ok((layout, size, Vector2 { X: left, Y: top }))
     }
@@ -166,7 +190,83 @@ pub fn text_size(text: &Text) -> Result<Size> {
     Ok(lay_out(text)?.1)
 }
 
-/// `text` as a picture just large enough for it.
+fn ink(rgb: [u8; 3], seen: f32) -> D2D1_COLOR_F {
+    let [r, g, b] = rgb.map(|c| f32::from(c) / 255.0);
+    D2D1_COLOR_F { r, g, b, a: seen }
+}
+
+/// Draws around the letters of a layout.
+#[implement(IDWriteTextRenderer)]
+struct Outliner {
+    factory: ID2D1Factory,
+    target: ID2D1RenderTarget,
+    brush: ID2D1SolidColorBrush,
+    round: ID2D1StrokeStyle,
+    wide: f32,
+}
+
+impl IDWritePixelSnapping_Impl for Outliner_Impl {
+    fn IsPixelSnappingDisabled(&self, _: *const c_void) -> Result<BOOL> {
+        Ok(BOOL(0))
+    }
+
+    fn GetCurrentTransform(&self, _: *const c_void, transform: *mut DWRITE_MATRIX) -> Result<()> {
+        unsafe { transform.write(DWRITE_MATRIX { m11: 1.0, m22: 1.0, ..Default::default() }) };
+        Ok(())
+    }
+
+    fn GetPixelsPerDip(&self, _: *const c_void) -> Result<f32> {
+        Ok(1.0)
+    }
+}
+
+impl IDWriteTextRenderer_Impl for Outliner_Impl {
+    fn DrawGlyphRun(&self, _: *const c_void, x: f32, y: f32, _: DWRITE_MEASURING_MODE, run: *const DWRITE_GLYPH_RUN, _: *const DWRITE_GLYPH_RUN_DESCRIPTION, _: Ref<IUnknown>) -> Result<()> {
+        unsafe {
+            let run = &*run;
+            let Some(face) = &*run.fontFace else { return Ok(()) };
+            let path = self.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let offsets = (!run.glyphOffsets.is_null()).then_some(run.glyphOffsets);
+            face.GetGlyphRunOutline(run.fontEmSize, run.glyphIndices, Some(run.glyphAdvances), offsets, run.glyphCount, run.isSideways.as_bool(), run.bidiLevel % 2 == 1, &sink)?;
+            sink.Close()?;
+            self.target.SetTransform(&Matrix3x2 { M11: 1.0, M22: 1.0, M31: x, M32: y, ..Default::default() });
+            self.target.DrawGeometry(&path, &self.brush, self.wide, &self.round);
+            self.target.SetTransform(&Matrix3x2::identity());
+        }
+        Ok(())
+    }
+
+    fn DrawUnderline(&self, _: *const c_void, _: f32, _: f32, _: *const DWRITE_UNDERLINE, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+
+    fn DrawStrikethrough(&self, _: *const c_void, _: f32, _: f32, _: *const DWRITE_STRIKETHROUGH, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+
+    fn DrawInlineObject(&self, _: *const c_void, _: f32, _: f32, _: Ref<IDWriteInlineObject>, _: BOOL, _: BOOL, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// What the letters are filled with.
+unsafe fn filling(target: &ID2D1RenderTarget, text: &Text, size: Size) -> Result<ID2D1Brush> {
+    let first = ink(text.rgb, text.seen);
+    let Some(gradient) = text.gradient else { return unsafe { target.CreateSolidColorBrush(&first, None)?.cast() } };
+    let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: first }, D2D1_GRADIENT_STOP { position: 1.0, color: ink(gradient.paint.rgb, gradient.paint.seen) }];
+    let (y, x) = gradient.degrees.to_radians().sin_cos();
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    // From corner to corner, whichever way it goes.
+    let half = ((w * x).abs() + (h * y).abs()) / 2.0;
+    let (from, to) = (Vector2 { X: w / 2.0 - x * half, Y: h / 2.0 - y * half }, Vector2 { X: w / 2.0 + x * half, Y: h / 2.0 + y * half });
+    unsafe {
+        let stops = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to }, None, &stops)?.cast()
+    }
+}
+
+/// `text` as a picture just large enough for it, or as large as its frame.
 pub fn text(gpu: &Gpu, text: &Text) -> Result<Picture> {
     let (layout, size, at) = lay_out(text)?;
     let texture = gpu.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, None)?;
@@ -174,14 +274,24 @@ pub fn text(gpu: &Gpu, text: &Text) -> Result<Picture> {
     let properties = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
     let _turn = gpu.turn();
     unsafe {
-        let target = letters()?.draw.CreateDxgiSurfaceRenderTarget(&texture.cast::<IDXGISurface>()?, &properties)?;
-        let [r, g, b] = text.rgb.map(|c| f32::from(c) / 255.0);
-        let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
+        let factory = &letters()?.draw;
+        let target = factory.CreateDxgiSurfaceRenderTarget(&texture.cast::<IDXGISurface>()?, &properties)?;
+        let brush = filling(&target, text, size)?;
+        let outliner = match text.outline {
+            Some(outline) => {
+                let line = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, miterLimit: 1.0, ..Default::default() };
+                let brush = target.CreateSolidColorBrush(&ink(outline.paint.rgb, outline.paint.seen), None)?;
+                Some(IDWriteTextRenderer::from(Outliner { factory: factory.clone(), target: target.clone(), brush, round: factory.CreateStrokeStyle(&line, None)?, wide: outline.wide }))
+            }
+            None => None,
+        };
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target.BeginDraw();
-        target.Clear(None);
+        target.Clear(text.back.map(|back| ink(back.rgb, back.seen)).as_ref().map(|c| c as *const _));
+        let drawn = outliner.map_or(Ok(()), |outliner| layout.Draw(None, &outliner, at.X, at.Y));
         target.DrawTextLayout(at, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         target.EndDraw(None, None)?;
+        drawn?;
     }
     Picture::of(gpu, &texture, size, false)
 }
@@ -212,6 +322,7 @@ mod tests {
     use super::*;
     use crate::compose::{Composer, Fill};
     use rusty_core::geometry::{Rect, Turned};
+    use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
 
     #[test]
     fn a_text_is_as_large_as_its_letters() {
@@ -230,6 +341,44 @@ mod tests {
         let pixels = gpu.read(&canvas).unwrap();
         let (white, blue) = (pixels.chunks(4).filter(|p| p[..3] == [255; 3]).count(), pixels.chunks(4).filter(|p| p[..3] == [255, 0, 0]).count());
         assert!(white > 100 && blue > white, "{white} and {blue}");
+    }
+
+    #[test]
+    fn letters_have_an_outline_a_gradient_and_a_ground() {
+        let gpu = Gpu::new().unwrap();
+        let plain = Text { text: "HI\nI".into(), size: 60.0, bold: true, ..Text::default() };
+        // Blue first, and row by row.
+        let pixels = |text: &Text| {
+            let picture = super::text(&gpu, text).unwrap();
+            assert_eq!(picture.size, text_size(text).unwrap());
+            let all = gpu.read_texture(&picture.texture, |data, pitch, _| data.chunks(pitch).take(picture.size.1 as usize).map(|row| row[..picture.size.0 as usize * 4].chunks(4).map(|p| [p[2], p[1], p[0], p[3]]).collect::<Vec<_>>()).collect::<Vec<_>>()).unwrap();
+            (all, picture.size)
+        };
+        let full = |seen: f32, rgb: [u8; 3]| Paint { rgb, seen };
+        let (before, size) = pixels(&plain);
+        let (around, larger) = pixels(&Text { outline: Some(Outline { wide: 8.0, paint: full(1.0, [255, 0, 0]) }), ..plain.clone() });
+        assert_eq!(larger, (size.0 + 8, size.1 + 8));
+        let count = |all: &[Vec<[u8; 4]>], what: [u8; 4]| all.iter().flatten().filter(|p| **p == what).count();
+        assert!(count(&around, [255, 0, 0, 255]) > 500 && count(&around, [255; 4]) == count(&before, [255; 4]), "the letters are on top of it, as thick as before");
+        let (ground, _) = pixels(&Text { back: Some(full(0.5, [0, 0, 255])), ..plain.clone() });
+        assert!(ground[0][0][2].abs_diff(128) < 2 && ground[0][0][3].abs_diff(128) < 2 && ground[0][0][0] == 0);
+        let (fading, _) = pixels(&Text { rgb: [255, 0, 0], gradient: Some(Gradient { paint: full(1.0, [0, 0, 255]), degrees: 90.0 }), ..plain.clone() });
+        let letter = |row: &[[u8; 4]]| row.iter().copied().find(|p| p[3] == 255);
+        let (high, low) = (fading.iter().find_map(|r| letter(r)).unwrap(), fading.iter().rev().find_map(|r| letter(r)).unwrap());
+        assert!(high[0] > 190 && high[2] < 64 && low[0] < 64 && low[2] > 190, "{high:?} {low:?}");
+        // The short line below is at the right end, or in the middle.
+        let begins = |across| {
+            let (all, size) = pixels(&Text { across, ..plain.clone() });
+            let low = &all[size.1 as usize * 3 / 4];
+            (low.iter().position(|p| p[3] > 200).unwrap() as f32 / size.0 as f32, low.iter().rposition(|p| p[3] > 200).unwrap() as f32 / size.0 as f32)
+        };
+        let (left, middle, right) = (begins(Align::Start), begins(Align::Middle), begins(Align::End));
+        assert!(left.0 < 0.15 && (middle.0 + middle.1 - 1.0).abs() < 0.12 && right.1 > 0.85, "{left:?} {middle:?} {right:?}");
+        let framed = |wrap| Text { text: "one two three four".into(), frame: Some(Frame { size: (200, 300), wrap }), across: Align::End, down: Align::End, ..plain.clone() };
+        let ((cut, one), (wrapped, two)) = (pixels(&framed(false)), pixels(&framed(true)));
+        let rows = |all: &[Vec<[u8; 4]>]| all.iter().filter(|r| r.iter().any(|p| p[3] > 128)).count();
+        assert!((one, two) == ((200, 300), (200, 300)) && rows(&wrapped) > rows(&cut) * 2 && !cut[..200].iter().flatten().any(|p| p[3] > 0));
+        assert_eq!(text_size(&Text { letters: Letters::Upper, ..Text { text: "hi\ni".into(), ..plain.clone() } }).unwrap(), size);
     }
 
     #[test]

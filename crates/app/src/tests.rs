@@ -57,7 +57,7 @@ struct Signal {
 impl Signal {
     fn new() -> Self {
         let mut project = Project::new((1280, 720));
-        project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+        project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
         Self::of(project, 60)
     }
 
@@ -88,7 +88,7 @@ impl Signal {
     }
 
     fn show(&mut self, rgb: [u8; 3]) {
-        self.project.inputs[0].source = Source::Color { rgb };
+        self.project.inputs[0].source = Source::Color { rgb, seen: 1.0 };
         // The sounds stay: only the picture is followed.
         self.studio.show(&self.project, &whole(&self.project), false);
     }
@@ -185,7 +185,7 @@ fn probe(file: &Path, args: &[&str]) -> Vec<String> {
 fn a_recording_is_paused_split_and_marked_and_the_end_is_replayed() {
     let folder = Folder::new("parts");
     let mut project = Project::new((640, 360));
-    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
     let mut signal = Signal::of(project, 30);
     // A second sound, which is silent, in a track of its own.
     signal.studio.mixer.fake(98);
@@ -283,7 +283,7 @@ const ORANGE: [u8; 3] = [250, 160, 60];
 fn record_with(name: &str, all: Vec<crate::settings::Settings>) {
     let (folder, backend) = (Folder::new(name), Backend::look());
     let mut project = Project::new((640, 360));
-    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
     let mut signal = Signal::of(project, 30);
     signal.light = ORANGE;
     let mut wrong = 0;
@@ -398,7 +398,7 @@ fn every_encoder_and_profile_is_recorded() {
 fn every_codec_is_streamed() {
     let (folder, backend) = (Folder::new("codecs"), Backend::look());
     let mut project = Project::new((640, 360));
-    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
     let mut signal = Signal::of(project, 30);
     let all: Vec<_> = STREAMED.iter().filter(|s| backend.has(s.codec)).collect();
     let port = |n: usize| 19_361 + n as u16;
@@ -437,7 +437,7 @@ fn a_stream_with_a_delay_ends_when_all_was_seen() {
     let folder = Folder::new("delay");
     let mut server = Server::start(19_371, folder.0.join("late.mkv"));
     let mut project = Project::new((640, 360));
-    project.add_input(Source::Color { rgb: [0; 3] }, project.whole());
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
     let mut signal = Signal::of(project, 30);
     sleep(Duration::from_millis(700));
     let encoding = Settings { fps: 30, ..signal.settings(Quality::Steady(2_000_000)) };

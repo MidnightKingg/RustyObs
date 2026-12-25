@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::filter::{Filter, Kind};
 use crate::TRACKS;
 use crate::geometry::{Rect, Turned};
+use crate::group::Group;
 use crate::keys::Hotkey;
+pub use crate::source::{Align, Media, Page, Slides, Text};
 use crate::transition::{LONGEST, Quick, SHORTEST, Timed, Transition, Way};
 
 pub type Id = u32;
@@ -34,7 +36,18 @@ pub enum Source {
     Webcam { device: String },
     Picture { file: PathBuf },
     Text(Text),
-    Color { rgb: [u8; 3] },
+    /// `seen` is how much of it, from 0 to 1.
+    Color {
+        rgb: [u8; 3],
+        #[serde(default = "one")]
+        seen: f32,
+    },
+    Media(Media),
+    Slides(Slides),
+    Browser(Page),
+    /// Another scene, as large as the canvas.
+    Scene { scene: Id },
+    Group(Group),
     /// What the computer plays, on the default device or on this one.
     Desktop { device: Option<String> },
     Microphone { device: Option<String> },
@@ -43,8 +56,19 @@ pub enum Source {
 }
 
 impl Source {
+    /// Whether there is nothing to see of it.
     pub fn is_sound(&self) -> bool {
         matches!(self, Self::Desktop { .. } | Self::Microphone { .. } | Self::Program { .. })
+    }
+
+    /// Whether it is mixed.
+    pub fn is_heard(&self) -> bool {
+        self.is_sound() || matches!(self, Self::Media(_))
+    }
+
+    /// Whether it is made of layers of its own.
+    pub fn has_layers(&self) -> bool {
+        matches!(self, Self::Scene { .. } | Self::Group(_))
     }
 
     /// What one is called until it is given a name.
@@ -56,28 +80,15 @@ impl Source {
             Self::Picture { .. } => "Image",
             Self::Text(_) => "Text",
             Self::Color { .. } => "Color Source",
+            Self::Media(_) => "Media Source",
+            Self::Slides(_) => "Image Slide Show",
+            Self::Browser(_) => "Browser",
+            Self::Scene { .. } => "Scene",
+            Self::Group(_) => "Group",
             Self::Desktop { .. } => "Audio Output Capture",
             Self::Microphone { .. } => "Audio Input Capture",
             Self::Program { .. } => "Application Audio Capture",
         }
-    }
-}
-
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Text {
-    pub text: String,
-    pub font: String,
-    /// In pixels of the canvas.
-    pub size: f32,
-    pub bold: bool,
-    pub italic: bool,
-    pub rgb: [u8; 3],
-}
-
-impl Default for Text {
-    fn default() -> Self {
-        Self { text: "Text".into(), font: "Segoe UI".into(), size: 96.0, bold: false, italic: false, rgb: [255; 3] }
     }
 }
 
@@ -224,6 +235,25 @@ impl Layer {
             (part.y, part.h) = (part.y + part.h, -part.h);
         }
         part
+    }
+
+    /// Its place when what it shows is `now` large and was `before`: as much larger, and the side that a text
+    /// is on stays.
+    pub fn grown(&self, before: Size, now: Size, to: (Align, Align)) -> Self {
+        if before == now {
+            return self.clone();
+        }
+        let was = self.drawn(Some(before));
+        let (old, new) = (self.crop.window(before), self.crop.window(now));
+        let across = new.w * now.0 as f32 / (old.w * before.0 as f32);
+        let down = new.h * now.1 as f32 / (old.h * before.1 as f32);
+        let middle = |align: Align, times: f32| match align {
+            Align::Start => times / 2.0,
+            Align::Middle => 0.5,
+            Align::End => 1.0 - times / 2.0,
+        };
+        let centre = was.at(middle(to.0, across), middle(to.1, down));
+        Self { place: Rect::around(centre, (was.rect.w * across).max(1.0), (was.rect.h * down).max(1.0)), ..self.clone() }
     }
 
     /// Where its picture is drawn if that is `picture` large; unknown, the whole room.
@@ -378,8 +408,8 @@ impl Project {
 
     /// Gives an input or a scene others like these. What it cannot have is left out.
     pub fn paste_filters(&mut self, of: Id, filters: &[Filter]) {
-        let sound = self.input(of).is_some_and(|i| i.source.is_sound());
-        for filter in filters.iter().filter(|f| f.kind.is_sound() == sound) {
+        let (seen, heard) = self.input(of).map_or((true, false), |i| (!i.source.is_sound(), i.source.is_heard()));
+        for filter in filters.iter().filter(|f| if f.kind.is_sound() { heard } else { seen }) {
             if let Some(id) = self.add_filter(of, &filter.name, filter.kind.clone()) {
                 self.filters_mut(of).into_iter().flatten().filter(|f| f.id == id).for_each(|f| f.on = filter.on);
             }
@@ -417,17 +447,17 @@ impl Project {
         self.inputs.iter_mut().find(|i| i.id == id)
     }
 
-    /// A layer of the current scene.
+    /// A layer of the current scene, or of a group in it.
     pub fn layer(&self, id: Id) -> Option<&Layer> {
-        self.scene().layers.iter().find(|l| l.id == id)
+        self.beside(id).iter().find(|l| l.id == id)
     }
 
     pub fn layer_mut(&mut self, id: Id) -> Option<&mut Layer> {
-        self.scene_mut().layers.iter_mut().find(|l| l.id == id)
+        self.beside_mut(id).iter_mut().find(|l| l.id == id)
     }
 
     pub fn sounds(&self) -> impl Iterator<Item = &Input> {
-        self.inputs.iter().filter(|i| i.source.is_sound())
+        self.inputs.iter().filter(|i| i.source.is_heard())
     }
 
     fn new_input(&mut self, name: &str, source: Source) -> Id {
@@ -457,14 +487,18 @@ impl Project {
     }
 
     /// Puts what was copied on top of the current scene: the same input, or with `anew` another one like it.
-    /// If it is gone meanwhile, it is added again.
-    pub fn paste(&mut self, layer: &Layer, input: &Input, anew: bool) -> Id {
+    /// If it is gone meanwhile, it is added again. Not if the scene would be in itself then.
+    pub fn paste(&mut self, layer: &Layer, input: &Input, anew: bool) -> Option<Id> {
+        if !self.can_show(&input.source) {
+            return None;
+        }
         let shown = match self.input(input.id) {
             Some(same) if !anew && same.source.label() == input.source.label() => input.id,
             _ => {
                 let id = self.new_input(&input.name, input.source.clone());
                 let new = self.input_mut(id).expect("just added");
                 *new = Input { id, name: std::mem::take(&mut new.name), global: false, filters: Vec::new(), ..input.clone() };
+                self.number_members(id);
                 for filter in &input.filters {
                     self.paste_filters(id, std::slice::from_ref(filter));
                 }
@@ -474,28 +508,64 @@ impl Project {
         let id = self.show_input(shown, layer.place);
         let new = self.layer_mut(id).expect("just added");
         *new = Layer { id, input: shown, ..layer.clone() };
-        id
+        Some(id)
+    }
+
+    /// Texts whose files say something else now keep the size of their letters.
+    pub fn follow_texts(&mut self, size_of: impl Fn(Id) -> Option<Size>) {
+        let mut grown = Vec::new();
+        for input in &mut self.inputs {
+            let (Source::Text(text), Some(now)) = (&mut input.source, size_of(input.id)) else { continue };
+            if text.file.is_none() || text.sized == Some(now) {
+                continue;
+            }
+            grown.extend(text.sized.replace(now).map(|before| (input.id, before, now, (text.across, text.down))));
+        }
+        for (input, before, now, to) in grown {
+            self.all_layers_mut().filter(|l| l.input == input).for_each(|l| *l = l.grown(before, now, to));
+        }
+    }
+
+    /// The layers in a copy of a group get numbers of their own, and go if what they show is gone.
+    fn number_members(&mut self, input: Id) {
+        let Some(mut layers) = self.group_mut(input).map(|g| std::mem::take(&mut g.layers)) else { return };
+        layers.retain(|l| self.input(l.input).is_some());
+        layers.iter_mut().for_each(|l| l.id = self.next());
+        self.group_mut(input).expect("it is one").layers = layers;
     }
 
     /// Takes a layer out of the current scene, and its input away if no other scene has it.
     pub fn remove_layer(&mut self, id: Id) {
-        self.scene_mut().layers.retain(|l| l.id != id);
+        self.beside_mut(id).retain(|l| l.id != id);
         self.drop_unused();
     }
 
     pub fn remove_input(&mut self, id: Id) {
         self.inputs.retain(|i| i.id != id);
         self.scenes.iter_mut().for_each(|s| s.layers.retain(|l| l.input != id));
+        for input in &mut self.inputs {
+            if let Source::Group(group) = &mut input.source {
+                group.layers.retain(|l| l.input != id);
+            }
+        }
+        self.drop_unused();
     }
 
     fn drop_unused(&mut self) {
-        let Self { inputs, scenes, .. } = self;
-        inputs.retain(|i| i.global || scenes.iter().flat_map(|s| &s.layers).any(|l| l.input == i.id));
+        // What was only in a group that goes, goes with it.
+        loop {
+            let used: std::collections::HashSet<Id> = self.all_layers().map(|l| l.input).collect();
+            let before = self.inputs.len();
+            self.inputs.retain(|i| i.global || used.contains(&i.id));
+            if self.inputs.len() == before {
+                return;
+            }
+        }
     }
 
-    /// Moves a layer of the current scene to `to`, counted from the bottom.
+    /// Moves a layer to `to` among those beside it, counted from the bottom.
     pub fn move_layer(&mut self, id: Id, to: usize) {
-        move_to(&mut self.scene_mut().layers, |l| l.id == id, to);
+        move_to(self.beside_mut(id), |l| l.id == id, to);
     }
 
     pub fn add_scene(&mut self) -> Id {
@@ -530,6 +600,9 @@ impl Project {
             self.current = next.id;
         }
         self.scenes.remove(gone);
+        // It is in no other scene any more either.
+        let shown: Vec<Id> = self.inputs.iter().filter(|i| i.source == Source::Scene { scene: id }).map(|i| i.id).collect();
+        shown.into_iter().for_each(|input| self.remove_input(input));
         self.drop_unused();
     }
 
@@ -580,6 +653,7 @@ impl Project {
         // One scale for both ways: nothing gets another shape.
         let scale = (new.w / old.w).min(new.h / old.h);
         let (dx, dy) = ((new.w - old.w * scale) / 2.0, (new.h - old.h * scale) / 2.0);
+        // What is in groups goes along with them.
         for place in self.scenes.iter_mut().flat_map(|s| &mut s.layers).map(|l| &mut l.place) {
             *place = Rect::new(place.x * scale + dx, place.y * scale + dy, place.w * scale, place.h * scale);
         }
@@ -598,9 +672,10 @@ impl Project {
         let Self { inputs, scenes, .. } = &mut project;
         inputs.iter_mut().for_each(|i| i.global &= i.source.is_sound());
         let there: Vec<Id> = inputs.iter().filter(|i| !i.global).map(|i| i.id).collect();
-        for scene in scenes.iter_mut() {
-            scene.layers.retain(|l| there.contains(&l.input) && seen.insert(l.id));
-            for layer in &mut scene.layers {
+        let grouped = inputs.iter_mut().filter_map(|i| if let Source::Group(g) = &mut i.source { Some(&mut g.layers) } else { None });
+        for layers in scenes.iter_mut().map(|s| &mut s.layers).chain(grouped) {
+            layers.retain(|l| there.contains(&l.input) && seen.insert(l.id));
+            for layer in layers {
                 let p = &mut layer.place;
                 for (value, least, most) in [(&mut p.x, -1e5, 1e5), (&mut p.y, -1e5, 1e5), (&mut p.w, 1.0, 1e5), (&mut p.h, 1.0, 1e5)] {
                     *value = if value.is_finite() { value.clamp(least, most) } else { 100.0 };
@@ -616,10 +691,16 @@ impl Project {
         for input in inputs {
             input.volume = if input.volume.is_finite() { input.volume.clamp(0.0, LOUDEST) } else { 1.0 };
             input.audio.mend();
-            if let Source::Text(text) = &mut input.source {
-                text.size = if text.size.is_finite() { text.size.clamp(4.0, 2000.0) } else { 96.0 };
+            match &mut input.source {
+                Source::Text(text) => text.mend(),
+                Source::Media(media) => media.mend(),
+                Source::Slides(slides) => slides.mend(),
+                Source::Browser(page) => page.mend(),
+                Source::Color { seen, .. } => *seen = if seen.is_finite() { seen.clamp(0.0, 1.0) } else { 1.0 },
+                _ => {}
             }
         }
+        project.mend_inner();
         project.transitions.retain(|t| seen.insert(t.id));
         project.transitions.iter_mut().for_each(|t| t.way.mend());
         project.quick.retain(|q| seen.insert(q.id));
@@ -725,7 +806,7 @@ mod tests {
     const HALF: Rect = Rect::new(0.0, 0.0, 960.0, 540.0);
 
     fn color(n: u8) -> Source {
-        Source::Color { rgb: [n; 3] }
+        Source::Color { rgb: [n; 3], seen: 1.0 }
     }
 
     #[test]
@@ -847,7 +928,7 @@ mod tests {
         let (layer, input) = (p.layer(id).unwrap().clone(), p.inputs[0].clone());
         assert_eq!(layer.window((100, 100)), Rect::new(1.0, 0.0, -1.0, 1.0));
         p.add_scene();
-        let same = p.paste(&layer, &input, false);
+        let same = p.paste(&layer, &input, false).unwrap();
         assert!(p.inputs.len() == 1 && p.layer(same).unwrap().flip.0 && same != id);
         p.paste(&layer, &input, true);
         assert_eq!(p.inputs[1].name, "Color Source 2");

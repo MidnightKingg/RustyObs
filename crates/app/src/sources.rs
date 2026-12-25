@@ -2,6 +2,7 @@
 //! own: a picture can take long to read and a display long to open, and the stage does not wait.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use rusty_core::filter::Kind as Work;
-use rusty_core::project::{Id, Project, Source};
+use rusty_core::project::{Id, Project, Source, Text};
 use rusty_win::capture::{Capture, Target};
 use rusty_win::filter::Extra;
 use rusty_win::gpu::{Gpu, Picture};
@@ -20,7 +21,7 @@ use rusty_win::{desk, draw, say};
 const AGAIN: Duration = Duration::from_secs(1);
 
 enum Kind {
-    Color([u8; 3]),
+    Color([u8; 3], f32),
     Still(Picture),
     Screen(Mutex<Capture>),
     Camera(Webcam),
@@ -32,14 +33,15 @@ pub struct Live {
     source: Source,
     kind: Kind,
     opened: Instant,
-    /// When the file of a picture was last written.
+    /// When the file of a picture or a text was last written.
     written: Option<SystemTime>,
 }
 
 #[derive(Clone)]
 pub enum Look {
     Picture(Picture),
-    Color([u8; 3]),
+    /// And how much of it is seen.
+    Color([u8; 3], f32),
     /// A colour that something was done to. It has no shape of its own either.
     Plain(Picture),
     Nothing,
@@ -75,13 +77,36 @@ impl Loaded {
     }
 }
 
+/// The text as it is drawn: what is in its file, if it has one.
+pub fn read(text: &Text) -> Text {
+    let Some(file) = &text.file else { return text.clone() };
+    let mut bytes = Vec::new();
+    // What is longer is not shown anyway.
+    let read = std::fs::File::open(file).and_then(|f| f.take(Text::LONGEST as u64 * 4).read_to_end(&mut bytes));
+    let wide = |two: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks().0.iter().map(|b| two(*b)).collect::<Vec<_>>());
+    let all = match (&read, bytes.as_slice()) {
+        (Err(_), _) => String::new(),
+        (_, [0xFF, 0xFE, ..]) => wide(u16::from_le_bytes),
+        (_, [0xFE, 0xFF, ..]) => wide(u16::from_be_bytes),
+        (_, [0xEF, 0xBB, 0xBF, rest @ ..]) => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    Text { text: all.trim_end_matches(['\r', '\n']).chars().take(Text::LONGEST).collect(), ..text.clone() }
+}
+
 impl Live {
     fn open(gpu: &Gpu, source: &Source) -> Self {
         let mut at = None;
         let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
         let kind = match source {
-            Source::Color { rgb } => Kind::Color(*rgb),
-            Source::Text(text) => draw::text(gpu, text).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still),
+            Source::Color { rgb, seen } => Kind::Color(*rgb, *seen),
+            Source::Text(text) => {
+                at = text.file.as_deref().and_then(written);
+                match &text.file {
+                    Some(file) if at.is_none() => Kind::Missing(format!("{} is not there.", file.display())),
+                    _ => draw::text(gpu, &read(text)).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still),
+                }
+            }
             Source::Picture { file } if file.as_os_str().is_empty() => Kind::Missing("No image is chosen yet.".into()),
             Source::Picture { file } => {
                 at = written(file);
@@ -96,7 +121,8 @@ impl Live {
                 None => Kind::Missing(format!("{program} is not running.")),
             },
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
-            Source::Desktop { .. } | Source::Microphone { .. } | Source::Program { .. } => Kind::Missing(String::new()),
+            // Not opened here: what has layers is drawn from them, and sounds are for the mixer.
+            _ => Kind::Missing(String::new()),
         };
         Self { source: source.clone(), kind, opened: Instant::now(), written: at }
     }
@@ -106,7 +132,7 @@ impl Live {
         match (&self.kind, &self.source) {
             (Kind::Screen(capture), _) => capture.lock().unwrap().ended(),
             // A picture that another program writes, such as a score or an album cover.
-            (Kind::Still(_), Source::Picture { file }) => written(file).is_some_and(|now| Some(now) != self.written),
+            (Kind::Still(_), Source::Picture { file } | Source::Text(Text { file: Some(file), .. })) => written(file).is_some_and(|now| Some(now) != self.written),
             (Kind::Missing(_), source) => !source.is_sound() && self.opened.elapsed() > AGAIN,
             _ => false,
         }
@@ -114,7 +140,7 @@ impl Live {
 
     pub fn look(&self) -> Look {
         let picture = match &self.kind {
-            Kind::Color(rgb) => return Look::Color(*rgb),
+            Kind::Color(rgb, seen) => return Look::Color(*rgb, *seen),
             Kind::Still(picture) => Some(picture.clone()),
             Kind::Screen(capture) => capture.lock().unwrap().picture(),
             Kind::Camera(webcam) => webcam.picture(),
@@ -177,7 +203,7 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
         let old = out.lock().unwrap().clone();
         let mut open = Open::default();
         let mut changed = false;
-        for input in project.inputs.iter().filter(|i| !i.source.is_sound()) {
+        for input in project.inputs.iter().filter(|i| !i.source.is_sound() && !i.source.has_layers()) {
             let had = old.inputs.get(&input.id).filter(|live| live.source == input.source);
             let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
                 let new = Arc::new(Live::open(gpu, &input.source));
@@ -218,6 +244,20 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_is_what_is_in_its_file() {
+        let file = std::env::temp_dir().join(format!("rustyobs-score-{}.txt", std::process::id()));
+        let of = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            read(&Text { file: Some(file.clone()), ..Text::default() }).text
+        };
+        assert_eq!((of(b"12 : 3\r\n"), of("\u{FEFF}Größe".as_bytes()), of(b"\xFF\xFEa\0\n\0b\0")), ("12 : 3".into(), "Größe".into(), "a\nb".into()));
+        assert_eq!((of(b"\xFF\xFE"), of(b"")), (String::new(), String::new()));
+        assert_eq!(of(&[b'x'; 200_000]).len(), Text::LONGEST);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read(&Text { file: Some(file), ..Text::default() }).text, "");
+    }
 
     #[test]
     fn a_picture_that_is_being_written_stays_as_it_was() {

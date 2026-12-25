@@ -40,7 +40,9 @@ fn groups(project: &Project) -> Vec<(String, Vec<(Act, String)>)> {
     out.push(("Quick Transitions".into(), quick.collect()));
     for scene in &project.scenes {
         let mut acts = named(&[Act::Scene(scene.id)]);
-        for layer in scene.layers.iter().rev() {
+        // What is in a group is below it.
+        let layers = scene.layers.iter().rev().flat_map(|l| std::iter::once(l).chain(project.group(l.input).into_iter().flat_map(|g| g.layers.iter().rev())));
+        for layer in layers {
             let Some(input) = project.input(layer.input) else { continue };
             acts.extend([Act::Show(layer.id), Act::Hide(layer.id)].map(|act| (act, format!("{} \"{}\"", act.name(), input.name))));
         }

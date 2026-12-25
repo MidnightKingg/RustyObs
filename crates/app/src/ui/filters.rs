@@ -107,7 +107,7 @@ impl Desk {
         }
     }
 
-    fn scene_picture(&self, ui: &Ui, scene: Id, room: Rect) {
+    pub(super) fn scene_picture(&self, ui: &Ui, scene: Id, room: Rect) {
         ui.painter().rect_filled(room, 0, egui::Color32::BLACK);
         let whole = self.project.whole();
         let scale = (room.width() / whole.w).min(room.height() / whole.h);

@@ -251,7 +251,8 @@ impl Desk {
     /// Takes over other scenes. There is no way back to the old ones by undoing.
     fn show_scenes(&mut self, project: Project) {
         (self.settled, self.project, self.history) = (project.clone(), project, History::default());
-        (self.chosen, self.drag, self.naming) = (None, None, None);
+        self.choose(None);
+        (self.drag, self.naming) = (None, None);
         // Its numbers mean something else now: there is no way from the old scene to the new one.
         (self.program, self.left, self.bar) = (crate::stage::whole(&self.project), None, Default::default());
         self.dialogs.leave_scenes();
@@ -366,17 +367,24 @@ impl Desk {
             for (name, change) in group {
                 let key = CHANGE_KEYS.iter().find(|(_, c)| c == change).map(|(key, _)| (Modifiers::CTRL, *key));
                 if item(ui, true, name, key) {
-                    self.change(id, *change);
+                    self.change_all(*change);
                 }
             }
         }
     }
 
-    pub(super) fn change(&mut self, id: Id, change: Change) {
+    pub(super) fn change_all(&mut self, change: Change) {
+        self.all_chosen().into_iter().for_each(|id| self.change(id, change));
+    }
+
+    fn change(&mut self, id: Id, change: Change) {
         let whole = self.project.whole();
         let Some(layer) = self.project.layer(id).filter(|_| self.can_place(id)) else { return };
         let size = self.size_of(layer);
         let mut new = layer.clone();
+        // What is in a group is placed on the screen too, not in the group.
+        let lens = self.project.lens(id);
+        lens.iter().for_each(|lens| lens.carry(&mut new, true));
         match change {
             Change::Reset => {
                 let (w, h) = size.map_or((new.place.w, new.place.h), |(w, h)| (w as f32, h as f32));
@@ -396,6 +404,7 @@ impl Desk {
             let (dx, dy) = (rect.centre().0 - new.place.centre().0, rect.centre().1 - new.place.centre().1);
             new.place = Room::around((new.place.centre().0 + dx, new.place.centre().1 + dy), rect.w, rect.h);
         }
+        lens.iter().for_each(|lens| lens.carry(&mut new, false));
         if let Some(layer) = self.project.layer_mut(id) {
             *layer = new;
         }
@@ -411,7 +420,7 @@ impl Desk {
     }
 
     pub(super) fn order(&mut self, id: Id, order: Order) {
-        let layers = &self.project.scene().layers;
+        let layers = self.project.beside(id);
         let Some(at) = layers.iter().position(|l| l.id == id) else { return };
         let to = match order {
             Order::Up => at + 1,
@@ -430,7 +439,19 @@ impl Desk {
             self.rename(Named::Input(input.id), &input.name);
         }
         if ui.add_enabled(!layer.locked, Button::new("Remove")).clicked() {
-            self.remove_layer(id);
+            self.remove_chosen();
+        }
+        ui.separator();
+        if self.project.group(input.id).is_some() {
+            if ui.button("Ungroup").clicked() {
+                self.project.ungroup(id);
+            }
+        } else {
+            let members: Vec<Id> = self.all_chosen().into_iter().filter(|l| self.project.can_be_grouped(*l)).collect();
+            if ui.add_enabled(!members.is_empty(), Button::new("Group Selected Items")).clicked() {
+                let group = self.project.make_group(&members);
+                self.choose(Some(group));
+            }
         }
         ui.separator();
         if ui.button("Copy").clicked() {
@@ -460,7 +481,7 @@ impl Desk {
         if input.source.is_sound() && ui.button("Advanced Audio Properties").clicked() {
             self.dialogs.sounds = Some(Default::default());
         }
-        if ui.button("Properties").clicked() {
+        if ui.add_enabled(!input.source.has_layers(), Button::new("Properties")).clicked() {
             self.open_properties(input.id);
         }
     }

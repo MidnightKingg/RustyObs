@@ -3,14 +3,16 @@
 use std::path::PathBuf;
 
 use egui::{ComboBox, DragValue, Rect, RichText, Sense, TextEdit, Ui, vec2};
-use rusty_core::geometry::{Handle, Rect as Room};
-use rusty_core::project::{Id, Input, Source, Text};
+use rusty_core::geometry::Rect as Room;
+use rusty_core::project::{Align, Id, Input, Source, Text};
+use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
 use rusty_win::draw;
 
 use super::dialogs::{answers, leaves, window};
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
 use crate::look::{self, tone};
+use crate::sources::read;
 
 pub(super) struct Properties {
     input: Id,
@@ -29,7 +31,18 @@ fn on_device(source: &Source, device: Option<String>) -> Source {
 impl Desk {
     pub(super) fn open_properties(&mut self, id: Id) {
         let Some(input) = self.project.input(id).cloned() else { return };
-        let layers = self.project.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.input == id);
+        match input.source {
+            Source::Scene { scene } => return self.show_scene(scene),
+            Source::Group(_) => {
+                let holder = self.project.scene().layers.iter().find(|l| l.input == id).map(|l| l.id);
+                if let Some(holder) = holder.filter(|h| !self.folded.remove(h)) {
+                    self.folded.insert(holder);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let layers = self.project.all_layers().filter(|l| l.input == id);
         self.dialogs.properties = Some(Properties { input: id, was: input, places: layers.map(|l| (l.id, l.place)).collect(), new: None });
     }
 
@@ -47,7 +60,9 @@ impl Desk {
             if let Some(why) = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()) {
                 ui.add(egui::Label::new(RichText::new(why).color(tone().warn)).wrap());
             }
-            self.edit_source(ui, input.id, &mut source);
+            // As high as it can be at once: without `min_scrolled_height`, it would grow a little with every frame.
+            let high = (ui.ctx().content_rect().height() - 420.0).max(160.0);
+            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| self.edit_source(ui, input.id, &mut source));
             ui.add_space(4.0);
             ui.separator();
             answer = answers(ui, true, &["OK", "Cancel", "Defaults"]);
@@ -62,7 +77,7 @@ impl Desk {
                 self.remove_layer(layer);
             } else {
                 self.project.input_mut(input.id).into_iter().for_each(|i| i.source.clone_from(&properties.was.source));
-                for layer in self.project.scenes.iter_mut().flat_map(|s| &mut s.layers) {
+                for layer in self.project.all_layers_mut() {
                     if let Some((_, place)) = properties.places.iter().find(|(id, _)| *id == layer.id) {
                         layer.place = *place;
                     }
@@ -73,25 +88,31 @@ impl Desk {
         }
     }
 
-    fn change_source(&mut self, input: &Input, new: Source) {
+    fn change_source(&mut self, input: &Input, mut new: Source) {
         if new == input.source {
             return;
         }
-        if let (Source::Text(old), Source::Text(new)) = (&input.source, &new) {
-            self.keep_scale(input.id, old, new);
+        if let (Source::Text(old), Source::Text(new)) = (&input.source, &mut new) {
+            self.keep_scale(input.id, &read(old), &read(new));
+            new.sized = new.file.is_some().then(|| draw::text_size(&read(new)).ok()).flatten();
         }
         self.project.input_mut(input.id).into_iter().for_each(|i| i.source = new.clone());
     }
 
     /// Letters stay as large as they were made on the canvas when the text gets longer or shorter.
     pub(super) fn keep_scale(&mut self, input: Id, old: &Text, new: &Text) {
+        let to = (new.across, new.down);
         let (Ok(old), Ok(new)) = (draw::text_size(old), draw::text_size(new)) else { return };
-        for layer in self.project.scenes.iter_mut().flat_map(|s| &mut s.layers).filter(|l| l.input == input) {
-            let was = layer.drawn(Some(old));
-            let (before, after) = (layer.crop.window(old), layer.crop.window(new));
-            let across = after.w * new.0 as f32 / (before.w * old.0 as f32);
-            let down = after.h * new.1 as f32 / (before.h * old.1 as f32);
-            layer.place = was.pulled(Handle(1, 1), was.at(across, down), false);
+        for layer in self.project.all_layers_mut().filter(|l| l.input == input) {
+            *layer = layer.grown(old, new, to);
+        }
+    }
+
+    pub(super) fn change_text(&mut self, id: Id, file: PathBuf) {
+        let Some(input) = self.project.input(id).cloned() else { return };
+        if let Source::Text(text) = &input.source {
+            let new = Source::Text(Text { file: Some(file), ..text.clone() });
+            self.change_source(&input, new);
         }
     }
 
@@ -102,7 +123,7 @@ impl Desk {
         let first = std::mem::replace(file, new).as_os_str().is_empty();
         if let Some(size) = size.filter(|_| first) {
             let place = self.as_large(size);
-            self.project.scenes.iter_mut().flat_map(|s| &mut s.layers).filter(|l| l.input == id).for_each(|l| l.place = place);
+            self.project.all_layers_mut().filter(|l| l.input == id).for_each(|l| l.place = place);
         }
     }
 
@@ -139,22 +160,28 @@ impl Desk {
                 });
             }
             Source::Picture { file } => {
-                field(ui, "Image File", |ui| {
-                    let browse = 82.0;
-                    let mut shown = file.display().to_string();
-                    ui.add(TextEdit::singleline(&mut shown).interactive(false).desired_width(ui.available_width() - browse - 6.0));
-                    let button = ui.add(egui::Button::new("Browse").min_size(vec2(browse, 24.0)));
-                    if button.clicked() {
-                        self.ask(Purpose::PictureOf(id));
-                    }
-                    button
-                });
+                if browse(ui, "Image File", file) {
+                    self.ask(Purpose::PictureOf(id));
+                }
             }
             Source::Text(text) => {
-                field(ui, "Text", |ui| {
-                    // One of its own for each source, or undoing would bring back the text of another.
-                    ui.add(TextEdit::multiline(&mut text.text).id_salt(id).desired_width(ui.available_width()).desired_rows(3).char_limit(4000))
-                });
+                let mut from_file = text.file.is_some();
+                field(ui, "", |ui| ui.checkbox(&mut from_file, "Read from file"));
+                match (&text.file, from_file) {
+                    (None, true) => text.file = Some(PathBuf::new()),
+                    (Some(_), false) => text.file = None,
+                    _ => {}
+                }
+                if let Some(file) = &text.file {
+                    if browse(ui, "Text File", file) {
+                        self.ask(Purpose::TextOf(id));
+                    }
+                } else {
+                    field(ui, "Text", |ui| {
+                        // One of its own for each source, or undoing would bring back the text of another.
+                        ui.add(TextEdit::multiline(&mut text.text).id_salt(id).desired_width(ui.available_width()).desired_rows(3).char_limit(4000))
+                    });
+                }
                 choose(ui, "Font", &text.font.clone(), &mut |ui| {
                     for font in &found.fonts {
                         ui.selectable_value(&mut text.font, font.clone(), font);
@@ -166,14 +193,89 @@ impl Desk {
                     ui.checkbox(&mut text.italic, "Italic");
                     size
                 });
-                field(ui, "Color", |ui| ui.color_edit_button_srgb(&mut text.rgb));
+                letters(ui, text);
             }
-            Source::Color { rgb } => _ = field(ui, "Color", |ui| ui.color_edit_button_srgb(rgb)),
+            Source::Color { rgb, seen } => _ = paint(ui, "Color", rgb, seen),
+            Source::Media(_) | Source::Slides(_) | Source::Browser(_) | Source::Scene { .. } | Source::Group(_) => {}
             Source::Desktop { device } | Source::Microphone { device } => {
                 let list = if let Source::Desktop { .. } = before { &found.speakers } else { &found.microphones };
                 device_choice(ui, list, device);
             }
         }
+    }
+}
+
+/// A file, and a button to choose another one. Returns whether that was pressed.
+fn browse(ui: &mut Ui, name: &str, file: &std::path::Path) -> bool {
+    let button = field(ui, name, |ui| {
+        let browse = 82.0;
+        let mut shown = file.display().to_string();
+        ui.add(TextEdit::singleline(&mut shown).interactive(false).desired_width(ui.available_width() - browse - 6.0));
+        ui.add(egui::Button::new("Browse").min_size(vec2(browse, 24.0)))
+    });
+    button.clicked()
+}
+
+/// A colour, and how much of it is seen.
+fn paint(ui: &mut Ui, name: &str, rgb: &mut [u8; 3], seen: &mut f32) -> egui::Response {
+    field(ui, name, |ui| {
+        let color = ui.color_edit_button_srgb(rgb);
+        let mut percent = *seen * 100.0;
+        let slider = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").max_decimals(0));
+        slider.widget_info(|| egui::WidgetInfo::slider(true, f64::from(percent), format!("{name} Opacity")));
+        if slider.changed() {
+            *seen = (percent / 100.0).clamp(0.0, 1.0);
+        }
+        color
+    })
+}
+
+/// Something that can be left out: a box to tick, and what there is to set once it is.
+fn part<T>(ui: &mut Ui, name: &str, what: &mut Option<T>, usual: impl FnOnce() -> T, contents: impl FnOnce(&mut Ui, &mut T)) {
+    let mut on = what.is_some();
+    field(ui, "", |ui| ui.checkbox(&mut on, name));
+    if on {
+        contents(ui, what.get_or_insert_with(usual));
+    } else {
+        *what = None;
+    }
+}
+
+/// How the letters of a text look, and where they are in it.
+fn letters(ui: &mut Ui, text: &mut Text) {
+    let choices = |ui: &mut Ui, name: &str, mine: &mut Align, names: [&str; 3]| {
+        field(ui, name, |ui| {
+            ui.horizontal(|ui| [Align::Start, Align::Middle, Align::End].into_iter().zip(names).map(|(one, name)| ui.selectable_value(mine, one, name)).reduce(|a, b| a.union(b)).expect("there are three")).inner
+        });
+    };
+    paint(ui, "Color", &mut text.rgb, &mut text.seen);
+    part(ui, "Gradient", &mut text.gradient, || Gradient { paint: Paint { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 }, degrees: 90.0 }, |ui, gradient| {
+        paint(ui, "Gradient Color", &mut gradient.paint.rgb, &mut gradient.paint.seen);
+        field(ui, "Direction", |ui| ui.add(DragValue::new(&mut gradient.degrees).range(0.0..=360.0).speed(1.0).max_decimals(0).suffix("°")));
+    });
+    part(ui, "Outline", &mut text.outline, || Outline { wide: 4.0, paint: Paint { rgb: [0; 3], seen: 1.0 } }, |ui, outline| {
+        field(ui, "Outline Size", |ui| ui.add(DragValue::new(&mut outline.wide).range(1.0..=100.0).speed(0.2).max_decimals(0).suffix(" px")));
+        paint(ui, "Outline Color", &mut outline.paint.rgb, &mut outline.paint.seen);
+    });
+    part(ui, "Background", &mut text.back, || Paint { rgb: [0; 3], seen: 0.6 }, |ui, back| _ = paint(ui, "Background Color", &mut back.rgb, &mut back.seen));
+    field(ui, "Letters", |ui| {
+        let first = ui.selectable_value(&mut text.letters, Letters::AsTyped, "As Typed");
+        ui.selectable_value(&mut text.letters, Letters::Upper, "UPPERCASE");
+        ui.selectable_value(&mut text.letters, Letters::Lower, "lowercase");
+        first
+    });
+    choices(ui, "Alignment", &mut text.across, ["Left", "Center", "Right"]);
+    let size = draw::text_size(text).unwrap_or((800, 200));
+    part(ui, "Custom text extents", &mut text.frame, || Frame { size, wrap: true }, |ui, frame| {
+        field(ui, "Extents", |ui| {
+            let first = ui.add(DragValue::new(&mut frame.size.0).range(8..=8000).prefix("W  "));
+            ui.add(DragValue::new(&mut frame.size.1).range(8..=8000).prefix("H  "));
+            ui.checkbox(&mut frame.wrap, "Wrap");
+            first
+        });
+    });
+    if text.frame.is_some() {
+        choices(ui, "Vertical Alignment", &mut text.down, ["Top", "Center", "Bottom"]);
     }
 }
 
@@ -216,10 +318,11 @@ fn usual(source: &Source) -> Source {
     match source {
         Source::Display { device, .. } => Source::Display { device: device.clone(), cursor: true },
         Source::Window { program, title, .. } => Source::Window { program: program.clone(), title: title.clone(), cursor: true },
-        Source::Text(text) => Source::Text(Text { text: text.text.clone(), ..Text::default() }),
-        Source::Color { .. } => Source::Color { rgb: [0x5C, 0x8B, 0xFF] },
+        Source::Text(text) => Source::Text(Text { text: text.text.clone(), file: text.file.clone(), ..Text::default() }),
+        Source::Color { .. } => Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Desktop { .. } | Source::Microphone { .. } => on_device(source, None),
-        Source::Webcam { .. } | Source::Picture { .. } | Source::Program { .. } => source.clone(),
+        Source::Webcam { .. } | Source::Picture { .. } | Source::Program { .. } | Source::Scene { .. } | Source::Group(_) => source.clone(),
+        Source::Media(_) | Source::Slides(_) | Source::Browser(_) => source.clone(),
     }
 }
 
@@ -237,7 +340,7 @@ impl Desk {
         look::icon(ui.painter(), rect, super::sources::icon_of(&input.source), tone().dim);
         let (rect, _) = ui.allocate_exact_size(vec2(170f32.min(ui.available_width() * 0.4), 24.0), Sense::hover());
         look::short_text(ui.painter(), Rect::left_center(&rect), rect.width(), &input.name, egui::FontId::proportional(13.0), tone().text);
-        if ui.button("Properties").clicked() {
+        if ui.add_enabled(!input.source.has_layers(), egui::Button::new("Properties")).clicked() {
             self.open_properties(input.id);
         }
         if ui.button("Filters").clicked() {

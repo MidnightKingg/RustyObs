@@ -2,6 +2,7 @@
 
 use egui::{Button, CornerRadius, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use rusty_core::geometry::Rect as Room;
+use rusty_core::group::Group;
 use rusty_core::project::{Id, Input, Layer, Source, Text};
 use rusty_win::draw;
 
@@ -75,7 +76,7 @@ pub(super) struct Adding {
     /// One of the kind.
     kind: Source,
     name: String,
-    /// Not a new one, but one there already is.
+    /// Not a new one, but one there already is; of scenes, the one that is shown.
     old: Option<Id>,
     visible: bool,
 }
@@ -86,17 +87,19 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 9] {
+fn kinds() -> [Source; 11] {
     [
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
-        Source::Color { rgb: [0x5C, 0x8B, 0xFF] },
+        Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Display { device: String::new(), cursor: true },
         Source::Picture { file: Default::default() },
         Source::Text(Text::default()),
         Source::Webcam { device: String::new() },
         Source::Window { program: String::new(), title: String::new(), cursor: true },
+        Source::Scene { scene: 0 },
+        Source::Group(Group { size: (1, 1), layers: Vec::new() }),
     ]
 }
 
@@ -253,11 +256,16 @@ impl Desk {
         let Some(mut adding) = self.dialogs.adding.take() else { return };
         // They are looked up now, so that they are there when one is chosen.
         self.devices.found();
-        let same: Vec<Input> = self.project.inputs.iter().filter(|i| !i.global && i.source.label() == adding.kind.label()).cloned().collect();
+        let scenes = matches!(adding.kind, Source::Scene { .. });
+        let mut same: Vec<(Id, String)> = self.project.inputs.iter().filter(|i| !i.global && i.source.label() == adding.kind.label() && self.project.can_show(&i.source)).map(|i| (i.id, i.name.clone())).collect();
+        if scenes {
+            same = self.project.scenes.iter().filter(|s| self.project.can_hold(s.id)).map(|s| (s.id, s.name.clone())).collect();
+        }
         let mut answer = None;
         let left = modal(ui, "Add Source", 620.0, |ui| {
             let room = ui.available_rect_before_wrap();
-            let (left, right) = (room.with_max_x(room.left() + 216.0).with_max_y(room.top() + 330.0), room.with_min_x(room.left() + 228.0).with_max_y(room.top() + 330.0));
+            let high = 8.0 + 28.0 * kinds().len() as f32;
+            let (left, right) = (room.with_max_x(room.left() + 216.0).with_max_y(room.top() + high), room.with_min_x(room.left() + 228.0).with_max_y(room.top() + high));
             ui.allocate_rect(room.with_max_y(left.bottom()), Sense::hover());
             ui.painter().rect_filled(left, CornerRadius::same(4), tone().sunk);
             ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink(4.0)), |ui| {
@@ -280,33 +288,41 @@ impl Desk {
                 }
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                let new = ui.radio(adding.old.is_none(), "Create new");
-                if new.clicked() {
-                    adding.old = None;
+                if scenes {
+                    ui.label("Which scene to show in this one");
+                } else {
+                    let new = ui.radio(adding.old.is_none(), "Create new");
+                    if new.clicked() {
+                        adding.old = None;
+                    }
+                    let typed = ui.add_enabled(adding.old.is_none(), TextEdit::singleline(&mut adding.name).hint_text(adding.kind.label()).desired_width(f32::INFINITY).char_limit(60)).labelled_by(new.id);
+                    if typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        answer = Some(0);
+                    }
+                    ui.add_space(6.0);
+                    ui.label("Add one there already is");
                 }
-                let typed = ui.add_enabled(adding.old.is_none(), TextEdit::singleline(&mut adding.name).hint_text(adding.kind.label()).desired_width(f32::INFINITY).char_limit(60)).labelled_by(new.id);
-                if typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    answer = Some(0);
-                }
-                ui.add_space(6.0);
-                ui.label("Add one there already is");
                 let list = ui.available_rect_before_wrap().with_max_y(right.bottom());
                 ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
                 if same.is_empty() {
-                    hint(ui, list, "Sources of this kind that are in your scenes show up here.");
+                    hint(ui, list, if scenes { "There is no other scene that can be in this one." } else { "Sources of this kind that are in your scenes show up here." });
                 }
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(4.0)), |ui| {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            for input in &same {
-                                let on = adding.old == Some(input.id);
+                            for (id, name) in &same {
+                                let on = adding.old == Some(*id);
                                 let (rect, response) = ui.allocate_exact_size(vec2(116.0, 88.0), Sense::click());
-                                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, format!("Existing {}", input.name)));
+                                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, format!("Existing {name}")));
                                 ui.painter().rect_filled(rect, CornerRadius::same(4), if on { tone().select } else if response.hovered() { tone().raised } else { tone().panel });
-                                self.input_picture(ui, input, Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.right() - 4.0, rect.bottom() - 22.0)));
-                                look::short_text(ui.painter(), pos2(rect.left() + 5.0, rect.bottom() - 11.0), rect.width() - 10.0, &input.name, egui::FontId::proportional(12.0), tone().text);
+                                let room = Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.right() - 4.0, rect.bottom() - 22.0));
+                                match self.project.input(*id) {
+                                    Some(input) => self.input_picture(ui, input, room),
+                                    None => self.scene_picture(ui, *id, room),
+                                }
+                                look::short_text(ui.painter(), pos2(rect.left() + 5.0, rect.bottom() - 11.0), rect.width() - 10.0, name, egui::FontId::proportional(12.0), tone().text);
                                 if response.clicked() {
-                                    adding.old = Some(input.id);
+                                    adding.old = Some(*id);
                                 }
                                 if response.double_clicked() {
                                     answer = Some(0);
@@ -318,7 +334,7 @@ impl Desk {
             });
             ui.add_space(4.0);
             ui.checkbox(&mut adding.visible, "Make source visible");
-            answer = answer.or(answers(ui, true, &["Add", "Cancel"]));
+            answer = answer.or(answers(ui, !scenes || adding.old.is_some(), &["Add", "Cancel"]));
         });
         match answer {
             Some(0) => self.added(&adding),
@@ -337,8 +353,8 @@ impl Desk {
         } else if self.view.inputs.contains_key(&input.id) {
             // A colour that filters changed.
             show_picture(ui, room, id, true);
-        } else if let Source::Color { rgb: [r, g, b] } = input.source {
-            ui.painter().rect_filled(room, 0, egui::Color32::from_rgb(r, g, b));
+        } else if let Source::Color { rgb: [r, g, b], seen } = input.source {
+            ui.painter().rect_filled(room, 0, egui::Color32::from_rgb(r, g, b).gamma_multiply(seen));
         } else {
             look::icon(ui.painter(), room, icon_of(&input.source), tone().dim);
         }
@@ -346,16 +362,35 @@ impl Desk {
 
     fn added(&mut self, adding: &Adding) {
         let whole = self.project.whole();
-        if let Some(old) = adding.old {
-            let place = self.project.scenes.iter().flat_map(|s| &s.layers).find(|l| l.input == old).map(|l| l.place);
+        if let Source::Scene { .. } = adding.kind {
+            let Some(scene) = adding.old.filter(|id| self.project.can_hold(*id)) else { return };
+            let source = Source::Scene { scene };
+            let there = self.project.inputs.iter().find(|i| i.source == source).map(|i| i.id);
+            let name = self.project.scenes.iter().find(|s| s.id == scene).map(|s| s.name.clone()).unwrap_or_default();
+            let id = match there {
+                Some(input) => self.project.show_input(input, whole),
+                None => self.project.add_input(source, whole),
+            };
+            let input = self.project.layer(id).map_or(0, |l| l.input);
+            if there.is_none() {
+                self.project.rename_input(input, &name);
+            }
+            self.choose(Some(id));
+        } else if let Some(old) = adding.old {
+            let place = self.project.all_layers().find(|l| l.input == old).map(|l| l.place);
             let id = self.project.show_input(old, place.unwrap_or(whole));
-            self.chosen = Some(id);
+            self.choose(Some(id));
+        } else if let Source::Group(_) = adding.kind {
+            let id = self.project.make_group(&[]);
+            let input = self.project.layer(id).map_or(0, |l| l.input);
+            self.project.rename_input(input, &adding.name);
+            self.choose(Some(id));
         } else {
             let (source, place) = self.ready(&adding.kind);
             let id = self.project.add_input(source, place);
             let input = self.project.layer(id).map_or(0, |l| l.input);
             self.project.rename_input(input, &adding.name);
-            self.chosen = Some(id);
+            self.choose(Some(id));
             self.open_properties(input);
             self.dialogs.properties.iter_mut().for_each(|p| p.new = Some(id));
         }

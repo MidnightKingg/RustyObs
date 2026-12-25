@@ -8,8 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use rusty_core::filter::{Filter, Kind};
-use rusty_core::geometry::{Rect, Turned};
-use rusty_core::project::{Id, Project, Scene, Size};
+use rusty_core::geometry::{Point, Rect, Turned};
+use rusty_core::group::{Inner, Lens, Within};
+use rusty_core::project::{Id, Layer, Project, Scene, Size, Source};
 use rusty_core::transition::{Program, Shot};
 use rusty_win::clock::{SECOND, now};
 use rusty_win::compose::{Composer, Fill, Nv12};
@@ -111,7 +112,7 @@ impl Studio {
             stop: false.into(),
         });
         let (mixer, sources) = (Mixer::start(), Sources::start(gpu));
-        let stage = Stage { gpu: gpu.clone(), composer: Composer::new(gpu)?, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), pools: HashMap::new() };
+        let stage = Stage { gpu: gpu.clone(), composer: Composer::new(gpu)?, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new() };
         let worker = thread::spawn(move || stage.run(&drawn));
         let this = Self { gpu: gpu.clone(), shared, mixer, sources, worker: Some(worker) };
         this.follow(project, &whole(project), false);
@@ -180,17 +181,31 @@ enum For {
     Input(Id),
 }
 
+/// Something in it that has layers of its own; 0 for all of it.
+type What = (For, Id);
+
+/// A layer, ready to be painted.
+struct Laid {
+    look: Look,
+    part: Rect,
+    corners: [Point; 4],
+    seen: f32,
+}
+
 struct Stage {
     gpu: Gpu,
     composer: Composer,
     shared: Arc<Shared>,
     open: Arc<Mutex<Arc<Open>>>,
-    /// Drawn on this time or the last. The second is what a scene is before its filters.
-    canvases: HashMap<(For, bool), (i64, Option<Canvas>)>,
+    /// Drawn on this time or the last, for the scene itself or an input in it. The last is what a scene is
+    /// before its filters.
+    canvases: HashMap<(What, bool), (i64, Option<Canvas>)>,
     /// What filters keep, by their numbers.
-    slots: HashMap<(For, Id), (i64, Slot)>,
+    slots: HashMap<(What, Id), (i64, Slot)>,
     /// Inputs after their filters.
     looks: HashMap<Id, Look>,
+    /// Those that have layers of their own, and when they were drawn.
+    inner: HashMap<What, (i64, Picture)>,
     pools: HashMap<Size, Pool>,
 }
 
@@ -263,29 +278,37 @@ impl Stage {
         let Shown { project, program, studio } = &*shown;
         let now = Moment { time, project, open: &open };
         let passing = program.passing.as_ref().map(|p| (p, p.pace.along(time))).filter(|(_, along)| *along < 1.0);
-        let mut seen: Vec<&Scene> = vec![&program.on.scene];
-        seen.extend(passing.iter().map(|(p, _)| &p.from.scene));
-        seen.extend(studio.then(|| project.scene()));
+        let mut seen: Vec<(&Scene, Within)> = vec![(&program.on.scene, program.on.within())];
+        seen.extend(passing.iter().map(|(p, _)| (&p.from.scene, p.from.within())));
+        seen.extend(studio.then(|| (project.scene(), project.within())));
         self.dress(&now, &seen, small)?;
 
-        let mut picture = self.scene(&now, For::Program, &program.on.scene, project.canvas)?;
+        let mut picture = self.scene(&now, For::Program, seen[0], project.canvas)?;
         if let Some((passing, along)) = passing {
-            let before = self.scene(&now, For::Before, &passing.from.scene, project.canvas)?;
-            let between = self.canvas((For::Between, false), time, project.canvas)?;
+            let before = self.scene(&now, For::Before, seen[1], project.canvas)?;
+            let between = self.canvas(((For::Between, 0), false), time, project.canvas, true)?;
             self.composer.cross(&passing.way, along, &before.picture, &picture.picture, &between)?;
             picture = between;
         }
-        let preview = if *studio { Some(self.scene(&now, For::Preview, project.scene(), project.canvas)?.picture) } else { None };
+        let preview = if *studio { Some(self.scene(&now, For::Preview, (project.scene(), project.within()), project.canvas)?.picture) } else { None };
         let mut thumbs = HashMap::new();
         if small {
             let size = (THUMB, (THUMB * project.canvas.1 / project.canvas.0).max(1));
             for scene in &project.scenes {
-                thumbs.insert(scene.id, self.scene(&now, For::Thumb(scene.id), scene, size)?.picture);
+                thumbs.insert(scene.id, self.scene(&now, For::Thumb(scene.id), (scene, project.within()), size)?.picture);
+            }
+            // shortcut: the pictures of groups and nested scenes in dialogs move five times a second, draw them
+            // each time when that is too few
+            self.looks.retain(|id, _| open.inputs.contains_key(id));
+            for input in project.inputs.iter().filter(|i| i.source.has_layers()) {
+                let picture = self.inside(&now, (For::Input(input.id), input.id), project.within(), 0)?;
+                self.looks.extend(picture.map(|p| (input.id, Look::Picture(p))));
             }
         }
         // What was not used for a while is not needed any more.
         self.canvases.retain(|_, (used, _)| time - *used < SECOND);
         self.slots.retain(|_, (used, _)| time - *used < SECOND);
+        self.inner.retain(|_, (made, _)| *made == time);
         self.give(&picture, time, frame)?;
         let mut view = self.shared.view.lock().unwrap();
         view.trouble = None;
@@ -300,31 +323,92 @@ impl Stage {
 
     /// Finds out what each input looks like after its filters. Unless `all` are wanted, those that are not in
     /// the scenes that are `seen` stay as they were.
-    fn dress(&mut self, now: &Moment, seen: &[&Scene], all: bool) -> Result<()> {
+    fn dress(&mut self, now: &Moment, seen: &[(&Scene, Within)], all: bool) -> Result<()> {
         let mut old = std::mem::take(&mut self.looks);
         for (id, live) in &now.open.inputs {
             let filters = now.project.filters(*id);
             let look = if !filters.iter().any(|f| f.on) {
                 live.look()
-            } else if let Some(old) = old.remove(id).filter(|_| !all && !seen.iter().flat_map(|s| &s.layers).any(|l| l.visible && l.input == *id)) {
+            } else if let Some(old) = old.remove(id).filter(|_| !all && !seen.iter().any(|(s, within)| within.shows(&s.layers, *id))) {
                 old
             } else {
                 match live.look() {
-                    Look::Picture(picture) => Look::Picture(self.filter(now, For::Input(*id), filters, picture)?),
-                    Look::Color(rgb) => {
-                        let canvas = self.canvas((For::Input(*id), false), now.time, (64, 64))?;
-                        self.composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color(rgb), WHOLE, 1.0)))?;
-                        Look::Plain(self.filter(now, For::Input(*id), filters, canvas.picture)?)
+                    Look::Picture(picture) => Look::Picture(self.filter(now, (For::Input(*id), 0), filters, picture)?),
+                    Look::Color(rgb, seen) => {
+                        let canvas = self.canvas(((For::Input(*id), 0), false), now.time, (64, 64), false)?;
+                        self.composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color(rgb), WHOLE, seen)))?;
+                        Look::Plain(self.filter(now, (For::Input(*id), 0), filters, canvas.picture)?)
                     }
                     other => other,
                 }
             };
             self.looks.insert(*id, look);
         }
+        // They are not open: they stay until they are drawn anew.
+        self.looks.extend(old.into_iter().filter(|(id, _)| now.project.input(*id).is_some_and(|i| i.source.has_layers())));
         Ok(())
     }
 
-    fn filter(&mut self, now: &Moment, what: For, filters: &[Filter], mut picture: Picture) -> Result<Picture> {
+    /// What these layers show, each where it is on the canvas, or through `lens`.
+    fn lay(&mut self, now: &Moment, what: For, layers: &[Layer], within: Within, lens: Option<&Lens>, deep: usize) -> Result<Vec<Laid>> {
+        let mut out = Vec::new();
+        for layer in layers.iter().filter(|l| l.visible) {
+            let input = within.inputs.iter().find(|i| i.id == layer.input).map(|i| &i.source);
+            let look = match (within.inner(layer.input), self.looks.get(&layer.input)) {
+                // As if its layers were in the scene. They are not cut off where the group ends, until its
+                // size is made to fit.
+                (Some(Inner::Group(group)), _) if lens.is_none() && layer.opacity == 1.0 && layer.crop == Default::default() && !now.project.filters(layer.input).iter().any(|f| f.on) => {
+                    out.extend(self.lay(now, what, &group.layers, within, Some(&Lens::of(group, layer)), deep)?);
+                    continue;
+                }
+                (Some(_), _) => match self.inside(now, (what, layer.input), within, deep)? {
+                    Some(picture) => Look::Picture(picture),
+                    None => continue,
+                },
+                (None, Some(look)) => look.clone(),
+                (None, None) => continue,
+            };
+            let (part, drawn, seen) = match &look {
+                Look::Picture(picture) => {
+                    // What is in the file of a text can be longer than when it got its place.
+                    let grown = match input {
+                        Some(Source::Text(text)) => text.sized.map(|before| layer.grown(before, picture.size, (text.across, text.down))),
+                        _ => None,
+                    };
+                    let layer = grown.as_ref().unwrap_or(layer);
+                    (layer.window(picture.size), layer.drawn(Some(picture.size)), layer.opacity)
+                }
+                Look::Plain(_) => (WHOLE.rect, layer.drawn(None), layer.opacity),
+                Look::Color(_, seen) => (WHOLE.rect, layer.drawn(None), layer.opacity * seen),
+                Look::Nothing => continue,
+            };
+            let corners = drawn.corners().map(|c| lens.map_or(c, |lens| lens.out(c)));
+            out.push(Laid { look, part, corners, seen });
+        }
+        Ok(out)
+    }
+
+    /// The picture of an input that has layers of its own, after its filters.
+    fn inside(&mut self, now: &Moment, what: What, within: Within, deep: usize) -> Result<Option<Picture>> {
+        if let Some((_, picture)) = self.inner.get(&what).filter(|(made, _)| *made == now.time) {
+            return Ok(Some(picture.clone()));
+        }
+        // They never lead to themselves; this is for a mistake in what makes sure of it.
+        let Some(inner) = within.inner(what.1).filter(|_| deep < 16) else { return Ok(None) };
+        let size = if let Inner::Group(group) = inner { group.size } else { now.project.canvas };
+        let laid = self.lay(now, what.0, inner.layers(), within, None, deep + 1)?;
+        let sheet = self.canvas((what, false), now.time, size, false)?;
+        self.composer.paint(&sheet, size, laid.iter().filter_map(Laid::fill))?;
+        let mut picture = sheet.picture;
+        if let Inner::Scene(scene) = inner {
+            picture = self.filter(now, what, &scene.filters, picture)?;
+        }
+        picture = self.filter(now, what, now.project.filters(what.1), picture)?;
+        self.inner.insert(what, (now.time, picture.clone()));
+        Ok(Some(picture))
+    }
+
+    fn filter(&mut self, now: &Moment, what: What, filters: &[Filter], mut picture: Picture) -> Result<Picture> {
         for filter in filters.iter().filter(|f| f.on) {
             let file = which(&filter.kind).and_then(|w| now.open.files.get(&w));
             let slot = self.slots.entry((what, filter.id)).or_default();
@@ -334,25 +418,26 @@ impl Stage {
         Ok(picture)
     }
 
-    fn scene(&mut self, now: &Moment, what: For, scene: &Scene, size: Size) -> Result<Canvas> {
-        let canvas = self.canvas((what, false), now.time, size)?;
+    fn scene(&mut self, now: &Moment, what: For, (scene, within): (&Scene, Within), size: Size) -> Result<Canvas> {
+        let laid = self.lay(now, what, &scene.layers, within, None, 0)?;
+        let canvas = self.canvas(((what, 0), false), now.time, size, true)?;
         if !scene.filters.iter().any(|f| f.on) {
-            self.composer.paint(&canvas, now.project.canvas, layers(scene, &self.looks))?;
+            self.composer.paint(&canvas, now.project.canvas, laid.iter().filter_map(Laid::fill))?;
             return Ok(canvas);
         }
         // As large as it is, also for a small picture: filters count in pixels.
-        let full = self.canvas((what, true), now.time, now.project.canvas)?;
-        self.composer.paint(&full, now.project.canvas, layers(scene, &self.looks))?;
-        let done = self.filter(now, what, &scene.filters, full.picture)?;
+        let full = self.canvas(((what, 0), true), now.time, now.project.canvas, true)?;
+        self.composer.paint(&full, now.project.canvas, laid.iter().filter_map(Laid::fill))?;
+        let done = self.filter(now, (what, 0), &scene.filters, full.picture)?;
         let rect = now.project.whole().fitting(done.size.0 as f32, done.size.1 as f32);
         self.composer.paint(&canvas, now.project.canvas, std::iter::once((Fill::Picture(&done, WHOLE.rect), Turned { rect, degrees: 0.0 }, 1.0)))?;
         Ok(canvas)
     }
 
-    fn canvas(&mut self, what: (For, bool), time: i64, size: Size) -> Result<Canvas> {
+    fn canvas(&mut self, what: (What, bool), time: i64, size: Size, opaque: bool) -> Result<Canvas> {
         let (used, slot) = self.canvases.entry(what).or_default();
         *used = time;
-        fitted(&self.gpu, slot, size)
+        fitted(&self.gpu, slot, size, opaque)
     }
 
     /// Gives the picture to the encoders, each in its size; those of the same size share one.
@@ -393,7 +478,7 @@ impl Pool {
         if program.picture.size == size {
             composer.convert(&program.picture, &picture)?;
         } else {
-            let scaled = fitted(gpu, &mut self.scaled, size)?;
+            let scaled = fitted(gpu, &mut self.scaled, size, true)?;
             composer.scale(&program.picture, &scaled)?;
             composer.convert(&scaled.picture, &picture)?;
         }
@@ -402,20 +487,22 @@ impl Pool {
 }
 
 /// The canvas in `slot`, a new one if there is none of this size.
-fn fitted(gpu: &Gpu, slot: &mut Option<Canvas>, size: Size) -> Result<Canvas> {
-    if let Some(canvas) = slot.as_ref().filter(|c| c.picture.size == size) {
+fn fitted(gpu: &Gpu, slot: &mut Option<Canvas>, size: Size, opaque: bool) -> Result<Canvas> {
+    if let Some(canvas) = slot.as_ref().filter(|c| c.picture.size == size && c.picture.opaque == opaque) {
         return Ok(canvas.clone());
     }
-    let canvas = gpu.canvas(size)?;
+    let canvas = if opaque { gpu.canvas(size)? } else { gpu.sheet(size)? };
     *slot = Some(canvas.clone());
     Ok(canvas)
 }
 
-fn layers<'a>(scene: &'a Scene, looks: &'a HashMap<Id, Look>) -> impl Iterator<Item = (Fill<'a>, Turned, f32)> {
-    scene.layers.iter().filter(|l| l.visible).filter_map(|layer| match looks.get(&layer.input)? {
-        Look::Picture(picture) => Some((Fill::Picture(picture, layer.window(picture.size)), layer.drawn(Some(picture.size)), layer.opacity)),
-        Look::Plain(picture) => Some((Fill::Picture(picture, WHOLE.rect), layer.drawn(None), layer.opacity)),
-        Look::Color(rgb) => Some((Fill::Color(*rgb), layer.drawn(None), layer.opacity)),
-        Look::Nothing => None,
-    })
+impl Laid {
+    fn fill(&self) -> Option<(Fill<'_>, [Point; 4], f32)> {
+        let fill = match &self.look {
+            Look::Picture(picture) | Look::Plain(picture) => Fill::Picture(picture, self.part),
+            Look::Color(rgb, _) => Fill::Color(*rgb),
+            Look::Nothing => return None,
+        };
+        Some((fill, self.corners, self.seen))
+    }
 }

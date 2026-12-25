@@ -213,8 +213,6 @@ pub enum Icon {
     Text,
     Color,
     Settings,
-    Undo,
-    Redo,
     More,
     Folder,
     Warning,
@@ -225,6 +223,12 @@ pub enum Icon {
     Pause,
     Play,
     Application,
+    Media,
+    Slides,
+    Browser,
+    Scene,
+    Restart,
+    Stop,
     Split,
     Mark,
     Save,
@@ -319,12 +323,6 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             closed(&[(7.0, 0.0), (3.5, 6.1), (-3.5, 6.1), (-7.0, 0.0), (-3.5, -6.1), (3.5, -6.1)]);
             painter.circle_stroke(c, 2.6, stroke);
         }
-        Icon::Undo | Icon::Redo => {
-            let m = if icon == Icon::Undo { 1.0 } else { -1.0 };
-            line(&[(-3.0 * m, -6.0), (-6.5 * m, -2.5), (-3.0 * m, 1.0)]);
-            line(&[(-6.5 * m, -2.5), (3.0 * m, -2.5)]);
-            if icon == Icon::Undo { arc(3.0, 1.2, 3.7, -90.0, 90.0) } else { arc(-3.0, 1.2, 3.7, 90.0, 270.0) }
-        }
         Icon::More => (-1..=1).for_each(|n| _ = painter.circle_filled(p(n as f32 * 5.0, 0.0), 1.5, color)),
         Icon::Folder => closed(&[(-7.0, 5.5), (-7.0, -5.0), (-2.5, -5.0), (-0.5, -3.0), (7.0, -3.0), (7.0, 5.5)]),
         Icon::Warning => {
@@ -354,6 +352,31 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 frame(x, y, 5.0, 5.0);
             }
         }
+        Icon::Media => {
+            frame(-7.0, -5.5, 14.0, 11.0);
+            filled(&[(-2.2, -3.0), (3.2, 0.0), (-2.2, 3.0)]);
+        }
+        Icon::Slides => {
+            frame(-7.0, -3.5, 11.0, 9.5);
+            line(&[(-4.0, -6.0), (7.0, -6.0), (7.0, 3.0)]);
+        }
+        Icon::Browser => {
+            painter.circle_stroke(c, 6.5, stroke);
+            line(&[(-6.5, 0.0), (6.5, 0.0)]);
+            for side in [-1.0, 1.0] {
+                let edge = |n: i32| p(side * 3.0 * (std::f32::consts::PI * n as f32 / 12.0).sin(), -6.5 + 13.0 * n as f32 / 12.0);
+                painter.line((0..=12).map(edge).collect(), stroke);
+            }
+        }
+        Icon::Scene => {
+            frame(-7.0, -5.5, 14.0, 11.0);
+            frame(-4.0, -2.5, 6.0, 5.0);
+        }
+        Icon::Restart => {
+            filled(&[(6.0, -5.5), (6.0, 5.5), (-2.5, 0.0)]);
+            filled(&[(-6.0, -5.5), (-3.5, -5.5), (-3.5, 5.5), (-6.0, 5.5)]);
+        }
+        Icon::Stop => filled(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)]),
         Icon::Split => {
             closed(&[(-7.0, -4.5), (-3.0, -4.5), (-3.0, 4.5), (-7.0, 4.5)]);
             closed(&[(3.0, -4.5), (7.0, -4.5), (7.0, 4.5), (3.0, 4.5)]);

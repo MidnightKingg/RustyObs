@@ -1,6 +1,6 @@
 //! Draws layers on a canvas, and canvases for the encoders.
 
-use rusty_core::geometry::{Rect, Turned};
+use rusty_core::geometry::{Point, Rect, Turned};
 use rusty_core::project::Size;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -77,8 +77,9 @@ impl Composer {
         })
     }
 
-    /// Draws `layers`, the lowest first, on `canvas`, which shows a scene of the size `scene`.
-    pub fn paint<'a>(&self, canvas: &Canvas, scene: Size, layers: impl Iterator<Item = (Fill<'a>, Turned, f32)>) -> Result<()> {
+    /// Draws `layers`, the lowest first, on `canvas`, which shows a scene of the size `scene`. Each has its
+    /// corners there, top left first and on around it, and how much of it is seen.
+    pub fn paint<'a>(&self, canvas: &Canvas, scene: Size, layers: impl Iterator<Item = (Fill<'a>, impl Into<[Point; 4]>, f32)>) -> Result<()> {
         let _turn = self.gpu.turn();
         let context = self.gpu.context();
         self.aim(&canvas.target, canvas.picture.size, true);
@@ -87,7 +88,7 @@ impl Composer {
             context.PSSetShader(&self.layer, None);
         }
         for (fill, place, opacity) in layers {
-            let corners = place.corners().map(|(x, y)| [x / scene.0 as f32 * 2.0 - 1.0, 1.0 - y / scene.1 as f32 * 2.0]);
+            let corners = place.into().map(|(x, y)| [x / scene.0 as f32 * 2.0 - 1.0, 1.0 - y / scene.1 as f32 * 2.0]);
             let (part, mut draw) = match &fill {
                 Fill::Picture(picture, part) => {
                     unsafe { context.PSSetShaderResources(0, Some(&[Some(picture.view.clone())])) };

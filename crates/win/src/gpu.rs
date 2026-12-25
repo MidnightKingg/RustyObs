@@ -315,7 +315,7 @@ mod tests {
     fn the_processor_does_where_there_is_no_card() {
         let gpu = Gpu::on(None, D3D_DRIVER_TYPE_WARP).unwrap();
         let canvas = gpu.canvas((64, 36)).unwrap();
-        crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty()).unwrap();
+        crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty::<(crate::compose::Fill, rusty_core::geometry::Turned, f32)>()).unwrap();
         assert_eq!(gpu.read(&canvas).unwrap().len(), 64 * 36 * 4);
     }
 }

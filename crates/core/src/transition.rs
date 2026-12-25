@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::{Id, Input, Project, Scene};
+use crate::group::Within;
+use crate::project::{Id, Input, Project, Scene, Source};
 
 /// Where something moves to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -139,23 +140,32 @@ pub const LONGEST: u32 = 20_000;
 pub struct Shot {
     pub scene: Scene,
     pub inputs: Vec<Input>,
+    /// Those that are in it.
+    pub scenes: Vec<Scene>,
 }
 
 impl Shot {
     /// The scene with this number, or the one that is being edited.
     pub fn of(project: &Project, scene: Id) -> Self {
         let scene = project.scenes.iter().find(|s| s.id == scene).unwrap_or(project.scene()).clone();
-        let inputs = project.inputs.iter().filter(|i| scene.layers.iter().any(|l| l.input == i.id)).cloned().collect();
-        Self { scene, inputs }
+        let mut there = std::collections::HashSet::new();
+        project.within().each(&scene.layers, &mut |l| there.insert(l.input));
+        let inputs: Vec<Input> = project.inputs.iter().filter(|i| there.contains(&i.id)).cloned().collect();
+        let scenes = project.scenes.iter().filter(|s| inputs.iter().any(|i| i.source == Source::Scene { scene: s.id })).cloned().collect();
+        Self { scene, inputs, scenes }
+    }
+
+    pub fn within(&self) -> Within<'_> {
+        Within { inputs: &self.inputs, scenes: &self.scenes }
     }
 
     /// Nothing to see or to hear, except the sounds that are always heard.
     pub fn black() -> Self {
-        Self { scene: Scene::new(0, "Black".into()), inputs: Vec::new() }
+        Self { scene: Scene::new(0, "Black".into()), inputs: Vec::new(), scenes: Vec::new() }
     }
 
     fn hears(&self, input: &Input) -> f32 {
-        let there = input.global || self.scene.layers.iter().any(|l| l.visible && l.input == input.id);
+        let there = input.global || self.within().shows(&self.scene.layers, input.id);
         f32::from(u8::from(there))
     }
 }
@@ -264,7 +274,6 @@ impl Program {
 mod tests {
     use super::*;
     use crate::geometry::Rect;
-    use crate::project::Source;
 
     /// Two scenes with a sound each, and one that is always heard.
     fn two() -> (Project, Id, Id) {

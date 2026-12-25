@@ -2,6 +2,7 @@
 
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
 use rusty_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
+use rusty_core::group::Lens;
 use rusty_core::project::{Crop, Id, Layer, Project, Size};
 
 use super::{Desk, PREVIEW, PROGRAM, context_menu, show_picture};
@@ -40,6 +41,8 @@ pub(super) struct Drag {
     /// How it was, and where the mouse was then.
     start: Layer,
     from: Point,
+    /// Others that are moved along.
+    others: Vec<Layer>,
 }
 
 /// What is held down meanwhile.
@@ -150,21 +153,33 @@ fn cursor(handle: Handle, degrees: f32) -> CursorIcon {
     }
 }
 
-/// Where the canvas is in the window.
+/// Where the canvas is in the window, or what is in a group on it.
 #[derive(Clone, Copy)]
 struct Sight {
     rect: Rect,
     scale: f32,
+    lens: Option<Lens>,
 }
 
 impl Sight {
-    fn to(self, (x, y): Point) -> Pos2 {
+    fn to(self, at: Point) -> Pos2 {
+        let (x, y) = self.lens.map_or(at, |lens| lens.out(at));
         self.rect.min + vec2(x, y) * self.scale
     }
 
     fn from(self, at: Pos2) -> Point {
         let v = (at - self.rect.min) / self.scale;
-        (v.x, v.y)
+        self.lens.map_or((v.x, v.y), |lens| lens.back((v.x, v.y)))
+    }
+
+    /// How many pixels of the window one of the layer's is.
+    fn grain(self) -> f32 {
+        let (across, down) = self.lens.map_or((1.0, 1.0), |lens| lens.scale());
+        self.scale * (across * down).abs().sqrt()
+    }
+
+    fn degrees(self) -> f32 {
+        self.lens.map_or(0.0, |lens| lens.degrees())
     }
 
     fn stem(self, of: &Turned) -> (Pos2, Pos2) {
@@ -210,7 +225,7 @@ impl Desk {
         }
         let most = (size * scale + inner.size()) / 2.0 - vec2(40.0, 40.0);
         self.sight.pan = self.sight.pan.clamp(-most, most);
-        Sight { rect: Rect::from_center_size(inner.center() + self.sight.pan, size * scale), scale }
+        Sight { rect: Rect::from_center_size(inner.center() + self.sight.pan, size * scale), scale, lens: None }
     }
 
     pub(super) fn canvas(&mut self, ui: &mut Ui, room: Rect) {
@@ -247,12 +262,15 @@ impl Desk {
         if self.sight.locked {
             return;
         }
+        let painter = ui.painter_at(room);
+        let line = |layer: &Layer| Stroke::new(1.5, if layer.locked { tone().warn } else { ink(self.prefs.colors.chosen) });
+        for layer in self.also.iter().filter_map(|id| self.project.layer(*id)).filter(|l| l.visible && self.has_picture(l)) {
+            outline(&painter, self.on(sight, layer.id), &layer.drawn(self.size_of(layer)), line(layer));
+        }
         let Some(id) = self.chosen else { return };
         let Some(layer) = self.project.layer(id).filter(|l| l.visible && self.has_picture(l)) else { return };
-        let drawn = layer.drawn(self.size_of(layer));
-        let color = if layer.locked { tone().warn } else { ink(self.prefs.colors.chosen) };
-        let painter = ui.painter_at(room);
-        outline(&painter, sight, &drawn, Stroke::new(1.5, color));
+        let (drawn, sight, color) = (layer.drawn(self.size_of(layer)), self.on(sight, id), line(layer).color);
+        outline(&painter, sight, &drawn, line(layer));
         let corners = drawn.corners().map(|p| sight.to(p));
         for (side, cut) in [layer.crop.top, layer.crop.right, layer.crop.bottom, layer.crop.left].into_iter().enumerate() {
             if cut > 0 {
@@ -271,18 +289,33 @@ impl Desk {
         }
     }
 
-    /// How large the picture of a layer is, as the stage has it.
+    /// How large the picture of a layer is.
     pub(super) fn size_of(&self, layer: &Layer) -> Option<Size> {
-        self.view.sizes.get(&layer.input).copied()
+        super::picture_size(self.project.input(layer.input)?, self.project.canvas, &self.view.sizes)
     }
 
-    /// The topmost layer at a point that can be taken.
-    fn under(&self, at: Point) -> Option<Id> {
-        let layers = self.project.scene().layers.iter().rev();
-        layers.filter(|l| l.visible && !l.locked && self.has_picture(l)).find(|l| l.drawn(self.size_of(l)).contains(at)).map(|l| l.id)
+    /// How the canvas is seen by a layer: in a group, by its own measure.
+    fn on(&self, sight: Sight, layer: Id) -> Sight {
+        Sight { lens: self.project.lens(layer), ..sight }
+    }
+
+    /// The topmost of these layers that can be taken at a point.
+    fn topmost(&self, layers: &[Layer], at: Point) -> Option<Id> {
+        layers.iter().rev().filter(|l| l.visible && !l.locked && self.has_picture(l)).find(|l| l.drawn(self.size_of(l)).contains(at)).map(|l| l.id)
+    }
+
+    /// The topmost layer at a place that can be taken: a group is one, unless something in it is chosen, or
+    /// `inside` is asked for.
+    fn under(&self, sight: Sight, at: Pos2, inside: bool) -> Option<Id> {
+        let top = self.topmost(&self.project.scene().layers, sight.from(at))?;
+        let open = inside || self.chosen.and_then(|id| self.project.holder(id)).is_some_and(|h| h.id == top);
+        let group = self.project.layer(top).and_then(|l| self.project.group(l.input)).filter(|_| open);
+        let member = group.and_then(|g| self.topmost(&g.layers, self.on(sight, g.layers.first()?.id).from(at)));
+        member.or(Some(top))
     }
 
     fn grip(&self, sight: Sight, at: Pos2) -> Option<Grip> {
+        let sight = self.on(sight, self.chosen?);
         let layer = self.project.layer(self.chosen?).filter(|l| l.visible && !l.locked && self.has_picture(l))?;
         let drawn = layer.drawn(self.size_of(layer));
         if at.distance(sight.stem(&drawn).1) < 10.0 {
@@ -303,50 +336,73 @@ impl Desk {
         {
             let mut grip = self.grip(sight, at);
             if grip.is_none() {
-                self.chosen = self.under(sight.from(at));
+                let under = self.under(sight, at, false);
+                match under.filter(|id| self.also.contains(id)) {
+                    // One of those that are chosen already: all go along.
+                    Some(id) => {
+                        self.also.retain(|other| *other != id);
+                        self.also.extend(self.chosen.replace(id));
+                    }
+                    None => self.choose(under),
+                }
                 grip = self.chosen.map(|_| Grip::Body);
             }
             let layer = self.chosen.and_then(|id| self.project.layer(id)).cloned();
-            self.drag = grip.zip(layer).map(|(grip, start)| Drag { layer: start.id, grip, start, from: sight.from(at) });
+            let beside = |l: &&Layer| !l.locked && self.also.contains(&l.id);
+            let others = layer.iter().flat_map(|l| self.project.beside(l.id).iter().filter(beside)).cloned().collect();
+            self.drag = grip.zip(layer).map(|(grip, start)| Drag { layer: start.id, grip, from: self.on(sight, start.id).from(at), start, others });
         }
         let mouse = response.interact_pointer_pos().or(response.hover_pos());
         if response.clicked() || response.secondary_clicked() {
             let grip = mouse.and_then(|at| self.grip(sight, at));
-            if !matches!(grip, Some(Grip::Side(_) | Grip::Turn)) {
-                self.chosen = mouse.and_then(|at| self.under(sight.from(at)));
+            let under = mouse.and_then(|at| self.under(sight, at, false));
+            if response.clicked() && ui.input(|i| i.modifiers.command) {
+                under.into_iter().for_each(|id| self.also_choose(id));
+            } else if !matches!(grip, Some(Grip::Side(_) | Grip::Turn)) && !(response.secondary_clicked() && under.is_some_and(|id| self.is_chosen(id))) {
+                self.choose(under);
             }
+        }
+        if response.double_clicked() {
+            let inside = mouse.and_then(|at| self.under(sight, at, true));
+            self.choose(inside);
         }
         if !response.dragged() {
             self.drag = None;
             let Some(at) = response.hover_pos() else { return };
             let degrees = self.chosen.and_then(|id| self.project.layer(id)).map_or(0.0, |l| l.degrees);
             match self.grip(sight, at) {
-                Some(Grip::Side(handle)) => ui.set_cursor_icon(cursor(handle, degrees)),
+                Some(Grip::Side(handle)) => ui.set_cursor_icon(cursor(handle, degrees + self.on(sight, self.chosen.unwrap_or(0)).degrees())),
                 Some(Grip::Turn) => ui.set_cursor_icon(CursorIcon::Grab),
                 Some(Grip::Body) => ui.set_cursor_icon(CursorIcon::Move),
                 None => {
-                    if let Some(layer) = self.under(sight.from(at)).and_then(|id| self.project.layer(id)) {
-                        outline(&ui.painter_at(response.rect), sight, &layer.drawn(self.size_of(layer)), Stroke::new(1.0, ink(self.prefs.colors.over)));
+                    if let Some(layer) = self.under(sight, at, false).and_then(|id| self.project.layer(id)) {
+                        outline(&ui.painter_at(response.rect), self.on(sight, layer.id), &layer.drawn(self.size_of(layer)), Stroke::new(1.0, ink(self.prefs.colors.over)));
                     }
                 }
             }
             return;
         }
         let (Some(drag), Some(at)) = (&self.drag, mouse) else { return };
+        let sight = self.on(sight, drag.layer);
         let held = ui.input(|i| Held { free: i.modifiers.shift, cut: i.modifiers.alt, loose: i.modifiers.ctrl || !self.prefs.snap.on });
-        let (across, down) = lines(&self.project, drag.layer, self.prefs.snap, |l| self.size_of(l));
-        let (new, hits) = dragged(drag, sight.from(at), self.size_of(&drag.start), (&across, &down), self.prefs.snap.reach / sight.scale, held);
+        let (across, down) = lines(&self.project, &self.all_chosen(), self.prefs.snap, |l| self.size_of(l));
+        let (new, hits) = dragged(drag, sight.from(at), self.size_of(&drag.start), (&across, &down), self.prefs.snap.reach / sight.grain(), held);
         ui.set_cursor_icon(match drag.grip {
-            Grip::Side(handle) => cursor(handle, new.degrees),
+            Grip::Side(handle) => cursor(handle, new.degrees + sight.degrees()),
             Grip::Turn => CursorIcon::Grabbing,
             Grip::Body => CursorIcon::Move,
         });
-        let line = Stroke::new(1.0, SNAPPED);
-        if let Some(x) = hits.0 {
-            ui.painter().vline(sight.to((x, 0.0)).x, sight.rect.y_range(), line);
+        // Far enough to reach over all of the canvas, also in a group.
+        const FAR: f32 = 50_000.0;
+        let ends = [hits.0.map(|x| [(x, -FAR), (x, FAR)]), hits.1.map(|y| [(-FAR, y), (FAR, y)])];
+        for ends in ends.into_iter().flatten() {
+            ui.painter_at(sight.rect.intersect(ui.clip_rect())).line_segment(ends.map(|p| sight.to(p)), Stroke::new(1.0, SNAPPED));
         }
-        if let Some(y) = hits.1 {
-            ui.painter().hline(sight.rect.x_range(), sight.to((0.0, y)).y, line);
+        let (dx, dy) = (new.place.x - drag.start.place.x, new.place.y - drag.start.place.y);
+        for other in drag.others.iter().filter(|_| drag.grip == Grip::Body) {
+            if let Some(layer) = self.project.layer_mut(other.id) {
+                (layer.place.x, layer.place.y) = (other.place.x + dx, other.place.y + dy);
+            }
         }
         if let Some(layer) = self.project.layer_mut(new.id) {
             *layer = new;
@@ -354,9 +410,12 @@ impl Desk {
     }
 }
 
-/// The edges that the other layers of the scene have, and the canvas.
-fn lines(project: &Project, but: Id, to: Snap, size_of: impl Fn(&Layer) -> Option<Size>) -> (Vec<f32>, Vec<f32>) {
-    let others: Vec<Room> = project.scene().layers.iter().filter(|l| to.sources && l.id != but && l.visible && project.input(l.input).is_some_and(|i| !i.source.is_sound())).map(|l| l.drawn(size_of(l)).bounds()).collect();
+/// The edges that the layers beside those that are moved have, and the canvas. A group has no edges for what
+/// is in it: it goes along with that.
+fn lines(project: &Project, moved: &[Id], to: Snap, size_of: impl Fn(&Layer) -> Option<Size>) -> (Vec<f32>, Vec<f32>) {
+    let first = moved.first().copied().unwrap_or(0);
+    let to = Snap { edges: to.edges && project.holder(first).is_none(), centre: to.centre && project.holder(first).is_none(), ..to };
+    let others: Vec<Room> = project.beside(first).iter().filter(|l| to.sources && !moved.contains(&l.id) && l.visible && project.input(l.input).is_some_and(|i| !i.source.is_sound())).map(|l| l.drawn(size_of(l)).bounds()).collect();
     let (w, h) = (project.canvas.0 as f32, project.canvas.1 as f32);
     (guides(w, to.edges, to.centre, others.iter().map(|b| (b.x, b.w))), guides(h, to.edges, to.centre, others.iter().map(|b| (b.y, b.h))))
 }
@@ -378,13 +437,13 @@ mod tests {
 
     fn drag(grip: Grip) -> Drag {
         let mut project = Project::new((1920, 1080));
-        let id = project.add_input(rusty_core::project::Source::Color { rgb: [0; 3] }, Room::new(100.0, 100.0, 800.0, 400.0));
+        let id = project.add_input(rusty_core::project::Source::Color { rgb: [0; 3], seen: 1.0 }, Room::new(100.0, 100.0, 800.0, 400.0));
         let start = project.layer(id).unwrap().clone();
         let from = match grip {
             Grip::Side(handle) => handle.on(&start.drawn(PICTURE)),
             _ => start.place.centre(),
         };
-        Drag { layer: id, grip, start, from }
+        Drag { layer: id, grip, start, from, others: Vec::new() }
     }
 
     fn at(drag: &Drag, dx: f32, dy: f32, held: Held) -> (Layer, Hits) {

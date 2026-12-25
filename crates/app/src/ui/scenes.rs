@@ -55,7 +55,7 @@ impl Desk {
     /// Adds one, and its name can be typed at once.
     fn add_scene(&mut self) {
         let id = self.project.add_scene();
-        self.chosen = None;
+        self.choose(None);
         let name = self.project.scene().name.clone();
         self.rename(Named::Scene(id), &name);
     }
@@ -115,7 +115,7 @@ impl Desk {
             }
             if ui.button("Duplicate").clicked() {
                 self.project.duplicate_scene(id);
-                self.chosen = None;
+                self.choose(None);
             }
             if ui.add_enabled(self.project.scenes.len() > 1, egui::Button::new("Remove")).clicked() {
                 self.project.remove_scene(id);

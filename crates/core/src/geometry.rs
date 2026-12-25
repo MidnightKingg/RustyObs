@@ -42,6 +42,12 @@ pub struct Turned {
     pub degrees: f32,
 }
 
+impl From<Turned> for [Point; 4] {
+    fn from(of: Turned) -> Self {
+        of.corners()
+    }
+}
+
 impl Turned {
     /// The directions of its width and of its height.
     fn axes(&self) -> (Point, Point) {
@@ -55,6 +61,14 @@ impl Turned {
         let (cx, cy) = self.rect.centre();
         let (a, b) = ((u - 0.5) * self.rect.w, (v - 0.5) * self.rect.h);
         (cx + ux * a + vx * b, cy + uy * a + vy * b)
+    }
+
+    /// How far along its sides a point is: the other way round.
+    pub fn along(&self, p: Point) -> Point {
+        let ((ux, uy), (vx, vy)) = self.axes();
+        let (cx, cy) = self.rect.centre();
+        let (dx, dy) = (p.0 - cx, p.1 - cy);
+        ((dx * ux + dy * uy) / self.rect.w + 0.5, (dx * vx + dy * vy) / self.rect.h + 0.5)
     }
 
     /// Top left, top right, bottom right, bottom left.

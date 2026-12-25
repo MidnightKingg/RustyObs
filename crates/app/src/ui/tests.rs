@@ -285,7 +285,7 @@ fn a_text_is_added_moved_and_taken_back() {
 #[test]
 fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, Some(id));
@@ -308,8 +308,8 @@ fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
 #[test]
 fn a_locked_or_hidden_one_is_not_taken_on_the_canvas() {
     let mut project = quiet_project();
-    let low = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
-    let high = project.add_input(Source::Color { rgb: [200, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let low = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, project.whole());
+    let high = project.add_input(Source::Color { rgb: [200, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     assert_eq!(s.desk.chosen, Some(high));
@@ -365,7 +365,7 @@ fn going_live_with_nothing_set_up_leads_to_the_settings() {
 #[test]
 fn closing_asks_while_something_is_recorded() {
     let mut project = quiet_project();
-    project.add_input(Source::Color { rgb: [60, 120, 90] }, project.whole());
+    project.add_input(Source::Color { rgb: [60, 120, 90], seen: 1.0 }, project.whole());
     let settings = folder();
     let films = settings.folder.clone();
     let mut s = Stand::new(project, settings);
@@ -417,7 +417,7 @@ fn a_double_click_does_not_undo_what_the_first_click_did() {
 #[test]
 fn hotkeys_are_chosen_and_do_what_they_say() {
     let mut project = quiet_project();
-    let layer = project.add_input(Source::Color { rgb: [60, 120, 90] }, project.whole());
+    let layer = project.add_input(Source::Color { rgb: [60, 120, 90], seen: 1.0 }, project.whole());
     let second = project.add_scene();
     project.current = 1;
     let mut s = Stand::new(project, folder());
@@ -560,7 +560,7 @@ fn sounds_have_tracks_and_more_in_one_window() {
 #[test]
 fn undo_leaves_the_size_of_the_canvas_alone_while_something_runs() {
     let mut project = quiet_project();
-    project.add_input(Source::Color { rgb: [60, 120, 90] }, project.whole());
+    project.add_input(Source::Color { rgb: [60, 120, 90], seen: 1.0 }, project.whole());
     let mut s = Stand::new(project, folder());
     s.desk.project.resize((1080, 1920));
     s.wait(3);
@@ -611,7 +611,7 @@ fn undo_goes_back_one_step_and_keeps_the_scene_that_is_on() {
 #[test]
 fn a_key_that_is_held_is_one_step() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     for n in 0..20 {
@@ -669,7 +669,7 @@ fn a_crop_outlasts_a_smaller_picture() {
 #[test]
 fn escape_leaves_only_what_is_in_front() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, project.whole());
     let mut s = Stand::new(project, folder());
     s.press(s.on_canvas(300.0, 200.0));
     s.click("Edit");
@@ -689,7 +689,7 @@ fn escape_leaves_only_what_is_in_front() {
 #[test]
 fn the_keyboard_is_enough() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     project.add_scene();
     project.current = 1;
     let mut s = Stand::new(project, folder());
@@ -752,7 +752,7 @@ fn cancelling_what_is_new_takes_it_away_and_otherwise_restores_it() {
 #[test]
 fn one_that_is_there_is_added_to_another_scene_and_copied_and_pasted() {
     let mut project = quiet_project();
-    project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     project.add_scene();
     let mut s = Stand::new(project, folder());
     s.click("Add Source");
@@ -771,7 +771,7 @@ fn one_that_is_there_is_added_to_another_scene_and_copied_and_pasted() {
 #[test]
 fn a_new_profile_and_a_new_collection_leave_the_others_as_they_are() {
     let mut project = quiet_project();
-    project.add_input(Source::Color { rgb: [90, 90, 90] }, project.whole());
+    project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, project.whole());
     let mut s = Stand::new(project, folder());
     s.desk.settings.stream.rate = 4321;
     for (menu, name) in [("Scene Collection", "Talk"), ("Profile", "Slow")] {
@@ -829,7 +829,7 @@ fn a_dock_that_is_hidden_comes_back_from_the_menu() {
 #[test]
 fn a_locked_preview_moves_nothing_and_zoom_keeps_what_is_under_the_mouse() {
     let mut project = quiet_project();
-    let id = project.add_input(Source::Color { rgb: [90, 90, 90] }, Room::new(100.0, 100.0, 400.0, 300.0));
+    let id = project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, Room::new(100.0, 100.0, 400.0, 300.0));
     let mut s = Stand::new(project, folder());
     s.desk.sight.locked = true;
     s.drag(s.on_canvas(300.0, 200.0), s.on_canvas(700.0, 500.0));
@@ -865,9 +865,9 @@ fn stopping_asks_when_that_is_wanted() {
 fn red_and_blue() -> Project {
     let mut p = quiet_project();
     let first = p.current;
-    p.add_input(Source::Color { rgb: [200, 0, 0] }, p.whole());
+    p.add_input(Source::Color { rgb: [200, 0, 0], seen: 1.0 }, p.whole());
     p.add_scene();
-    p.add_input(Source::Color { rgb: [0, 0, 200] }, p.whole());
+    p.add_input(Source::Color { rgb: [0, 0, 200], seen: 1.0 }, p.whole());
     p.current = first;
     p
 }
@@ -965,7 +965,7 @@ fn in_the_studio_mode_viewers_see_nothing_before_a_transition() {
     assert!(s.desk.project.input(input).is_some());
     // Without a copy, it changes at once.
     s.desk.prefs.studio.apart = false;
-    s.desk.project.input_mut(input).unwrap().source = Source::Color { rgb: [0, 200, 0] };
+    s.desk.project.input_mut(input).unwrap().source = Source::Color { rgb: [0, 200, 0], seen: 1.0 };
     s.sees([0, 200, 0]);
     s.click("Fade to Black (300 ms)");
     s.sees([0; 3]);
@@ -1087,6 +1087,239 @@ fn a_platform_that_refuses_is_told_about_while_the_others_go_on() {
     assert!(!s.desk.closed() && s.desk.dialogs.sure.is_none());
 }
 
+/// Four squares in a row, 200 wide, each in its own colour: the first is at the bottom.
+fn squares() -> (Project, [Id; 4]) {
+    let mut p = quiet_project();
+    let colors = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 200, 0]];
+    let ids = std::array::from_fn(|n| {
+        let id = p.add_input(Source::Color { rgb: colors[n], seen: 1.0 }, Room::new(100.0 + 400.0 * n as f32, 400.0, 200.0, 200.0));
+        let input = p.layer(id).unwrap().input;
+        p.rename_input(input, ["Red", "Green", "Blue", "Yellow"][n]);
+        id
+    });
+    (p, ids)
+}
+
+impl Stand {
+    fn row(&self, name: &str) -> Pos2 {
+        self.near(name, Pos2::new(230.0, 600.0))
+    }
+
+    fn click_with(&mut self, modifiers: Modifiers, pos: Pos2) {
+        self.modifiers = Modifiers { command: modifiers.ctrl, ..modifiers };
+        self.press(pos);
+        self.modifiers = Modifiers::NONE;
+        self.wait(1);
+    }
+
+    /// The colour viewers see at a point of the canvas.
+    fn at_point(&self, x: u32, y: u32) -> [u8; 3] {
+        let picture = self.desk.studio.view().program.unwrap();
+        let canvas = self.gpu.canvas(self.desk.project.canvas).unwrap();
+        rusty_win::compose::Composer::new(&self.gpu).unwrap().scale(&picture, &canvas).unwrap();
+        let pixels = self.gpu.read(&canvas).unwrap();
+        let p = &pixels[(y * self.desk.project.canvas.0 + x) as usize * 4..];
+        [p[2], p[1], p[0]]
+    }
+
+    fn sees_at(&mut self, x: u32, y: u32, rgb: [u8; 3]) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.at_point(x, y).iter().zip(rgb).any(|(a, b)| a.abs_diff(b) > 2) {
+            assert!(Instant::now() < until, "at {x}, {y} viewers see {:?} and not {rgb:?}", self.at_point(x, y));
+            self.wait(1);
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.desk.rows().iter().map(|r| format!("{}{}", if r.holder.is_some() { "- " } else { "" }, self.desk.project.input(r.layer.input).unwrap().name)).collect()
+    }
+}
+
+const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
+
+#[test]
+fn sources_are_grouped_moved_and_ungrouped() {
+    let (project, [red, green, blue, yellow]) = squares();
+    let mut s = Stand::new(project, folder());
+    assert_eq!(s.names(), ["Yellow", "Blue", "Green", "Red"]);
+    s.click_with(Modifiers::NONE, s.row("Green"));
+    s.click_with(Modifiers::CTRL, s.row("Red"));
+    assert!(s.desk.is_chosen(red) && s.desk.is_chosen(green) && !s.desk.is_chosen(blue));
+    let at = s.row("Red");
+    s.button(at, PointerButton::Secondary, true);
+    s.button(at, PointerButton::Secondary, false);
+    s.wait(2);
+    s.click("Group Selected Items");
+    let group = s.desk.chosen.unwrap();
+    assert_eq!(s.names(), ["Yellow", "Blue", "Group", "- Green", "- Red"]);
+    let place = s.desk.project.layer(group).unwrap().place;
+    let off = [place.x - 100.0, place.y - 400.0, place.w - 600.0, place.h - 200.0];
+    assert!(off.iter().all(|o| o.abs() < 0.01), "around what is in it: {place:?}");
+    s.sees_at(200, 500, [200, 0, 0]);
+    s.sees_at(600, 500, [0, 200, 0]);
+    // The group goes as a whole.
+    s.drag(s.on_canvas(200.0, 500.0), s.on_canvas(200.0, 800.0));
+    s.sees_at(200, 500, [0; 3]);
+    let y = s.desk.project.layer(group).unwrap().place.centre().1 as u32;
+    assert!((790..810).contains(&y), "{y}");
+    s.sees_at(200, y, [200, 0, 0]);
+    s.sees_at(600, y, [0, 200, 0]);
+    // A double click takes one that is in it, and the group is as large as what it holds.
+    let middle = s.on_canvas(600.0, y as f32);
+    for _ in 0..2 {
+        s.button(middle, PointerButton::Primary, true);
+        s.button(middle, PointerButton::Primary, false);
+    }
+    s.wait(2);
+    assert_eq!(s.desk.chosen, Some(green));
+    s.drag(middle, s.on_canvas(900.0, y as f32));
+    s.sees_at(900, y, [0, 200, 0]);
+    s.sees_at(200, y, [200, 0, 0]);
+    s.wait(5);
+    let place = s.desk.project.layer(group).unwrap().place;
+    assert!((place.x - 100.0).abs() < 0.5 && (place.w - 900.0).abs() < 12.0, "{place:?}");
+    // Folded, only the group is there.
+    s.click("Fold Group");
+    assert_eq!(s.names(), ["Yellow", "Blue", "Group"]);
+    s.click("Unfold Group");
+    s.click_with(Modifiers::NONE, s.row("Group"));
+    let at = s.row("Group");
+    s.button(at, PointerButton::Secondary, true);
+    s.button(at, PointerButton::Secondary, false);
+    s.wait(2);
+    s.click("Ungroup");
+    assert_eq!(s.names(), ["Yellow", "Blue", "Green", "Red"]);
+    s.sees_at(900, y, [0, 200, 0]);
+    // All that are chosen are taken away together, and come back together.
+    s.click_with(Modifiers::NONE, s.row("Yellow"));
+    s.click_with(SHIFT, s.row("Green"));
+    s.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(s.names(), ["Red"]);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.names(), ["Yellow", "Blue", "Green", "Red"]);
+    assert!(s.desk.project.layer(yellow).is_some());
+}
+
+#[test]
+fn sources_are_dragged_in_the_list_and_into_groups() {
+    let (mut project, [red, green, _, _]) = squares();
+    let group = project.make_group(&[red, green]);
+    let mut s = Stand::new(project, folder());
+    assert_eq!(s.names(), ["Yellow", "Blue", "Group", "- Green", "- Red"]);
+    // Between two of them.
+    s.drag(s.row("Yellow"), s.row("Group") - vec2(0.0, 12.0));
+    assert_eq!(s.names(), ["Blue", "Yellow", "Group", "- Green", "- Red"]);
+    // Onto the group, and between what is in it.
+    s.drag(s.row("Yellow"), s.row("Group"));
+    assert_eq!(s.names(), ["Blue", "Group", "- Yellow", "- Green", "- Red"]);
+    s.sees_at(1400, 500, [200, 200, 0]);
+    s.drag(s.row("Blue"), s.row("Red") - vec2(0.0, 12.0));
+    assert_eq!(s.names(), ["Group", "- Yellow", "- Green", "- Blue", "- Red"]);
+    s.sees_at(1000, 500, [0, 0, 200]);
+    // Out again, below the group: at the left.
+    let below = s.row("Red") + vec2(0.0, 14.0);
+    s.drag(s.row("Green"), Pos2::new(190.0, below.y));
+    assert_eq!(s.names(), ["Group", "- Yellow", "- Blue", "- Red", "Green"]);
+    s.sees_at(600, 500, [0, 200, 0]);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(s.names(), ["Group", "- Yellow", "- Green", "- Blue", "- Red"]);
+    assert_eq!(s.desk.project.holder(green).map(|h| h.id), Some(group));
+}
+
+/// A group is drawn straight onto the canvas, or first by itself if it has a filter: that looks the same.
+#[test]
+fn a_group_that_is_turned_and_filtered_is_where_it_was() {
+    let (mut project, [red, green, blue, yellow]) = squares();
+    [blue, yellow].iter().for_each(|id| project.remove_layer(*id));
+    let group = project.make_group(&[red, green]);
+    let mut s = Stand::new(project, folder());
+    let layer = s.desk.project.layer_mut(group).unwrap();
+    (layer.place, layer.degrees, layer.stretch) = (Room::new(500.0, 440.0, 900.0, 200.0), 90.0, true);
+    let input = layer.input;
+    // The first was at the left: it is at the top now.
+    let whole = [(950, 160, [200, 0, 0]), (950, 540, [0; 3]), (950, 900, [0, 200, 0]), (600, 540, [0; 3])];
+    whole.iter().for_each(|(x, y, rgb)| s.sees_at(*x, *y, *rgb));
+    s.desk.project.add_filter(input, "", Kind::Color { gamma: 0.0, contrast: 0.0, brightness: 0.0, saturation: 0.0, hue: 0.0, opacity: 0.5, multiply: [255; 3], add: [0; 3] });
+    whole.iter().for_each(|(x, y, rgb)| s.sees_at(*x, *y, rgb.map(|c| c / 2)));
+    // What is cropped away is gone: here all of the first.
+    s.desk.project.layer_mut(group).unwrap().crop.left = 300;
+    s.wait(10);
+    let seen: Vec<_> = (0..1080).step_by(20).map(|y| s.at_point(950, y)).filter(|c| c[0] > 20).collect();
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// The letters of a text stay as large as they are when its file says something else.
+#[test]
+fn a_text_from_a_file_grows_with_what_it_says() {
+    let file = std::env::temp_dir().join(format!("rustyobs-says-{}.txt", std::process::id()));
+    std::fs::write(&file, "One").unwrap();
+    let mut s = Stand::new(quiet_project(), folder());
+    let id = s.add("Text");
+    let input = s.desk.project.layer(id).unwrap().input;
+    s.desk.change_text(input, file.clone());
+    s.until("it is read", |d| matches!(&d.project.input(input).unwrap().source, Source::Text(t) if t.sized.is_some()));
+    s.wait(5);
+    let before = s.desk.project.layer(id).unwrap().place;
+    std::fs::write(&file, "One and two and three").unwrap();
+    s.until("it is longer", |d| d.project.layer(id).unwrap().place.w > before.w * 3.0);
+    let after = s.desk.project.layer(id).unwrap().place;
+    std::fs::remove_file(&file).unwrap();
+    assert!((after.h - before.h).abs() < 0.1 && (after.x - before.x).abs() < 0.1, "{before:?} {after:?}");
+    // This is nothing the user did.
+    s.wait(3);
+    s.key(Key::Z, Modifiers::CTRL);
+    assert!(matches!(&s.desk.project.input(input).unwrap().source, Source::Text(t) if t.file.is_none()), "only the file is taken back");
+}
+
+#[test]
+fn viewers_see_a_scene_in_a_scene_as_it_was() {
+    let (mut project, [red, green, _, _]) = squares();
+    let inner = project.current;
+    let group = project.make_group(&[red, green]);
+    project.add_scene();
+    let outer = project.current;
+    project.add_input(Source::Scene { scene: inner }, project.whole());
+    let mut s = Stand::new(project, folder());
+    s.sees_at(200, 500, [200, 0, 0]);
+    s.click("Studio Mode");
+    s.desk.project.current = inner;
+    s.wait(3);
+    // One in the group is moved away, and the group is hidden.
+    s.desk.project.layer_mut(red).unwrap().visible = false;
+    s.desk.project.layer_mut(group).unwrap().visible = false;
+    s.wait(20);
+    s.sees_at(200, 500, [200, 0, 0]);
+    s.sees_at(600, 500, [0, 200, 0]);
+    s.desk.project.current = outer;
+    s.wait(3);
+    s.click("Transition");
+    s.until("it is over", |d| d.program.passing.is_none());
+    s.sees_at(600, 500, [0; 3]);
+    s.sees_at(1000, 500, [0, 0, 200]);
+}
+
+#[test]
+fn a_scene_is_shown_in_another_one() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    let second = s.desk.project.scenes[1].id;
+    s.click("Add Source");
+    s.press(s.near("Scene", s.at("Group")));
+    assert!(s.find("Existing Scene").is_none(), "a scene is never in itself");
+    s.click("Existing Scene 2");
+    s.click("Add");
+    s.sees(BLUE);
+    assert_eq!(s.names(), ["Scene 2", "Color Source"]);
+    // It is that scene itself, not a copy.
+    s.desk.project.scenes[1].layers.clear();
+    s.sees(RED);
+    // Now the other one cannot show this one.
+    s.click_with(Modifiers::NONE, s.near("Scene 2", Pos2::new(80.0, 600.0)));
+    assert_eq!(s.desk.project.current, second);
+    s.click("Add Source");
+    s.press(s.near("Scene", s.at("Group")));
+    assert!(s.find("Existing Scene").is_none() && s.find("Existing Scene 2").is_none());
+}
+
 /// A scene that shows something without showing anybody's screen.
 fn demo() -> Project {
     let mut p = quiet_project();
@@ -1094,17 +1327,17 @@ fn demo() -> Project {
     std::fs::write(&file, sunset(960, 540)).unwrap();
     let text = |text: &str, size: f32, bold: bool| Source::Text(Text { text: text.into(), size, bold, rgb: [0xEC, 0xE6, 0xD6], ..Text::default() });
     p.add_input(Source::Picture { file: file.clone() }, p.whole());
-    p.add_input(Source::Color { rgb: [0x1F, 0x2E, 0x2C] }, Room::new(0.0, 860.0, 1920.0, 220.0));
+    p.add_input(Source::Color { rgb: [0x1F, 0x2E, 0x2C], seen: 1.0 }, Room::new(0.0, 860.0, 1920.0, 220.0));
     p.add_input(text("Starting soon", 140.0, true), Room::new(90.0, 870.0, 900.0, 186.0));
     p.rename_scene(1, "Starting soon");
     p.add_scene();
     p.rename_scene(p.current, "Game");
-    p.add_input(Source::Color { rgb: [0x24, 0x3B, 0x53] }, p.whole());
-    p.add_input(Source::Color { rgb: [0x6F, 0xB8, 0xA2] }, Room::new(1330.0, 700.0, 540.0, 320.0));
+    p.add_input(Source::Color { rgb: [0x24, 0x3B, 0x53], seen: 1.0 }, p.whole());
+    p.add_input(Source::Color { rgb: [0x6F, 0xB8, 0xA2], seen: 1.0 }, Room::new(1330.0, 700.0, 540.0, 320.0));
     p.add_input(text("Round 3", 90.0, true), Room::new(60.0, 40.0, 330.0, 120.0));
     p.add_scene();
     p.rename_scene(p.current, "Back in a minute");
-    p.add_input(Source::Color { rgb: [0xC9, 0x56, 0x2B] }, p.whole());
+    p.add_input(Source::Color { rgb: [0xC9, 0x56, 0x2B], seen: 1.0 }, p.whole());
     p.add_input(text("Back in a minute", 160.0, true), Room::new(330.0, 430.0, 1260.0, 213.0));
     p.current = 1;
     p
@@ -1167,8 +1400,25 @@ fn pictures_of_the_window() {
     s.click("Cancel");
     s.click("Source Properties");
     s.wait(10);
+    for part in ["Outline", "Gradient"] {
+        s.click(part);
+    }
+    s.wait(20);
     s.frame(Some(&to.join("properties.ppm")));
-    s.click("OK");
+    s.click("Cancel");
+    let layers: Vec<Id> = s.desk.project.scene().layers.iter().skip(1).map(|l| l.id).collect();
+    let before = s.desk.project.clone();
+    let group = s.desk.project.make_group(&layers);
+    s.desk.choose(Some(group));
+    s.wait(10);
+    s.click("Add Source");
+    s.press(s.near("Scene", s.at("Group")));
+    s.wait(10);
+    s.frame(Some(&to.join("group.ppm")));
+    s.click("Cancel");
+    s.desk.project = before;
+    s.desk.choose(layers.last().copied());
+    s.wait(3);
     let chosen = s.desk.chosen.unwrap();
     s.desk.edit_transform(chosen);
     s.wait(10);

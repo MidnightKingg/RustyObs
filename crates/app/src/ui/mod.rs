@@ -28,7 +28,7 @@ use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::filter::{Filter, Kind};
 use rusty_core::keys::{Act, Combo};
-use rusty_core::project::{History, Id, Input, Layer, Project, Source};
+use rusty_core::project::{History, Id, Input, Layer, Project, Size, Source};
 use rusty_core::transition::Program;
 use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
@@ -55,6 +55,7 @@ pub use docks::Layout;
 /// What a file is asked for.
 enum Purpose {
     PictureOf(Id),
+    TextOf(Id),
     /// Of what the filter is, and which one.
     FilterFile(Id, Id),
     Folder,
@@ -102,6 +103,10 @@ pub struct Desk {
     saver: Saver,
     window: isize,
     chosen: Option<Id>,
+    /// Others that are chosen with it.
+    also: Vec<Id>,
+    /// The layers of groups whose insides are not in the list.
+    folded: std::collections::HashSet<Id>,
     copied: Option<(Layer, Input)>,
     copied_filters: Vec<Filter>,
     /// What viewers see.
@@ -181,6 +186,8 @@ impl Desk {
             saver: Saver::new(home),
             window,
             chosen: None,
+            also: Vec::new(),
+            folded: Default::default(),
             copied: None,
             copied_place: None,
             sight: Default::default(),
@@ -353,7 +360,7 @@ impl Desk {
         }
         let Some(id) = self.chosen else { return };
         if pressed(Modifiers::NONE, Key::Escape) {
-            self.chosen = None;
+            self.choose(None);
         }
         for (modifiers, key, order) in menus::ORDER_KEYS {
             if pressed(modifiers, key) {
@@ -365,12 +372,12 @@ impl Desk {
             return;
         }
         if pressed(Modifiers::NONE, Key::Delete) {
-            self.remove_layer(id);
+            self.remove_chosen();
             return;
         }
         for (key, change) in menus::CHANGE_KEYS {
             if pressed(Modifiers::CTRL, key) {
-                self.change(id, change);
+                self.change_all(change);
             }
         }
         if pressed(Modifiers::CTRL, Key::E) {
@@ -383,9 +390,11 @@ impl Desk {
             [(Modifiers::SHIFT, 10.0), (Modifiers::NONE, 1.0)].map(|(held, far)| far * (f32::from(pressed(held, forth)) - f32::from(pressed(held, back)))).iter().sum::<f32>()
         };
         let (dx, dy) = (way(Key::ArrowLeft, Key::ArrowRight), way(Key::ArrowUp, Key::ArrowDown));
-        if let Some(layer) = self.project.layer_mut(id) {
-            layer.place.x += dx;
-            layer.place.y += dy;
+        for id in self.all_chosen() {
+            if let Some(layer) = self.project.layer_mut(id).filter(|l| !l.locked) {
+                layer.place.x += dx;
+                layer.place.y += dy;
+            }
         }
     }
 
@@ -398,14 +407,51 @@ impl Desk {
 
     /// `anew`: as a source of its own, and not the same one once more.
     fn paste(&mut self, anew: bool) {
-        if let Some((layer, input)) = &self.copied {
-            self.chosen = Some(self.project.paste(layer, input, anew));
+        if let Some((layer, input)) = self.copied.clone() {
+            match self.project.paste(&layer, &input, anew) {
+                Some(id) => self.choose(Some(id)),
+                None => self.notice(format!("\"{}\" cannot be in this scene: it shows the scene itself.", input.name)),
+            }
         }
+    }
+
+    fn choose(&mut self, layer: Option<Id>) {
+        self.chosen = layer;
+        self.also.clear();
+    }
+
+    /// Chooses one more, or no longer if it was chosen.
+    fn also_choose(&mut self, layer: Id) {
+        if self.chosen == Some(layer) {
+            self.chosen = self.also.pop();
+        } else if let Some(at) = self.also.iter().position(|id| *id == layer) {
+            self.also.remove(at);
+        } else {
+            self.also.extend(self.chosen.replace(layer));
+        }
+    }
+
+    fn is_chosen(&self, layer: Id) -> bool {
+        self.chosen == Some(layer) || self.also.contains(&layer)
+    }
+
+    fn all_chosen(&self) -> Vec<Id> {
+        self.chosen.iter().chain(&self.also).copied().collect()
     }
 
     fn remove_layer(&mut self, id: Id) {
         self.project.remove_layer(id);
-        self.chosen = self.chosen.filter(|c| *c != id);
+        if self.is_chosen(id) {
+            self.also_choose(id);
+        }
+    }
+
+    fn remove_chosen(&mut self) {
+        for id in self.all_chosen() {
+            if self.project.layer(id).is_some_and(|l| !l.locked) {
+                self.remove_layer(id);
+            }
+        }
     }
 
     /// Undo or redo.
@@ -422,10 +468,27 @@ impl Desk {
         if self.project == self.settled {
             return;
         }
+        let (sizes, canvas) = (&self.view.sizes, self.project.canvas);
+        self.project.fit_groups(|input| picture_size(input, canvas, sizes));
         let mut before = std::mem::replace(&mut self.settled, self.project.clone());
         before.keep_from(&self.project);
         if before != self.project {
             self.history.push(before);
+        }
+    }
+
+    /// Goes along with sizes that changed by themselves, as that of a text from a file does. It is no step
+    /// that can be undone.
+    fn follow_sizes(&mut self) {
+        let (sizes, canvas) = (&self.view.sizes, self.project.canvas);
+        // Not before it is known how large all of them are: groups would change their size with each.
+        let known = |l: &Layer| self.project.input(l.input).is_none_or(|i| i.source.is_sound() || matches!(i.source, Source::Color { .. }) || picture_size(i, canvas, sizes).is_some() || self.troubles.1.contains_key(&i.id));
+        let known = self.project.inputs.iter().filter_map(|i| self.project.group(i.id)).flat_map(|g| &g.layers).all(known);
+        for project in [&mut self.project, &mut self.settled] {
+            project.follow_texts(|id| sizes.get(&id).copied());
+            if known {
+                project.fit_groups(|input| picture_size(input, canvas, sizes));
+            }
         }
     }
 
@@ -456,9 +519,14 @@ impl Desk {
         }
         if !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) && !ctx.text_edit_focused() {
             self.step();
+            self.follow_sizes();
         }
-        if self.project.layer(self.chosen.unwrap_or(0)).is_none() {
+        let gone = |id: &Id| self.project.layer(*id).is_none();
+        if self.chosen.as_ref().is_some_and(gone) {
             self.chosen = None;
+        }
+        if self.also.iter().any(gone) {
+            self.also = self.also.iter().copied().filter(|id| self.project.layer(*id).is_some()).collect();
         }
         if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.save();
@@ -495,6 +563,7 @@ impl Desk {
             Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff"),
+            Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
             Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
         };
@@ -515,6 +584,7 @@ impl Desk {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
+            (Some(Purpose::TextOf(id)), Some(path)) => self.change_text(id, path),
             (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
@@ -527,7 +597,8 @@ impl Desk {
         match draw::picture_size(&file) {
             Ok(size) => {
                 let place = self.as_large(size);
-                self.chosen = Some(self.project.add_input(Source::Picture { file }, place));
+                let id = self.project.add_input(Source::Picture { file }, place);
+                self.choose(Some(id));
             }
             Err(_) => self.notice(format!("{} is not an image that Windows can read.", file.display())),
         }
@@ -558,6 +629,15 @@ impl Desk {
 
     fn rename(&mut self, of: Named, name: &str) {
         self.naming = Some(Naming { of, text: name.into(), begun: false, shown: true });
+    }
+}
+
+/// How large the picture of an input is, as far as that is known. The stage may be a little behind.
+fn picture_size(input: &Input, canvas: Size, sizes: &HashMap<Id, Size>) -> Option<Size> {
+    match &input.source {
+        Source::Group(group) if !input.filters.iter().any(|f| f.on) => Some(group.size),
+        Source::Scene { .. } if !input.filters.iter().any(|f| f.on) => sizes.get(&input.id).copied().or(Some(canvas)),
+        _ => sizes.get(&input.id).copied(),
     }
 }
 

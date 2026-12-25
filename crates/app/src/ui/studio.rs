@@ -102,7 +102,7 @@ impl Desk {
     pub(super) fn show_scene(&mut self, id: Id) {
         if self.project.current != id {
             self.project.current = id;
-            self.chosen = None;
+            self.choose(None);
         }
     }
 
