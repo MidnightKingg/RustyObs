@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use rusty_core::project::Text;
+use rusty_core::project::{Size, Text};
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_OVERHANG_METRICS,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
@@ -29,23 +29,37 @@ use crate::gpu::{Gpu, Picture};
 /// The largest side Direct3D 11 takes.
 const LARGEST: u32 = 16_384;
 
-/// Any picture that Windows can read: PNG, JPEG, WebP, GIF (its first picture), BMP and more.
-pub fn picture(gpu: &Gpu, file: &Path) -> Result<Picture> {
+/// Reads the first picture of a file, blue first; with `only_size`, nothing but how large it is.
+fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
     com();
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(file), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let converter = factory.CreateFormatConverter()?;
-        converter.Initialize(&decoder.GetFrame(0)?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let first = decoder.GetFrame(0)?;
         let mut size = (0, 0);
-        converter.GetSize(&mut size.0, &mut size.1)?;
+        first.GetSize(&mut size.0, &mut size.1)?;
         if size.0.max(size.1) > LARGEST || size.0.min(size.1) == 0 {
             return Err(Error::new(E_FAIL, format!("the picture is {}×{}, more than {LARGEST} on a side", size.0, size.1)));
         }
+        if only_size {
+            return Ok((size, Vec::new()));
+        }
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(&first, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
         converter.CopyPixels(std::ptr::null(), size.0 * 4, &mut pixels)?;
-        Picture::from_pixels(gpu, size, &pixels, false)
+        Ok((size, pixels))
     }
+}
+
+/// Any picture that Windows can read: PNG, JPEG, WebP, GIF (its first picture), BMP and more.
+pub fn picture(gpu: &Gpu, file: &Path) -> Result<Picture> {
+    let (size, pixels) = decode(file, false)?;
+    Picture::from_pixels(gpu, size, &pixels, false)
+}
+
+pub fn picture_size(file: &Path) -> Result<Size> {
+    Ok(decode(file, true)?.0)
 }
 
 struct Letters {
@@ -65,12 +79,13 @@ fn letters() -> Result<&'static Letters> {
         .map_err(Clone::clone)
 }
 
-/// `text` as a picture just large enough for it.
-pub fn text(gpu: &Gpu, text: &Text) -> Result<Picture> {
-    let Letters { write, draw } = letters()?;
+/// The letters in their places, how large a picture they need, and where in it they begin.
+fn lay_out(text: &Text) -> Result<(IDWriteTextLayout, Size, Vector2)> {
     let what: Vec<u16> = text.text.encode_utf16().collect();
-    let (weight, style) = (if text.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, if text.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL });
+    let weight = if text.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+    let style = if text.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
     unsafe {
+        let write = &letters()?.write;
         let format = write.CreateTextFormat(&HSTRING::from(&text.font), None, weight, style, DWRITE_FONT_STRETCH_NORMAL, text.size, windows::core::w!("en-us"))?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let layout = write.CreateTextLayout(&what, &format, 0.0, 0.0)?;
@@ -78,24 +93,36 @@ pub fn text(gpu: &Gpu, text: &Text) -> Result<Picture> {
         layout.GetMetrics(&mut metrics)?;
         // Slanted letters and swashes reach over the edges of their box.
         let over: DWRITE_OVERHANG_METRICS = layout.GetOverhangMetrics()?;
-        let left = over.left.max(0.0).ceil();
-        let right = (metrics.widthIncludingTrailingWhitespace).max(over.right).ceil();
-        let top = over.top.max(0.0).ceil();
+        let (left, top) = (over.left.max(0.0).ceil(), over.top.max(0.0).ceil());
+        let right = metrics.widthIncludingTrailingWhitespace.max(over.right).ceil();
         let bottom = metrics.height.max(over.bottom).ceil();
         let size = (((left + right) as u32).clamp(1, LARGEST), ((top + bottom) as u32).clamp(1, LARGEST));
-        let texture = gpu.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, None)?;
-        let properties = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
-        let _turn = gpu.turn();
-        let target = draw.CreateDxgiSurfaceRenderTarget(&texture.cast::<IDXGISurface>()?, &properties)?;
+        Ok((layout, size, Vector2 { X: left, Y: top }))
+    }
+}
+
+pub fn text_size(text: &Text) -> Result<Size> {
+    Ok(lay_out(text)?.1)
+}
+
+/// `text` as a picture just large enough for it.
+pub fn text(gpu: &Gpu, text: &Text) -> Result<Picture> {
+    let (layout, size, at) = lay_out(text)?;
+    let texture = gpu.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, None)?;
+    let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+    let properties = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+    let _turn = gpu.turn();
+    unsafe {
+        let target = letters()?.draw.CreateDxgiSurfaceRenderTarget(&texture.cast::<IDXGISurface>()?, &properties)?;
         let [r, g, b] = text.rgb.map(|c| f32::from(c) / 255.0);
         let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target.BeginDraw();
         target.Clear(None);
-        target.DrawTextLayout(Vector2 { X: left, Y: top }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        target.DrawTextLayout(at, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         target.EndDraw(None, None)?;
-        Picture::of(gpu, &texture, size, false)
     }
+    Picture::of(gpu, &texture, size, false)
 }
 
 /// The names of the fonts there are, in order.

@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -300,10 +300,7 @@ impl Sender {
                         Ready::Sound(p) => sounds.push_back(Tag { time: (p.time * 1000 / i64::from(RATE)) as u32, key: true, body: flv::audio(&p.data) }),
                     }
                 }
-                next = match self.items.try_recv() {
-                    Ok(item) => Some(item),
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-                };
+                next = self.items.try_recv().ok();
             }
             if let (false, true, Some((video, audio))) = (introduced, self.cue.began(), &self.cue.formats) {
                 to.send(Kind::Data, 0, &flv::describe(video, audio))?;

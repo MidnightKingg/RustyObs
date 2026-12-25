@@ -8,8 +8,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytemuck = "1"
+egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard"] }
 native-tls = "0.2"
 rusty-core.workspace = true
 rusty-win.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[build-dependencies]
+winresource = "0.1"

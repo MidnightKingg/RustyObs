@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 pub mod aac;
+pub mod ask;
 pub mod capture;
 pub mod clock;
 pub mod compose;
@@ -11,6 +12,7 @@ pub mod gpu;
 pub mod h264;
 mod media;
 pub mod secret;
+pub mod show;
 pub mod sound;
 pub mod webcam;
 

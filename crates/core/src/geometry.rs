@@ -90,8 +90,9 @@ impl Turned {
         if hy != 0.0 {
             h = ((dx * vx + dy * vy) * hy).max(LEAST);
         }
-        if keep_shape && hx != 0.0 && hy != 0.0 {
-            let scale = (w / self.rect.w).max(h / self.rect.h);
+        if keep_shape {
+            let (across, down) = (w / self.rect.w, h / self.rect.h);
+            let scale = if hx == 0.0 { down } else if hy == 0.0 { across } else { across.max(down) };
             (w, h) = (self.rect.w * scale, self.rect.h * scale);
         }
         let (a, b) = (hx * w / 2.0, hy * h / 2.0);

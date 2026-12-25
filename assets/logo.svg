@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="RustyObs">
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#1F2E2C"/>
+  <path d="M120 140 160 128 210 212H163Z" fill="#C9562B"/>
+  <path d="M208 106 173 166.62H103L68 106 103 45.38H173Z" fill="#C9562B"/>
+  <circle cx="138" cy="106" r="36" fill="#1F2E2C"/>
+  <rect x="52" y="45" width="38" height="167" rx="6" fill="#ECE6D6"/>
+  <circle cx="138" cy="106" r="18" fill="#F6AA44"/>
+</svg>

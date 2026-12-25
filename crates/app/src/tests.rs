@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rusty_core::mix::Line;
 use rusty_core::project::{Project, Source};
 use rusty_core::rtmp::Address;
-use rusty_win::clock::{SECOND, now, sample};
+use rusty_win::clock::{now, sample};
 use rusty_win::gpu::Gpu;
 use rusty_win::h264::{Quality, Settings};
 

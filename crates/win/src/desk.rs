@@ -1,15 +1,15 @@
 //! What there is to capture: the displays and the windows.
 
 use rusty_core::project::Size;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
-use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use crate::{narrow, wide};
 
@@ -113,10 +113,58 @@ pub fn window_is_there(handle: isize) -> bool {
     unsafe { IsWindow(Some(HWND(handle as _))) }.as_bool()
 }
 
+/// Gives the title bar of a window the colours of what is below it. Windows 10 only makes it dark.
+pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3]) {
+    let dark = 1u32;
+    let color = |[r, g, b]: [u8; 3]| u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
+    for (what, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, dark), (DWMWA_CAPTION_COLOR, color(bar)), (DWMWA_TEXT_COLOR, color(text)), (DWMWA_BORDER_COLOR, color(bar))] {
+        _ = unsafe { DwmSetWindowAttribute(HWND(handle as _), what, (&raw const value).cast(), 4) };
+    }
+}
+
 /// Leaves a window of RustyObs out of what is captured, or no longer does.
 pub fn hide_from_capture(handle: isize, hide: bool) {
     // Before Windows 10 2004 it stays in: nothing to be done about it.
     _ = unsafe { SetWindowDisplayAffinity(HWND(handle as _), if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+}
+
+/// Whether this is the first RustyObs with this `name`; it is until it ends.
+pub fn only_one(name: &str) -> bool {
+    let first = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) };
+    // The handle is kept: Windows closes it with the program.
+    first.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+}
+
+/// How the window should begin, as a shortcut or another program asks for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Begin {
+    InFront,
+    /// Seen, but what the user types still goes where it went.
+    Behind,
+    Minimized,
+}
+
+pub fn begin() -> Begin {
+    let mut asked = STARTUPINFOW::default();
+    unsafe { GetStartupInfoW(&mut asked) };
+    if !asked.dwFlags.contains(STARTF_USESHOWWINDOW) {
+        return Begin::InFront;
+    }
+    match SHOW_WINDOW_CMD(asked.wShowWindow.into()) {
+        SW_SHOWNOACTIVATE | SW_SHOWNA => Begin::Behind,
+        SW_MINIMIZE | SW_SHOWMINIMIZED | SW_SHOWMINNOACTIVE | SW_FORCEMINIMIZE => Begin::Minimized,
+        _ => Begin::InFront,
+    }
+}
+
+/// Brings the window with this title to the front.
+pub fn bring_up(title: &str) {
+    unsafe {
+        if let Ok(window) = FindWindowW(None, &HSTRING::from(title)) {
+            _ = ShowWindow(window, SW_RESTORE);
+            _ = SetForegroundWindow(window);
+        }
+    }
 }
 
 #[cfg(test)]
