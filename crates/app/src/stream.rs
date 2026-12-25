@@ -1,0 +1,392 @@
+//! A stream: one encoder, and a thread for each platform it goes to. One that is slow or gone does not
+//! disturb the others.
+
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use native_tls::{HandshakeError, TlsConnector};
+use rusty_core::rtmp::{Address, Kind, Publisher};
+use rusty_core::{PICTURE_CLOCK, RATE, flv};
+use rusty_win::h264::Settings;
+
+use crate::feed::{Cue, Feed, Item, Ready};
+use crate::reel::{Kit, Phase, Reel, Told, tell};
+
+/// How long a platform may take to answer or to take what it is sent.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How many milliseconds may wait to be sent before pictures are left out.
+const BEHIND: u32 = 3000;
+/// The longest between two tries.
+const LONGEST: Duration = Duration::from_secs(30);
+
+/// Where a stream goes. The key is in memory only while it is needed.
+#[derive(Clone)]
+pub struct Goal {
+    pub id: u64,
+    pub address: Address,
+    pub key: String,
+}
+
+pub struct Channel {
+    pub id: u64,
+    pub status: Told,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct Broadcast {
+    feed: Arc<Feed>,
+    pub channels: Vec<Channel>,
+    stop: Arc<AtomicBool>,
+    pub since: Instant,
+}
+
+impl Broadcast {
+    pub fn start(kit: Kit, settings: Settings, goals: Vec<Goal>) -> Self {
+        let mut this = Self { feed: Arc::default(), channels: Vec::new(), stop: Arc::default(), since: Instant::now() };
+        // They connect while the encoder starts.
+        goals.into_iter().for_each(|goal| this.add(goal));
+        let (feed, stop) = (this.feed.clone(), this.stop.clone());
+        thread::spawn(move || match Reel::start(kit, settings, feed.clone()) {
+            Ok(reel) => {
+                while !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                reel.stop();
+            }
+            Err(why) => {
+                feed.send(Item::Failed(why));
+                feed.close();
+            }
+        });
+        this
+    }
+
+    /// Goes to one more, or tries again one that had ended.
+    pub fn add(&mut self, goal: Goal) {
+        self.remove(goal.id);
+        let (status, stop): (Told, Arc<AtomicBool>) = Default::default();
+        tell(&status, |s| s.phase = Phase::Starting);
+        self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone() });
+        let sender = Sender { items: self.feed.listen(), goal, status, stop, cue: Cue::default() };
+        thread::spawn(move || sender.run());
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.channels.retain(|c| {
+            c.stop.store(c.id == id || c.stop.load(Ordering::Relaxed), Ordering::Relaxed);
+            c.id != id
+        });
+    }
+}
+
+impl Drop for Broadcast {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.channels.iter().for_each(|c| c.stop.store(true, Ordering::Relaxed));
+        // A moment for each to say that it is over; the threads end by themselves.
+        let until = Instant::now() + Duration::from_millis(1500);
+        while self.channels.iter().any(|c| c.status.lock().unwrap().phase != Phase::Off) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// A connection that takes its time to write and none to read.
+struct Wire {
+    tcp: TcpStream,
+    stop: Arc<AtomicBool>,
+}
+
+impl Read for Wire {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.tcp.read(buffer)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            match self.tcp.write(data) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                other => return other,
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(io::Error::new(ErrorKind::ConnectionAborted, "stopped"));
+            }
+            if Instant::now() > until {
+                return Err(io::Error::new(ErrorKind::TimedOut, "the connection is too slow"));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        // What was written still arrives.
+        _ = self.tcp.shutdown(Shutdown::Write);
+    }
+}
+
+trait Both: Read + Write {}
+impl<T: Read + Write> Both for T {}
+
+fn dial(to: &Address, stop: &Arc<AtomicBool>) -> io::Result<Box<dyn Both>> {
+    let mut last = io::Error::new(ErrorKind::NotFound, "this server is not known");
+    for address in (to.host.as_str(), to.port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, PATIENCE / 2) {
+            Ok(tcp) => {
+                tcp.set_nodelay(true)?;
+                tcp.set_nonblocking(true)?;
+                let wire = Wire { tcp, stop: stop.clone() };
+                return if to.encrypted { Ok(Box::new(seal(&to.host, wire)?)) } else { Ok(Box::new(wire)) };
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Encrypts a connection. Windows checks that the server is who it says it is.
+fn seal(host: &str, wire: Wire) -> io::Result<native_tls::TlsStream<Wire>> {
+    let until = Instant::now() + PATIENCE;
+    let mut done = TlsConnector::new().map_err(io::Error::other)?.connect(host, wire);
+    loop {
+        done = match done {
+            Ok(stream) => return Ok(stream),
+            Err(HandshakeError::Failure(e)) => return Err(io::Error::other(e)),
+            Err(HandshakeError::WouldBlock(_)) if Instant::now() > until => return Err(io::Error::new(ErrorKind::TimedOut, "the server does not answer")),
+            Err(HandshakeError::WouldBlock(half)) => {
+                thread::sleep(Duration::from_millis(5));
+                half.handshake()
+            }
+        };
+    }
+}
+
+/// What goes to one platform.
+struct Sender {
+    items: Receiver<Item>,
+    goal: Goal,
+    status: Told,
+    stop: Arc<AtomicBool>,
+    cue: Cue,
+}
+
+enum End {
+    /// It was meant to, or nothing more comes.
+    Over,
+    /// The encoder gave up: trying again is of no use.
+    Failed(String),
+    Lost(io::Error),
+}
+
+impl From<io::Error> for End {
+    fn from(e: io::Error) -> Self {
+        Self::Lost(e)
+    }
+}
+
+struct Tag {
+    time: u32,
+    key: bool,
+    body: Vec<u8>,
+}
+
+impl Sender {
+    fn run(mut self) {
+        let (mut pause, mut was_live) = (Duration::from_secs(1), false);
+        let trouble = loop {
+            let end = match self.connect() {
+                Ok(publisher) => {
+                    (pause, was_live) = (Duration::from_secs(1), true);
+                    self.publish(publisher)
+                }
+                Err(e) => End::Lost(e),
+            };
+            let why = match end {
+                End::Over => break None,
+                End::Failed(why) => break Some(why),
+                End::Lost(_) if self.stopped() => break None,
+                // Never live, and refused: the key or the address is wrong, and stays so.
+                End::Lost(e) if e.kind() == ErrorKind::PermissionDenied && !was_live => break Some(self.say(&e)),
+                End::Lost(e) => self.say(&e),
+            };
+            tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::Again, None, Some(why)));
+            match self.rest(pause) {
+                Ok(()) => pause = (pause * 2).min(LONGEST),
+                Err(End::Failed(why)) => break Some(why),
+                Err(_) => break None,
+            }
+        };
+        tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::Off, None, trouble));
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// What went wrong, without the key: some servers repeat it.
+    fn say(&self, e: &io::Error) -> String {
+        let text = e.to_string();
+        if self.goal.key.is_empty() { text } else { text.replace(&self.goal.key, "•••") }
+    }
+
+    fn connect(&self) -> io::Result<Publisher<Box<dyn Both>>> {
+        Publisher::open(dial(&self.goal.address, &self.stop)?, &self.goal.address, &self.goal.key, PATIENCE)
+    }
+
+    /// Waits before the next try. What comes meanwhile is not sent.
+    fn rest(&mut self, long: Duration) -> Result<(), End> {
+        let until = Instant::now() + long;
+        while Instant::now() < until {
+            if self.stopped() {
+                return Err(End::Over);
+            }
+            match self.items.recv_timeout(Duration::from_millis(50)) {
+                Ok(item) => _ = self.cue.next(item).map_err(End::Failed)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(End::Over),
+            }
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, mut to: Publisher<Box<dyn Both>>) -> End {
+        let end = self.send_all(&mut to).err().unwrap_or(End::Over);
+        if let End::Over = end {
+            _ = to.close(&self.goal.key);
+        }
+        end
+    }
+
+    fn send_all(&mut self, to: &mut Publisher<Box<dyn Both>>) -> Result<(), End> {
+        // What came while it connected is old.
+        while let Ok(item) = self.items.try_recv() {
+            self.cue.next(item).map_err(End::Failed)?;
+        }
+        self.cue.again();
+        let (mut pictures, mut sounds): (VecDeque<Tag>, VecDeque<Tag>) = Default::default();
+        let (mut introduced, mut skipping) = (false, false);
+        while !self.stopped() {
+            to.listen()?;
+            let mut next = match self.items.recv_timeout(Duration::from_millis(20)) {
+                Ok(item) => Some(item),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            while let Some(item) = next {
+                for ready in self.cue.next(item).map_err(End::Failed)? {
+                    match ready {
+                        Ready::Picture(p) => {
+                            skipping &= !p.key;
+                            if skipping {
+                                tell(&self.status, |s| s.lost += 1);
+                            } else {
+                                pictures.push_back(Tag { time: (p.time * 1000 / i64::from(PICTURE_CLOCK)) as u32, key: p.key, body: flv::video(&p.data, p.key) });
+                            }
+                        }
+                        Ready::Sound(p) => sounds.push_back(Tag { time: (p.time * 1000 / i64::from(RATE)) as u32, key: true, body: flv::audio(&p.data) }),
+                    }
+                }
+                next = match self.items.try_recv() {
+                    Ok(item) => Some(item),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
+                };
+            }
+            if let (false, true, Some((video, audio))) = (introduced, self.cue.began(), &self.cue.formats) {
+                to.send(Kind::Data, 0, &flv::describe(video, audio))?;
+                to.send(Kind::Video, 0, &flv::video_header(video))?;
+                to.send(Kind::Audio, 0, &flv::audio_header(audio))?;
+                introduced = true;
+                tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::On, Some(Instant::now()), None));
+            }
+            let left_out = catch_up(&mut pictures, &mut skipping);
+            if left_out > 0 {
+                tell(&self.status, |s| s.lost += left_out);
+            }
+            while let Some((kind, tag)) = in_order(&mut pictures, &mut sounds) {
+                to.send(kind, tag.time, &tag.body)?;
+                tell(&self.status, |s| s.bytes += tag.body.len() as u64);
+                if self.stopped() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// If too many pictures wait, leaves out all before the last that needs no other; if there is none, all,
+/// and those that come until there is one. Returns how many that were.
+fn catch_up(pictures: &mut VecDeque<Tag>, skipping: &mut bool) -> u64 {
+    let behind = pictures.back().map_or(0, |last| last.time - pictures[0].time);
+    if behind < BEHIND {
+        return 0;
+    }
+    let keep = pictures.iter().rposition(|p| p.key).filter(|at| *at > 0);
+    *skipping = keep.is_none();
+    pictures.drain(..keep.unwrap_or(pictures.len())).count() as u64
+}
+
+/// The next to be sent: the earlier one, once both are known. One that comes alone does not wait for long.
+fn in_order(pictures: &mut VecDeque<Tag>, sounds: &mut VecDeque<Tag>) -> Option<(Kind, Tag)> {
+    let alone = |list: &VecDeque<Tag>| list.back().is_some_and(|last| last.time - list[0].time > 500);
+    let picture_first = match (pictures.front(), sounds.front()) {
+        (Some(p), Some(s)) => p.time <= s.time,
+        (Some(_), None) if alone(pictures) => true,
+        (None, Some(_)) if alone(sounds) => false,
+        _ => return None,
+    };
+    if picture_first { Some((Kind::Video, pictures.pop_front()?)) } else { Some((Kind::Audio, sounds.pop_front()?)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(times: impl IntoIterator<Item = u32>, keys: &[u32]) -> VecDeque<Tag> {
+        times.into_iter().map(|time| Tag { time, key: keys.contains(&time), body: Vec::new() }).collect()
+    }
+
+    #[test]
+    fn sound_and_picture_go_out_in_the_order_of_their_times() {
+        let (mut pictures, mut sounds) = (tags([0, 33, 66], &[0]), tags([0, 21, 42], &[]));
+        let sent: Vec<u32> = std::iter::from_fn(|| in_order(&mut pictures, &mut sounds)).map(|(_, tag)| tag.time).collect();
+        assert_eq!(sent, [0, 0, 21, 33, 42], "the last picture waits for the sound before it");
+        let mut many = tags((0..30).map(|n| n * 33), &[0]);
+        assert!(in_order(&mut many, &mut VecDeque::new()).is_some(), "without any sound it goes on");
+    }
+
+    #[test]
+    fn a_slow_connection_goes_on_at_a_picture_that_needs_no_other() {
+        let mut skipping = false;
+        assert_eq!(catch_up(&mut tags((0..60).map(|n| n * 33), &[0]), &mut skipping), 0);
+        let mut pictures = tags((0..121).map(|n| n * 33), &[0, 33 * 60, 33 * 120]);
+        assert_eq!((catch_up(&mut pictures, &mut skipping), pictures.len(), skipping), (120, 1, false));
+        let mut pictures = tags((0..121).map(|n| n * 33), &[0]);
+        assert_eq!((catch_up(&mut pictures, &mut skipping), pictures.len(), skipping), (121, 0, true));
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn only_a_server_that_is_who_it_says_is_talked_to() {
+        let dial = |host: &str| dial(&Address { encrypted: true, host: host.into(), port: 443, app: "app".into() }, &Arc::default()).map(|_| ());
+        // Nothing is sent but the greeting that begins every encrypted connection.
+        dial("ingest.global-contribute.live-video.net").unwrap();
+        for host in ["expired.badssl.com", "wrong.host.badssl.com", "self-signed.badssl.com"] {
+            println!("{host}: {}", dial(host).unwrap_err());
+        }
+    }
+}

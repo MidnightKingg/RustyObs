@@ -225,8 +225,8 @@ mod tests {
                 Out::Failed(e) => panic!("{e}"),
             }
         }
-        let (mut aac, sound) = Aac::new(128_000).unwrap();
-        let mut mp4 = Mp4::new(std::fs::File::create(file).unwrap(), vec![Track::Video(format.unwrap()), Track::Audio(sound)]).unwrap();
+        let mut aac = Aac::new(128_000).unwrap();
+        let mut mp4 = Mp4::new(std::fs::File::create(file).unwrap(), vec![Track::Video(format.unwrap()), Track::Audio(aac.format())]).unwrap();
         for packet in &packets {
             mp4.push(0, packet.clone()).unwrap();
         }

@@ -14,6 +14,7 @@ pub const PACKET: i64 = 1024;
 
 pub struct Aac {
     transform: IMFTransform,
+    format: AudioFormat,
     given: i64,
     made: i64,
 }
@@ -22,7 +23,7 @@ unsafe impl Send for Aac {}
 
 impl Aac {
     /// `bitrate`: 96, 128, 160 or 192 thousand; the nearest is taken.
-    pub fn new(bitrate: u32) -> Result<(Self, AudioFormat)> {
+    pub fn new(bitrate: u32) -> Result<Self> {
         media::start()?;
         let bitrate = [96_000, 128_000, 160_000, 192_000u32].into_iter().min_by_key(|b| b.abs_diff(bitrate)).unwrap_or(160_000);
         unsafe {
@@ -44,8 +45,12 @@ impl Aac {
             let config = vec![0x11, 0x90];
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok((Self { transform, given: 0, made: 0 }, AudioFormat { config, bitrate }))
+            Ok(Self { transform, format: AudioFormat { config, bitrate }, given: 0, made: 0 })
         }
+    }
+
+    pub fn format(&self) -> AudioFormat {
+        self.format.clone()
     }
 
     /// The packets that `block` completes; their times count from the first sample ever given.
@@ -71,8 +76,8 @@ mod tests {
 
     #[test]
     fn a_second_of_sound_is_as_large_as_asked() {
-        let (mut aac, format) = Aac::new(150_000).unwrap();
-        assert_eq!(format.bitrate, 160_000);
+        let mut aac = Aac::new(150_000).unwrap();
+        assert_eq!(aac.format().bitrate, 160_000);
         let mut packets = Vec::new();
         for block in 0..100 {
             // Not a pure tone: that needs almost nothing.

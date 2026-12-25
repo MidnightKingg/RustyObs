@@ -1,0 +1,156 @@
+//! Opens what the project shows, keeps it open, and tries again what cannot be had. On a thread of its
+//! own: a picture can take long to read and a display long to open, and the stage does not wait.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use rusty_core::project::{Id, Project, Source};
+use rusty_win::capture::{Capture, Target};
+use rusty_win::gpu::{Gpu, Picture};
+use rusty_win::webcam::Webcam;
+use rusty_win::{desk, draw, say};
+
+/// How long until something that was not there is looked for again.
+const AGAIN: Duration = Duration::from_secs(1);
+
+enum Kind {
+    Color([u8; 3]),
+    Still(Picture),
+    Screen(Mutex<Capture>),
+    Camera(Webcam),
+    Missing(String),
+}
+
+/// An input that is open.
+pub struct Live {
+    source: Source,
+    kind: Kind,
+    opened: Instant,
+    /// When the file of a picture was last written.
+    written: Option<SystemTime>,
+}
+
+pub enum Look {
+    Picture(Picture),
+    Color([u8; 3]),
+    Nothing,
+}
+
+impl Live {
+    fn open(gpu: &Gpu, source: &Source) -> Self {
+        let mut written = None;
+        let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
+        let kind = match source {
+            Source::Color { rgb } => Kind::Color(*rgb),
+            Source::Text(text) => draw::text(gpu, text).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still),
+            Source::Picture { file } => {
+                written = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+                draw::picture(gpu, file).map_or_else(|e| Kind::Missing(say(&e)), Kind::Still)
+            }
+            Source::Display { device, cursor } => match desk::displays().iter().find(|d| d.device == *device) {
+                Some(display) => screen(Target::Display(display.handle), *cursor),
+                None => Kind::Missing("This display is not connected.".into()),
+            },
+            Source::Window { program, title, cursor } => match desk::find_window(&desk::windows(), program, title) {
+                Some(window) => screen(Target::Window(window), *cursor),
+                None => Kind::Missing(format!("{program} is not running.")),
+            },
+            Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
+            Source::Desktop { .. } | Source::Microphone { .. } => Kind::Missing(String::new()),
+        };
+        Self { source: source.clone(), kind, opened: Instant::now(), written }
+    }
+
+    /// Whether it should be opened anew, although the project says the same as before.
+    fn stale(&self) -> bool {
+        match (&self.kind, &self.source) {
+            (Kind::Screen(capture), _) => capture.lock().unwrap().ended(),
+            // A picture that another program writes, such as a score or an album cover.
+            (Kind::Still(_), Source::Picture { file }) => std::fs::metadata(file).and_then(|m| m.modified()).is_ok_and(|now| Some(now) != self.written),
+            (Kind::Missing(_), source) => !source.is_sound() && self.opened.elapsed() > AGAIN,
+            _ => false,
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        let picture = match &self.kind {
+            Kind::Color(rgb) => return Look::Color(*rgb),
+            Kind::Still(picture) => Some(picture.clone()),
+            Kind::Screen(capture) => capture.lock().unwrap().picture(),
+            Kind::Camera(webcam) => webcam.picture(),
+            Kind::Missing(_) => None,
+        };
+        picture.map_or(Look::Nothing, Look::Picture)
+    }
+
+    /// Why it shows nothing, if so.
+    pub fn trouble(&self) -> Option<String> {
+        match &self.kind {
+            Kind::Missing(why) => Some(why.clone()),
+            Kind::Camera(webcam) => webcam.trouble(),
+            _ => None,
+        }
+    }
+}
+
+pub type Open = Arc<HashMap<Id, Arc<Live>>>;
+
+/// Keeps the inputs of the project open until it is dropped.
+pub struct Sources {
+    projects: Sender<Arc<Project>>,
+    open: Arc<Mutex<Open>>,
+}
+
+impl Sources {
+    pub fn start(gpu: &Gpu) -> Self {
+        let (projects, told) = channel();
+        let open: Arc<Mutex<Open>> = Arc::default();
+        let (gpu, out) = (gpu.clone(), open.clone());
+        thread::spawn(move || keep(&gpu, &told, &out));
+        Self { projects, open }
+    }
+
+    pub fn follow(&self, project: Arc<Project>) {
+        _ = self.projects.send(project);
+    }
+
+    pub fn open(&self) -> Open {
+        self.open.lock().unwrap().clone()
+    }
+
+    pub fn shared(&self) -> Arc<Mutex<Open>> {
+        self.open.clone()
+    }
+}
+
+fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Open>) {
+    let Ok(mut project) = projects.recv() else { return };
+    loop {
+        // Only the latest counts.
+        while let Ok(newer) = projects.try_recv() {
+            project = newer;
+        }
+        let old = out.lock().unwrap().clone();
+        let mut open = HashMap::new();
+        let mut changed = false;
+        for input in project.inputs.iter().filter(|i| !i.source.is_sound()) {
+            let kept = old.get(&input.id).filter(|live| live.source == input.source && !live.stale());
+            changed |= kept.is_none();
+            open.insert(input.id, kept.cloned().unwrap_or_else(|| Arc::new(Live::open(gpu, &input.source))));
+        }
+        if changed || open.len() != old.len() {
+            *out.lock().unwrap() = Arc::new(open);
+        }
+        match projects.recv_timeout(Duration::from_millis(250)) {
+            Ok(newer) => project = newer,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                *out.lock().unwrap() = Open::default();
+                return;
+            }
+        }
+    }
+}
