@@ -26,10 +26,11 @@ use std::time::{Duration, Instant};
 
 use egui_winit::accesskit_winit::{Event as Access, WindowEvent as AccessEvent};
 use egui_winit::winit;
+use rusty_core::keys::Held;
 use rusty_win::desk::Begin;
 use rusty_win::gpu::Gpu;
 use rusty_win::show::{Brush, Surface};
-use rusty_win::{ask, desk, say};
+use rusty_win::{ask, desk, keys, say};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
@@ -52,6 +53,8 @@ enum Event {
     Drawn,
     Repaint(Duration),
     Access(Access),
+    /// A key that is looked after went down or up, with what is held.
+    Key(u16, bool, Held),
 }
 
 impl From<Access> for Event {
@@ -127,7 +130,9 @@ impl Open {
             }
         };
         let studio = Studio::start(&gpu, &saved.1, saved.2.fps, drawn).map_err(graphics)?;
-        let desk = Desk::new(studio, saved, home, handle, notices);
+        let mut desk = Desk::new(studio, saved, home, handle, notices);
+        let pressed = proxy.clone();
+        desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
         window.set_visible(true);
         if begin == Begin::Minimized {
             window.set_minimized(true);
@@ -228,6 +233,10 @@ impl ApplicationHandler<Event> for App {
                     events.set_control_flow(if sooner { ControlFlow::WaitUntil(at) } else { events.control_flow() });
                 }
             }
+            Event::Key(key, down, held) => {
+                open.desk.key(key, down, held);
+                open.window.request_redraw();
+            }
             Event::Access(Access { window_event, .. }) => {
                 match window_event {
                     AccessEvent::InitialTreeRequested => open.ctx.enable_accesskit(),
@@ -271,6 +280,7 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::CursorEntered { device_id } => {
                 _ = open.state.on_window_event(&open.window, &WindowEvent::CursorMoved { device_id, position: open.pointer });
             }
+            WindowEvent::Focused(focused) => open.desk.in_front = focused,
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
             WindowEvent::ModifiersChanged(held) => open.ctrl = held.state().control_key(),
             WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, physical_key: PhysicalKey::Code(KeyCode::KeyV), repeat: false, .. }, .. } => open.desk.pasting |= open.ctrl,

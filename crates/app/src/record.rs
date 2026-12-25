@@ -18,7 +18,7 @@ use rusty_win::clock::{SECOND, now};
 use crate::feed::{Cue, Item, Order, millis, moment, since};
 use crate::film::{Film, Take};
 use crate::reel::{Kit, Phase, Told, tell};
-use crate::settings::{By, Replays};
+use crate::settings::{By, Naming, Replays};
 
 /// How long what was encoded before the end may take to come: from an encoder that is at work for others
 /// too, and from one that has nothing else to do.
@@ -56,7 +56,7 @@ impl Recording {
     pub fn start(kit: Kit, take: Take, folder: &Path) -> Self {
         let (status, wishes): (Told, Arc<Wishes>) = Default::default();
         tell(&status, |s| s.phase = Phase::Starting);
-        let (file, made) = free_file(folder, &take.name("", ""), take.file.ending(), &take);
+        let (file, made) = free_file(folder, &take.name("", ""), take.file.ending(), &take.naming);
         wishes.files.lock().unwrap().push(file.clone());
         let chapters = take.through.is_none();
         let (folder, told, mine) = (folder.to_owned(), status.clone(), wishes.clone());
@@ -100,6 +100,10 @@ impl Recording {
         });
     }
 
+    pub fn phase(&self) -> Phase {
+        self.status.lock().unwrap().phase
+    }
+
     pub fn paused(&self) -> bool {
         self.status.lock().unwrap().paused.is_some()
     }
@@ -126,14 +130,14 @@ impl Drop for Recording {
 }
 
 /// A new file in `folder`. Made at once, so that nobody else takes the name.
-pub fn free_file(folder: &Path, name: &str, ending: &str, take: &Take) -> (PathBuf, io::Result<File>) {
+pub fn free_file(folder: &Path, name: &str, ending: &str, naming: &Naming) -> (PathBuf, io::Result<File>) {
     let mut path = folder.join(format!("{name}.{ending}"));
     let mut made = std::fs::create_dir_all(folder).and_then(|()| File::create_new(&path));
     for n in 2.. {
         if !made.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists) {
             break;
         }
-        path = folder.join(format!("{}.{ending}", take.naming.tidy(&format!("{name} ({n})"))));
+        path = folder.join(format!("{}.{ending}", naming.tidy(&format!("{name} ({n})"))));
         made = File::create_new(&path);
     }
     (path, made)
@@ -270,7 +274,7 @@ impl Writer<'_> {
             let (path, new) = match self.first.take() {
                 Some(first) => first,
                 None => {
-                    let (path, made) = free_file(self.folder, &self.take.name("", ""), self.take.file.ending(), self.take);
+                    let (path, made) = free_file(self.folder, &self.take.name("", ""), self.take.file.ending(), &self.take.naming);
                     self.wishes.files.lock().unwrap().push(path.clone());
                     (path, made.map_err(cannot)?)
                 }
@@ -442,14 +446,24 @@ impl Replay {
     pub fn saved(&self) -> Vec<Result<PathBuf, String>> {
         std::mem::take(&mut self.asked.saved.lock().unwrap())
     }
-}
 
-impl Drop for Replay {
-    fn drop(&mut self) {
+    /// Ends it, and waits for what is still written.
+    pub fn end(mut self) -> Vec<Result<PathBuf, String>> {
+        self.stop();
+        self.saved()
+    }
+
+    fn stop(&mut self) {
         self.asked.stop.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
             _ = worker.join();
         }
+    }
+}
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -534,7 +548,7 @@ fn keep(kit: &Kit, take: &Arc<Take>, replays: &Replays, folder: &Path, status: &
 
 fn write_all(take: &Take, folder: &Path, (before, after): (&str, &str), packets: VecDeque<(usize, Packet)>, (video, audio): &Formats) -> Result<PathBuf, String> {
     let start = packets.front().map(|(_, first)| first.time).ok_or("There is nothing to replay yet.")?;
-    let (path, made) = free_file(folder, &take.name(before, after), take.file.ending(), take);
+    let (path, made) = free_file(folder, &take.name(before, after), take.file.ending(), &take.naming);
     let mut film = Film::begin(take, made.map_err(cannot)?, &path, video, audio).map_err(cannot)?;
     let written = packets.into_iter().try_for_each(|(track, packet)| {
         let time = since(track, packet.time, start);
@@ -552,7 +566,7 @@ mod tests {
     fn two_that_begin_at_once_have_a_file_each() {
         let folder = std::env::temp_dir().join(format!("rustyobs-names-{}", std::process::id()));
         let names: Vec<PathBuf> = std::thread::scope(|s| {
-            let all: Vec<_> = (0..8).map(|_| s.spawn(|| free_file(&folder, "now", Container::Mkv.ending(), &Take::default()))).collect();
+            let all: Vec<_> = (0..8).map(|_| s.spawn(|| free_file(&folder, "now", Container::Mkv.ending(), &Naming::default()))).collect();
             all.into_iter().map(|one| one.join().unwrap()).inspect(|(_, made)| assert!(made.is_ok())).map(|(path, _)| path).collect()
         });
         let apart: std::collections::HashSet<_> = names.iter().collect();
@@ -588,7 +602,7 @@ mod tests {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let folder = std::env::temp_dir().join(format!("rustyobs-writer-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let formats = (VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 0 }, vec![AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate: 0 }]);
-        let (status, (path, made)) = (Told::default(), free_file(&folder, "first", "mkv", take));
+        let (status, (path, made)) = (Told::default(), free_file(&folder, "first", "mkv", &take.naming));
         wishes.files.lock().unwrap().push(path.clone());
         let mut writer = Writer { take, folder: &folder, status: &status, wishes, first: Some((path, made.unwrap())), film: None, start: 0, end: 0, joins: Default::default(), asked: false, chapters: 0, closing: Vec::new(), written: 0 };
         all.into_iter().for_each(|(track, packet)| writer.write(track, packet, &formats).unwrap());

@@ -94,7 +94,7 @@ impl Desk {
         }
     }
 
-    fn quick(&mut self, quick: &Quick) {
+    pub(super) fn quick(&mut self, quick: &Quick) {
         let way = self.project.way(quick.timed.transition).cloned().unwrap_or(Way::Cut);
         self.go((!quick.black).then_some(self.project.current), way, quick.timed.millis);
     }

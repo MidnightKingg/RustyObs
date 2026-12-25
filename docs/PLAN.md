@@ -18,7 +18,7 @@ icons are RustyObs' own.
 
 ## 2. Settings and dialogs
 
-- [ ] Settings with General, Appearance, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
+- [x] Settings with General, Appearance, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
       OK, Cancel, Apply
 - [x] Properties, with a preview; Add Source with what there already is; Edit Transform
 - [x] Copy, paste and duplicate sources, filters and transforms; flip, rotate, order
@@ -32,7 +32,7 @@ icons are RustyObs' own.
 - [x] An encoder for each: the recording, the streams, and each platform that wants its own
 - [x] Rate control (CBR, quality), key pictures, profile; more than one encoder at once
 - [x] Reconnecting; a server without encryption only if the user allows it
-- [ ] Split files, file names, stream delay
+- [x] Split files, file names, stream delay
 
 ## 4. Studio Mode, transitions, filters
 
@@ -45,9 +45,9 @@ icons are RustyObs' own.
 
 ## 5. Sound, hotkeys, replay
 
-- [ ] Six tracks, monitoring, sync offset, balance, mono, push-to-talk and push-to-mute, application audio
-- [ ] Hotkeys for everything, also while a game is in front
-- [ ] Replay buffer, pause, screenshots
+- [x] Six tracks, monitoring, sync offset, balance, mono, push-to-talk and push-to-mute, application audio
+- [x] Hotkeys for everything, also while a game is in front
+- [x] Replay buffer, pause, screenshots
 
 ## 6. Sources
 

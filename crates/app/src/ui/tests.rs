@@ -4,7 +4,8 @@ use rusty_win::encode::Backend;
 use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use rusty_core::geometry::Rect as Room;
-use rusty_core::project::{Project, Source, Text};
+use rusty_core::keys::{Held, Hotkey};
+use rusty_core::project::{Monitor, Project, Source, Text};
 use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
@@ -12,8 +13,15 @@ use super::dialogs::Sure;
 use super::settings::Page;
 use super::*;
 use crate::reel::Phase;
-use crate::settings::{Destination, Platform, Way};
+use crate::settings::{Destination, Platform, Way, When};
 use crate::window::Textures;
+
+thread_local! {
+    /// What is held on the keyboard, as far as these tests know. The real one is the user's.
+    static HELD: std::cell::Cell<Option<Combo>> = const { std::cell::Cell::new(None) };
+}
+
+const CTRL: Held = Held { ctrl: true, alt: false, shift: false, win: false };
 
 impl Drop for Stand {
     fn drop(&mut self) {
@@ -67,8 +75,25 @@ impl Stand {
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
         };
+        this.desk.any_key = || HELD.get();
         this.wait(4);
         this
+    }
+
+    /// Holds keys for a moment while hotkeys are chosen.
+    fn hold(&mut self, combo: Combo) {
+        self.wait(2);
+        HELD.set(Some(combo));
+        self.wait(3);
+        HELD.set(None);
+        self.wait(3);
+    }
+
+    /// Presses a hotkey, as if from another program.
+    fn hot(&mut self, combo: Combo) {
+        self.desk.key(combo.key, true, combo.held);
+        self.desk.key(combo.key, false, combo.held);
+        self.wait(2);
     }
 
     fn frame(&mut self, to: Option<&std::path::Path>) {
@@ -113,6 +138,12 @@ impl Stand {
 
     fn at(&self, name: &str) -> Pos2 {
         self.find(name).unwrap_or_else(|| panic!("no {name:?} among {:?}", self.there.values().map(|t| &t.0).collect::<Vec<_>>()))
+    }
+
+    /// Of those with this name, the one that is closest to a place.
+    fn near(&self, name: &str, to: Pos2) -> Pos2 {
+        let all = self.there.values().filter(|(n, _)| n == name).map(|(_, r)| r.center());
+        all.min_by(|a, b| a.distance(to).total_cmp(&b.distance(to))).unwrap()
     }
 
     fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
@@ -379,8 +410,151 @@ fn a_double_click_does_not_undo_what_the_first_click_did() {
     s.until("it has ended", |d| d.recording.is_none());
     s.click("Start Recording");
     assert!(s.desk.recording.is_none(), "{:?}", s.desk.notices);
-    let file = s.desk.last_recording.clone().unwrap();
+    let file = s.desk.said.strip_prefix("Recording saved to ").unwrap();
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn hotkeys_are_chosen_and_do_what_they_say() {
+    let mut project = quiet_project();
+    let layer = project.add_input(Source::Color { rgb: [60, 120, 90] }, project.whole());
+    let second = project.add_scene();
+    project.current = 1;
+    let mut s = Stand::new(project, folder());
+    let record = Combo { key: 0x78, held: CTRL };
+    s.click("Settings");
+    s.click("Hotkeys");
+    s.wait(5);
+    for name in ["Start Recording", "Stop Recording"] {
+        s.click(&format!("General, {name}: None"));
+        // The button that was pressed for it is no answer, and neither is a click elsewhere.
+        s.hold(record);
+        assert!(s.find(&format!("General, {name}: Ctrl + F9")).is_some());
+    }
+    s.click("General, Pause Recording: None");
+    s.hold(Combo { key: 0x1B, held: Held::default() });
+    assert!(s.find("General, Pause Recording: None").is_some() && s.desk.dialogs.sheet.is_some(), "Escape leaves it as it was");
+    s.click("Search");
+    s.write("color source");
+    s.wait(3);
+    let hide = s.there.values().map(|(n, _)| n.clone()).find(|n| n.contains("Hide") && n.ends_with("None")).unwrap();
+    s.click(&hide);
+    s.hold(Combo { key: 0x79, held: Held::default() });
+    s.click("OK");
+    assert_eq!((s.desk.settings.hotkeys.len(), s.desk.project.hotkeys.clone()), (2, vec![Hotkey { act: Act::Hide(layer), combo: Combo { key: 0x79, held: Held::default() } }]));
+    s.desk.project.hotkeys.push(Hotkey { act: Act::Scene(second), combo: Combo { key: 0x79, held: CTRL } });
+
+    s.hot(Combo { key: 0x78, held: Held::default() });
+    assert!(s.desk.recording.is_none(), "without Ctrl it is another key");
+    s.hot(record);
+    s.until("it records", |d| d.recording.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
+    s.hot(record);
+    s.until("it has ended", |d| d.recording.is_none());
+    std::fs::remove_file(s.desk.said.strip_prefix("Recording saved to ").unwrap()).unwrap();
+    s.hot(Combo { key: 0x79, held: CTRL });
+    assert_eq!(s.desk.project.current, second);
+    s.hot(Combo { key: 0x79, held: Held::default() });
+    assert!(!s.desk.project.scenes[0].layers[0].visible, "in a scene that is not shown");
+    // Only while another program is in front.
+    (s.desk.prefs.hotkeys, s.desk.in_front) = (When::Behind, true);
+    s.hot(record);
+    assert!(s.desk.recording.is_none());
+    // Not while a name is typed, but whoever holds a key can always let it go.
+    s.desk.prefs.hotkeys = When::Always;
+    s.desk.project.hotkeys.push(Hotkey { act: Act::PushToTalk(9), combo: Combo { key: 0x7A, held: Held::default() } });
+    s.desk.key(0x7A, true, Held::default());
+    assert_eq!(s.desk.holding, [(0x7A, Act::PushToTalk(9))]);
+    s.desk.rename(Named::Scene(second), "Scene 2");
+    s.wait(3);
+    s.desk.key(0x7A, false, Held::default());
+    s.hot(record);
+    assert!(s.desk.holding.is_empty() && s.desk.recording.is_none());
+}
+
+#[test]
+fn a_recording_is_paused_and_split_with_its_buttons() {
+    let mut s = Stand::new(red_and_blue(), folder());
+    s.records();
+    s.wait(30);
+    s.click("Pause Recording");
+    s.wait(3);
+    assert!(s.desk.recording.as_ref().unwrap().paused());
+    s.click("Unpause Recording");
+    s.wait(30);
+    s.click("Split Recording File");
+    s.until("there is a second file", |d| d.recording.as_ref().unwrap().files().len() == 2);
+    s.wait(30);
+    let files = s.desk.recording.as_ref().unwrap().files();
+    s.desk.finish();
+    for file in files {
+        assert!(std::fs::metadata(&file).unwrap().len() > 1000);
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn the_last_moments_and_a_picture_are_saved() {
+    let mut settings = folder();
+    settings.replay.on = true;
+    let mut s = Stand::new(red_and_blue(), settings);
+    s.click("Start Replay Buffer");
+    s.until("it runs", |d| d.replay.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
+    s.wait(40);
+    s.click("Save Replay");
+    s.until("a replay is there", |d| d.said.starts_with("Replay saved to "));
+    let file = PathBuf::from(s.desk.said.strip_prefix("Replay saved to ").unwrap());
+    assert!(file.file_name().unwrap().to_string_lossy().starts_with("Replay ") && std::fs::metadata(&file).unwrap().len() > 1000);
+    std::fs::remove_file(file).unwrap();
+    s.click("Stop Replay Buffer");
+    assert!(!s.desk.busy());
+    s.desk.shoot(s.desk.studio.view().program);
+    s.until("a picture is there", |d| d.said.starts_with("Screenshot saved to "));
+    let file = PathBuf::from(s.desk.said.strip_prefix("Screenshot saved to ").unwrap());
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!((&bytes[1..4], &bytes[16..24]), (&b"PNG"[..], &[0, 0, 7, 128, 0, 0, 4, 56][..]), "1920 x 1080");
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn a_stream_with_a_delay_is_left_first_and_cut_off_second() {
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut settings = folder();
+    settings.add_destination(Platform::Other);
+    settings.destinations[0].server = format!("rtmp://{}/live", nobody.local_addr().unwrap());
+    settings.destinations[0].sealed = rusty_win::secret::seal("test").unwrap();
+    settings.delay = 30;
+    let mut s = Stand::new(quiet_project(), settings);
+    s.click("Start Streaming");
+    s.wait(50);
+    s.click("Stop Streaming");
+    assert!(s.desk.broadcast.as_ref().is_some_and(|b| b.leaving.is_some()));
+    s.wait(50);
+    let button = s.there.values().map(|(n, _)| n.clone()).find(|n| n.starts_with("End Now")).unwrap();
+    s.click(&button);
+    assert!(s.desk.broadcast.is_none());
+}
+
+#[test]
+fn sounds_have_tracks_and_more_in_one_window() {
+    let mut project = quiet_project();
+    project.add_global("Desk", Source::Desktop { device: Some("none".into()) });
+    let mut s = Stand::new(project, folder());
+    s.click("Advanced Audio Properties");
+    s.wait(5);
+    s.click("Track 2 of Desk");
+    s.click("Mono of Desk");
+    s.click("Audio Monitoring of Desk");
+    s.wait(3);
+    s.click("Monitor and Output");
+    let audio = &s.desk.project.inputs[0].audio;
+    assert_eq!((audio.tracks, audio.mono, audio.monitor), (0b11_1101, true, Monitor::Both));
+    s.click("Close");
+    s.click("Settings");
+    s.click("Audio");
+    s.wait(5);
+    s.click("Enable Push-to-mute for Desk");
+    s.click("OK");
+    assert!(s.desk.project.inputs[0].audio.hush.on && s.desk.project.inputs[0].audio.mono);
 }
 
 #[test]
@@ -626,8 +800,10 @@ fn the_sounds_of_all_scenes_are_set_in_the_settings() {
     s.desk.dialogs.sheet.as_mut().unwrap().page = Page::Audio;
     s.wait(10);
     // The second place for a microphone: the first one stays free.
-    s.press(s.at("Mic/Aux 2") + vec2(200.0, 0.0));
-    s.click("Default");
+    let list = s.at("Mic/Aux 2") + vec2(200.0, 0.0);
+    s.press(list);
+    // The device for monitoring has one, too.
+    s.press(s.near("Default", list));
     s.click("OK");
     let input = &s.desk.project.inputs[0];
     assert!(input.global && input.name == "Mic/Aux 2" && s.desk.program.heard(input).1 == 1.0, "{input:?}");
@@ -1051,10 +1227,25 @@ fn pictures_of_the_window() {
     s.desk.notice("Twitch: the stream key is missing.");
     s.wait(3);
     s.click("Settings");
-    for page in ["General", "Appearance", "Stream", "Output", "Audio", "Video", "Advanced"] {
+    for page in ["General", "Appearance", "Stream", "Output", "Video", "Accessibility", "Advanced", "Hotkeys", "Audio"] {
         s.click(page);
         s.wait(10);
         s.frame(Some(&to.join(format!("settings-{page}.ppm"))));
+    }
+    s.click("Hotkeys");
+    let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
+    let combo = Combo { key: 0x78, held: CTRL };
+    sheet.hotkeys = [Act::StartStream, Act::StopStream, Act::StartRecording].map(|act| Hotkey { act, combo }).into();
+    sheet.hotkeys.push(Hotkey { act: Act::StopRecording, combo: Combo { key: 0x7C, held: Held::default() } });
+    s.wait(3);
+    s.click("Other Keys for Stop Recording");
+    s.wait(5);
+    s.frame(Some(&to.join("settings-Hotkeys-chosen.ppm")));
+    s.click("Output");
+    for tab in [super::settings::Tab::Recording, super::settings::Tab::Audio, super::settings::Tab::Replay] {
+        s.desk.dialogs.sheet.as_mut().unwrap().tab = tab;
+        s.wait(10);
+        s.frame(Some(&to.join(format!("settings-Output-{tab:?}.ppm"))));
     }
     // An own one, a server without encryption, and a codec with a profile.
     s.click("Stream");
@@ -1069,6 +1260,8 @@ fn pictures_of_the_window() {
     s.frame(Some(&to.join("settings-Stream-own.ppm")));
     s.size = (1280, 800);
     s.click("Output");
+    s.click("Recording");
+    s.wait(3);
     let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
     sheet.settings.record_as(rusty_core::Codec::ProRes);
     sheet.settings.file = rusty_core::Container::Mp4;
@@ -1081,6 +1274,10 @@ fn pictures_of_the_window() {
     s.key(Key::Escape, Modifiers::NONE);
     s.wait(3);
     s.click("Cancel");
+    s.click("Advanced Audio Properties");
+    s.wait(10);
+    s.frame(Some(&to.join("sounds.ppm")));
+    s.click("Close");
     s.desk.prefs.mixer_upright = false;
     s.desk.prefs.scene_grid = true;
     for theme in look::TONES.iter().map(|t| t.name) {
@@ -1103,6 +1300,8 @@ fn pictures_of_the_window() {
     s.desk.notices.clear();
     s.desk.project.remove_scene(s.desk.project.scenes[3].id);
     s.size = (1280, 800);
+    s.desk.settings.replay.on = true;
+    s.desk.start_replay();
     s.desk.record();
     s.wait(150);
     s.press(s.on_canvas(400.0, 960.0));

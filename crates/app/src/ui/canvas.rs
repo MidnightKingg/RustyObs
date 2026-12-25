@@ -8,9 +8,6 @@ use super::{Desk, PREVIEW, PROGRAM, context_menu, show_picture};
 use crate::look::tone;
 use crate::settings::Snap;
 
-/// Around what is chosen, and around what the mouse is over.
-const CHOSEN: Color32 = Color32::from_rgb(0xFF, 0x32, 0x42);
-const OVER: Color32 = Color32::from_rgb(0x4C, 0x8D, 0xFF);
 /// Lines that something snapped to.
 const SNAPPED: Color32 = Color32::from_rgb(0x46, 0xD1, 0x7B);
 /// How high the strip below the preview is.
@@ -240,6 +237,10 @@ impl Desk {
                 if ui.button("Add Source").clicked() {
                     self.add_source();
                 }
+                if ui.button("Screenshot (Preview)").clicked() {
+                    let view = self.studio.view();
+                    self.shoot(view.preview.or(view.program));
+                }
                 ui.checkbox(&mut self.sight.locked, "Lock Preview");
             }
         });
@@ -249,9 +250,15 @@ impl Desk {
         let Some(id) = self.chosen else { return };
         let Some(layer) = self.project.layer(id).filter(|l| l.visible && self.has_picture(l)) else { return };
         let drawn = layer.drawn(self.size_of(layer));
-        let color = if layer.locked { tone().warn } else { CHOSEN };
+        let color = if layer.locked { tone().warn } else { ink(self.prefs.colors.chosen) };
         let painter = ui.painter_at(room);
         outline(&painter, sight, &drawn, Stroke::new(1.5, color));
+        let corners = drawn.corners().map(|p| sight.to(p));
+        for (side, cut) in [layer.crop.top, layer.crop.right, layer.crop.bottom, layer.crop.left].into_iter().enumerate() {
+            if cut > 0 {
+                painter.line_segment([corners[side], corners[(side + 1) % 4]], Stroke::new(2.0, ink(self.prefs.colors.cropped)));
+            }
+        }
         if layer.locked {
             return;
         }
@@ -319,7 +326,7 @@ impl Desk {
                 Some(Grip::Body) => ui.set_cursor_icon(CursorIcon::Move),
                 None => {
                     if let Some(layer) = self.under(sight.from(at)).and_then(|id| self.project.layer(id)) {
-                        outline(&ui.painter_at(response.rect), sight, &layer.drawn(self.size_of(layer)), Stroke::new(1.0, OVER));
+                        outline(&ui.painter_at(response.rect), sight, &layer.drawn(self.size_of(layer)), Stroke::new(1.0, ink(self.prefs.colors.over)));
                     }
                 }
             }
@@ -352,6 +359,10 @@ fn lines(project: &Project, but: Id, to: Snap, size_of: impl Fn(&Layer) -> Optio
     let others: Vec<Room> = project.scene().layers.iter().filter(|l| to.sources && l.id != but && l.visible && project.input(l.input).is_some_and(|i| !i.source.is_sound())).map(|l| l.drawn(size_of(l)).bounds()).collect();
     let (w, h) = (project.canvas.0 as f32, project.canvas.1 as f32);
     (guides(w, to.edges, to.centre, others.iter().map(|b| (b.x, b.w))), guides(h, to.edges, to.centre, others.iter().map(|b| (b.y, b.h))))
+}
+
+pub(super) fn ink([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
 
 fn outline(painter: &egui::Painter, sight: Sight, of: &Turned, stroke: Stroke) {

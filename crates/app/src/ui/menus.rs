@@ -128,6 +128,9 @@ impl Desk {
         ui.separator();
         ui.add_enabled_ui(self.can_place(id), |ui| ui.menu_button("Transform", |ui| self.transform_menu(ui, id)));
         ui.add_enabled_ui(self.chosen.is_some(), |ui| ui.menu_button("Order", |ui| self.order_menu(ui, id)));
+        if ui.button("Advanced Audio Properties").clicked() {
+            self.dialogs.sounds = Some(Default::default());
+        }
         ui.separator();
         ui.menu_button("Preview Scaling", |ui| {
             if ui.radio(self.sight.zoom.is_none(), "Scale to Window").clicked() {
@@ -451,6 +454,12 @@ impl Desk {
         ui.separator();
         self.filters_menu(ui, input.id);
         ui.separator();
+        if ui.add_enabled(self.view.inputs.contains_key(&input.id), Button::new("Screenshot")).clicked() {
+            self.shoot_source(id);
+        }
+        if input.source.is_sound() && ui.button("Advanced Audio Properties").clicked() {
+            self.dialogs.sounds = Some(Default::default());
+        }
         if ui.button("Properties").clicked() {
             self.open_properties(input.id);
         }

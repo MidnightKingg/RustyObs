@@ -225,6 +225,9 @@ pub enum Icon {
     Pause,
     Play,
     Application,
+    Split,
+    Mark,
+    Save,
 }
 
 /// Draws an icon in the middle of `rect`, 16 units large.
@@ -350,6 +353,17 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for (x, y) in [(-6.0, -6.0), (1.0, -6.0), (-6.0, 1.0), (1.0, 1.0)] {
                 frame(x, y, 5.0, 5.0);
             }
+        }
+        Icon::Split => {
+            closed(&[(-7.0, -4.5), (-3.0, -4.5), (-3.0, 4.5), (-7.0, 4.5)]);
+            closed(&[(3.0, -4.5), (7.0, -4.5), (7.0, 4.5), (3.0, 4.5)]);
+            [-6.5, -1.5, 3.5].iter().for_each(|y| line(&[(0.0, *y), (0.0, y + 3.0)]));
+        }
+        Icon::Mark => closed(&[(-4.0, -6.5), (4.0, -6.5), (4.0, 6.0), (0.0, 2.5), (-4.0, 6.0)]),
+        Icon::Save => {
+            line(&[(0.0, -6.5), (0.0, 1.5)]);
+            line(&[(-3.5, -2.0), (0.0, 1.5), (3.5, -2.0)]);
+            line(&[(-6.5, 2.0), (-6.5, 6.0), (6.5, 6.0), (6.5, 2.0)]);
         }
     }
 }

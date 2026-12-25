@@ -129,6 +129,27 @@ impl Act {
             _ => None,
         }
     }
+
+    /// What takes it back. One key can do both, in turns.
+    fn opposite(self) -> Option<Self> {
+        Some(match self {
+            Self::StartStream => Self::StopStream,
+            Self::StopStream => Self::StartStream,
+            Self::StartRecording => Self::StopRecording,
+            Self::StopRecording => Self::StartRecording,
+            Self::Pause => Self::Unpause,
+            Self::Unpause => Self::Pause,
+            Self::StartReplay => Self::StopReplay,
+            Self::StopReplay => Self::StartReplay,
+            Self::StartStudioMode => Self::StopStudioMode,
+            Self::StopStudioMode => Self::StartStudioMode,
+            Self::Show(id) => Self::Hide(id),
+            Self::Hide(id) => Self::Show(id),
+            Self::Mute(id) => Self::Unmute(id),
+            Self::Unmute(id) => Self::Mute(id),
+            _ => return None,
+        })
+    }
 }
 
 /// One thing that keys do.
@@ -146,6 +167,11 @@ pub fn pressed<'a>(all: impl Iterator<Item = &'a Hotkey>, key: u16, held: Held) 
     fit.iter().filter(|h| Some(h.combo.held.count()) == most).map(|h| h.act).collect()
 }
 
+/// What else has the same keys, and was probably not meant to.
+pub fn clash(all: &[Hotkey], one: &Hotkey) -> Option<Act> {
+    all.iter().find(|h| h.combo == one.combo && h.act != one.act && Some(h.act) != one.act.opposite()).map(|h| h.act)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +187,9 @@ mod tests {
         assert_eq!(press(1, both), [Act::Transition]);
         assert!(press(1, shift).is_empty() && press(3, ctrl).is_empty());
         assert_eq!(press(2, shift), [Act::PushToTalk(5)], "also while running");
+        assert_eq!(clash(&all, &all[0]), None, "one key in turns");
+        let more = [hot(Act::Mute(1), 3, ctrl), hot(Act::Unmute(1), 3, ctrl), hot(Act::Mute(2), 3, ctrl), hot(Act::Mute(3), 3, shift)];
+        assert_eq!([0, 1, 2, 3].map(|n| clash(&more, &more[n])), [Some(Act::Mute(2)), Some(Act::Mute(2)), Some(Act::Mute(1)), None]);
     }
 
     #[test]

@@ -1,12 +1,15 @@
 //! The mixer: for each sound how loud it is, and how loud it should be.
 
-use egui::{Color32, CornerRadius, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{CornerRadius, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rusty_core::mix::{Frame, decibels, from_decibels};
-use rusty_core::project::{Input, LOUDEST};
+use rusty_core::project::{Input, LOUDEST, Monitor};
 
+use super::audio::Sounds;
+use super::canvas::ink;
 use super::docks::{hint, with_tools};
 use super::{Desk, Named};
 use crate::look::{self, Icon, tone};
+use crate::settings::Colors;
 
 /// The scale: from here to 0 dB for how loud it is, and to `LOUDEST` for the handle.
 const LEAST: f32 = -60.0;
@@ -31,9 +34,10 @@ impl Meter {
         *self = Self { level: [level, level * 0.8], peak: level * 1.2, stays: 60.0 };
     }
 
-    fn follow(&mut self, now: Frame, passed: f32) {
+    /// `falls`: by how many decibels.
+    fn follow(&mut self, now: Frame, passed: f32, falls: f32) {
         for (level, now) in self.level.iter_mut().zip(now) {
-            *level = now.max(from_decibels(decibels(*level) - 26.0 * passed));
+            *level = now.max(from_decibels(decibels(*level) - falls));
         }
         let loudest = now[0].max(now[1]);
         self.stays -= passed;
@@ -50,7 +54,7 @@ impl Desk {
         self.meters.retain(|id, _| self.project.input(*id).is_some());
         let sounds: Vec<Input> = self.project.sounds().filter(|i| self.program.heard(i) != (0.0, 0.0)).cloned().collect();
         for input in &sounds {
-            self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed);
+            self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed, self.prefs.decay.speed() * passed);
         }
         let (list, tools) = with_tools(ui);
         ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
@@ -68,12 +72,17 @@ impl Desk {
             }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            if look::icon_button(ui, Icon::Settings, "Audio Settings").clicked() {
-                self.open_settings();
-                self.dialogs.sheet.iter_mut().for_each(|s| s.page = super::settings::Page::Audio);
+            if look::icon_button(ui, Icon::Settings, "Advanced Audio Properties").clicked() {
+                self.dialogs.sounds = Some(Sounds::default());
             }
             let more = look::icon_button(ui, Icon::More, "Mixer Menu");
-            Popup::menu(&more).show(|ui| _ = ui.checkbox(&mut self.prefs.mixer_upright, "Vertical Layout"));
+            Popup::menu(&more).show(|ui| {
+                ui.checkbox(&mut self.prefs.mixer_upright, "Vertical Layout");
+                if ui.button("Audio Settings").clicked() {
+                    self.open_settings();
+                    self.dialogs.sheet.iter_mut().for_each(|s| s.page = super::settings::Page::Audio);
+                }
+            });
         });
     }
 
@@ -90,7 +99,7 @@ impl Desk {
         let track = Rect::from_min_max(room.min + vec2(4.0, 6.0), pos2(room.right() - 4.0, room.bottom() - 34.0));
         let bars = track.with_max_x(track.left() + 14.0);
         let meter = self.meters.get(&input.id).copied().unwrap_or_default();
-        draw_meter(ui.painter(), bars, meter, input.muted, true);
+        draw_meter(ui.painter(), bars, meter, input.muted, true, &self.prefs.colors);
         scale(ui.painter(), bars, true);
         let slot = track.with_min_x(track.right() - 26.0);
         self.volume(&mut inside, slot, input, true);
@@ -112,7 +121,7 @@ impl Desk {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(shown(decibels(input.volume))).font(look::numbers(12.0)).color(tone().dim)));
         });
         let bars = Rect::from_min_size(pos2(room.left(), rect.top() + 26.0), vec2(room.width(), 8.0));
-        draw_meter(ui.painter(), bars, self.meters.get(&input.id).copied().unwrap_or_default(), input.muted, false);
+        draw_meter(ui.painter(), bars, self.meters.get(&input.id).copied().unwrap_or_default(), input.muted, false, &self.prefs.colors);
         scale(ui.painter(), bars, false);
         let line = Rect::from_min_max(pos2(room.left(), rect.bottom() - 27.0), pos2(room.right(), rect.bottom() - 2.0));
         self.volume(&mut inside, line.with_max_x(line.right() - 58.0), input, false);
@@ -127,7 +136,8 @@ impl Desk {
         if self.name_field(ui, Named::Sound(input.id), width) {
             return;
         }
-        let trouble = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()).cloned();
+        let monitor = || self.studio.mixer.monitor_trouble().filter(|_| input.audio.monitor != Monitor::Off).map(|why| format!("It cannot be monitored: {why}"));
+        let trouble = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()).cloned().or_else(monitor);
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
         look::short_text(ui.painter(), rect.left_center(), rect.width(), &input.name, egui::FontId::proportional(13.0), if trouble.is_some() { tone().warn } else { tone().text });
         if response.double_clicked() {
@@ -150,6 +160,9 @@ impl Desk {
             if ui.button("Properties").clicked() {
                 self.open_properties(input.id);
             }
+            if ui.button("Advanced Audio Properties").clicked() {
+                self.dialogs.sounds = Some(Sounds::default());
+            }
             if ui.button("Reset to 0 dB").clicked() {
                 self.project.input_mut(input.id).into_iter().for_each(|i| i.volume = 1.0);
             }
@@ -170,7 +183,7 @@ impl Desk {
     }
 }
 
-fn shown(db: f32) -> String {
+pub(super) fn shown(db: f32) -> String {
     if db <= LEAST { "-inf dB".to_owned() } else { format!("{db:.1} dB") }
 }
 
@@ -180,8 +193,8 @@ fn along(room: Rect, upright: bool, db: f32, most: f32) -> f32 {
 }
 
 /// Left and right as two bars beside each other, with the loudest of the last moments.
-fn draw_meter(painter: &egui::Painter, room: Rect, meter: Meter, muted: bool, upright: bool) {
-    let parts = [(LEAST, LOUD, Color32::from_rgb(0x3F, 0xBF, 0x5F)), (LOUD, HOT, Color32::from_rgb(0xE0, 0xC0, 0x3A)), (HOT, 0.0, Color32::from_rgb(0xE5, 0x4B, 0x4B))];
+fn draw_meter(painter: &egui::Painter, room: Rect, meter: Meter, muted: bool, upright: bool, colors: &Colors) {
+    let parts = [(LEAST, LOUD, ink(colors.quiet)), (LOUD, HOT, ink(colors.loud)), (HOT, 0.0, ink(colors.hot))];
     for (side, level) in meter.level.iter().enumerate() {
         let half = |from: f32, long: f32| if side == 0 { from..=from + long / 2.0 - 1.0 } else { from + long / 2.0 + 1.0..=from + long };
         for (from, until, color) in parts {

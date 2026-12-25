@@ -381,6 +381,70 @@ pub struct Prefs {
     pub record_streams: bool,
     /// Goes on recording when the stream ends.
     pub keep_recording: bool,
+    /// The same for the replay buffer.
+    pub replay_streams: bool,
+    pub keep_replay: bool,
+    pub hotkeys: When,
+    pub decay: Decay,
+    pub colors: Colors,
+}
+
+/// When hotkeys do something.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    #[default]
+    Always,
+    /// Another program is in front.
+    Behind,
+    /// RustyObs is in front.
+    InFront,
+}
+
+/// How fast a meter falls once a sound is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decay {
+    #[default]
+    Fast,
+    Medium,
+    Slow,
+}
+
+impl Decay {
+    /// In decibels a second.
+    pub fn speed(self) -> f32 {
+        match self {
+            Self::Fast => 24.0,
+            Self::Medium => 12.0,
+            Self::Slow => 8.5,
+        }
+    }
+}
+
+/// The colours that say something: around sources in the preview, and in the meters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Colors {
+    pub chosen: [u8; 3],
+    /// A side that is cropped.
+    pub cropped: [u8; 3],
+    /// What the mouse is over.
+    pub over: [u8; 3],
+    pub quiet: [u8; 3],
+    pub loud: [u8; 3],
+    pub hot: [u8; 3],
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self { chosen: [0xFF, 0x32, 0x42], cropped: [0x46, 0xD1, 0x7B], over: [0x4C, 0x8D, 0xFF], quiet: [0x3F, 0xBF, 0x5F], loud: [0xE0, 0xC0, 0x3A], hot: [0xE5, 0x4B, 0x4B] }
+    }
+}
+
+impl Colors {
+    /// Also apart for those who do not tell red from green.
+    pub const APART: Self = Self { chosen: [0xE6, 0x9F, 0x00], cropped: [0xCC, 0x79, 0xA7], over: [0x56, 0xB4, 0xE9], quiet: [0x2B, 0x8A, 0xD6], loud: [0xF0, 0xE4, 0x42], hot: [0xD5, 0x5E, 0x00] };
 }
 
 /// What the edges of a source snap to on the canvas.
@@ -448,6 +512,11 @@ impl Default for Prefs {
             ffmpeg: PathBuf::new(),
             record_streams: false,
             keep_recording: false,
+            replay_streams: false,
+            keep_replay: false,
+            hotkeys: When::default(),
+            decay: Decay::default(),
+            colors: Colors::default(),
         }
     }
 }
@@ -646,7 +715,7 @@ impl Settings {
 /// How long a file may be held by another program.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 /// In seconds. What waits is in memory.
-const MOST_DELAY: u32 = 900;
+pub const MOST_DELAY: u32 = 900;
 
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {

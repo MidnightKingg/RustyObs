@@ -1,4 +1,4 @@
-//! Streaming and recording: the buttons, the platforms, and how it all is doing.
+//! Streaming, recording and replays: the buttons, the platforms, and how it all is doing.
 
 use std::time::{Duration, Instant};
 
@@ -56,29 +56,64 @@ impl Desk {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let wide = ui.available_width();
             let live = self.broadcast.is_some();
-            if look::wide_button(ui, wide, if live { "Stop Streaming" } else { "Start Streaming" }, live.then_some(tone().live)).clicked() && self.once(1) {
-                match (live, self.prefs.ask_start_stream, self.prefs.ask_stop_stream) {
+            // How long viewers still have something to see.
+            let left = self.broadcast.as_ref().and_then(|b| Some(b.delay.saturating_sub(b.leaving?.elapsed())));
+            let text = match left {
+                Some(left) => format!("End Now ({} s left)", left.as_secs() + 1),
+                None => if live { "Stop Streaming" } else { "Start Streaming" }.into(),
+            };
+            if look::wide_button(ui, wide, &text, live.then_some(tone().live)).clicked() && self.once(1) {
+                match (live, self.prefs.ask_start_stream, self.prefs.ask_stop_stream && left.is_none()) {
                     (false, true, _) => self.dialogs.sure = Some(Sure::StartStream),
                     (true, _, true) => self.dialogs.sure = Some(Sure::StopStream),
                     (false, ..) => self.go_live(),
-                    (true, ..) => self.end_stream(),
+                    (true, ..) => self.leave_stream(),
                 }
                 self.done(1);
             }
-            let phase = self.recording.as_ref().map(|r| r.status.lock().unwrap().phase);
+            let state = self.recording.as_ref().map(|r| (r.phase(), r.paused(), r.chapters));
+            let phase = state.map(|(phase, ..)| phase);
             let (text, can) = match phase {
                 None => ("Start Recording", true),
                 Some(Phase::Starting) => ("Starting…", false),
                 Some(Phase::Stopping) => ("Stopping…", false),
                 Some(_) => ("Stop Recording", true),
             };
-            if ui.add_enabled_ui(can, |ui| look::wide_button(ui, wide, text, phase.map(|_| tone().live))).inner.clicked() && self.once(0) {
-                match &self.recording {
-                    Some(_) if self.prefs.ask_stop_record => self.dialogs.sure = Some(Sure::StopRecording),
-                    Some(recording) => recording.stop(),
-                    None => self.record(),
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let more = match state {
+                    Some((Phase::On, _, chapters)) => 52.0 + if chapters { 26.0 } else { 0.0 },
+                    _ => 0.0,
+                };
+                // The words come first: without room beside them, the rest is below.
+                let beside = wide - more >= 104.0;
+                if ui.add_enabled_ui(can, |ui| look::wide_button(ui, if beside { wide - more } else { wide }, text, phase.map(|_| tone().live))).inner.clicked() && self.once(0) {
+                    match &self.recording {
+                        Some(_) if self.prefs.ask_stop_record => self.dialogs.sure = Some(Sure::StopRecording),
+                        Some(recording) => recording.stop(),
+                        None => self.record(),
+                    }
+                    self.done(0);
                 }
-                self.done(0);
+                if more > 0.0 && !beside {
+                    ui.end_row();
+                    ui.add_space((wide - more) / 2.0);
+                }
+                let (Some(recording), Some((Phase::On, paused, chapters))) = (&self.recording, state) else { return };
+                let (icon, tip) = if paused { (Icon::Play, "Unpause Recording") } else { (Icon::Pause, "Pause Recording") };
+                if look::icon_toggle(ui, icon, tip, if paused { tone().warn } else { tone().dim }).clicked() {
+                    recording.pause(!paused);
+                }
+                let button = |ui: &mut Ui, icon, tip| ui.add_enabled_ui(!paused, |ui| look::icon_button(ui, icon, tip)).inner.clicked();
+                if button(ui, Icon::Split, "Split Recording File") {
+                    recording.split();
+                }
+                if chapters && button(ui, Icon::Mark, "Add Chapter Marker") {
+                    recording.mark();
+                }
+            });
+            if self.settings.replay.on || self.replay.is_some() {
+                self.replay_buttons(ui, wide);
             }
             let studio = self.prefs.studio.on;
             if look::wide_button(ui, wide, "Studio Mode", studio.then_some(tone().select)).clicked() {
@@ -89,6 +124,23 @@ impl Desk {
             }
             if look::wide_button(ui, wide, "Exit", None).clicked() {
                 self.close();
+            }
+        });
+    }
+
+    fn replay_buttons(&mut self, ui: &mut Ui, wide: f32) {
+        let on = self.replay.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let text = if on { "Stop Replay Buffer" } else { "Start Replay Buffer" };
+            if look::wide_button(ui, if on { wide - 26.0 } else { wide }, text, on.then_some(tone().live)).clicked() && self.once(2) {
+                if on { self.stop_replay() } else { self.start_replay() }
+                self.done(2);
+            }
+            if let Some(replay) = self.replay.as_ref().filter(|_| on)
+                && look::icon_button(ui, Icon::Save, "Save Replay").clicked()
+            {
+                replay.save();
             }
         });
     }
@@ -189,6 +241,10 @@ impl Desk {
         for id in there.iter().filter(|id| !self.settings.destinations.iter().any(|d| d.id == **id && d.on)) {
             broadcast.remove(*id);
         }
+        // Nobody joins one that ends.
+        if broadcast.leaving.is_some() {
+            return;
+        }
         let (mut wrong, backend) = (Vec::new(), self.devices.backend_now());
         for at in 0..self.settings.destinations.len() {
             let destination = &self.settings.destinations[at];
@@ -218,8 +274,11 @@ impl Desk {
             part(ui, format!("{:.2} / {:.2} FPS", self.numbers.fps, self.settings.fps as f32), tone().text);
             part(ui, format!("CPU: {:.1}%", self.numbers.cpu), tone().text);
             let lamp = |on: bool| if on { tone().live } else { tone().dim };
-            part(ui, format!("REC: {}", time(record.as_ref().and_then(|s| s.since).map_or(Duration::ZERO, |s| s.elapsed()))), lamp(record.is_some()));
-            part(ui, format!("LIVE: {}", time(self.broadcast.as_ref().map_or(Duration::ZERO, |b| b.since.elapsed()))), lamp(self.broadcast.is_some()));
+            let paused = record.as_ref().is_some_and(|s| s.paused.is_some());
+            part(ui, format!("REC: {}{}", time(record.as_ref().map_or(Duration::ZERO, Status::long)), if paused { " (Paused)" } else { "" }), if paused { tone().warn } else { lamp(record.is_some()) });
+            let (long, delay) = self.broadcast.as_ref().map_or_else(Default::default, |b| (b.since.elapsed(), b.delay));
+            let later = if delay.is_zero() { String::new() } else { format!(" (Delay {} s)", delay.as_secs()) };
+            part(ui, format!("LIVE: {}{later}", time(long)), lamp(self.broadcast.is_some()));
             if let Some(broadcast) = &self.broadcast {
                 let lost: u64 = broadcast.channels.iter().map(|c| c.status.lock().unwrap().lost).sum();
                 part(ui, format!("Dropped Frames: {lost}"), if lost > 0 { tone().warn } else { tone().text });
@@ -231,9 +290,9 @@ impl Desk {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(status) = &record {
                     ui.label(quiet(format!("Recording, {}", bytes(status.bytes))));
-                } else if let Some(file) = &self.last_recording {
-                    ui.add(egui::Label::new(quiet(format!("Recording saved to {}", file.display()))).truncate());
+                    ui.separator();
                 }
+                ui.add(egui::Label::new(quiet(self.said.as_str())).truncate());
             });
         });
     }
@@ -258,6 +317,9 @@ impl Desk {
             let status = recording.status.lock().unwrap();
             rows.push(("Recording".into(), format!("{}, {} frames skipped", bytes(status.bytes), status.lost), status.lost > 0));
         }
+        if let Some(replay) = &self.replay {
+            rows.push(("Replay Buffer".into(), bytes(replay.status.lock().unwrap().bytes), false));
+        }
         for channel in self.broadcast.iter().flat_map(|b| &b.channels) {
             let status = channel.status.lock().unwrap();
             let title = self.settings.destinations.iter().find(|d| d.id == channel.id).map_or("Stream", |d| d.title());
@@ -274,10 +336,15 @@ impl Desk {
                 });
             }
             if ui.button("Reset").clicked() {
-                [&shared.frames, &shared.missed].iter().for_each(|n| n.store(0, Relaxed));
-                self.numbers.last = None;
+                self.reset_stats();
             }
         });
+    }
+
+    pub(super) fn reset_stats(&mut self) {
+        let shared = &self.studio.shared;
+        [&shared.frames, &shared.missed].iter().for_each(|n| n.store(0, std::sync::atomic::Ordering::Relaxed));
+        self.numbers.last = None;
     }
 
     fn count(&mut self) {
@@ -294,7 +361,7 @@ impl Desk {
             numbers.fps = frames.saturating_sub(frames_then) as f32 / passed;
         }
         (numbers.last, numbers.memory) = (Some((Instant::now(), cpu, frames)), memory);
-        let looked_at = self.recording.is_some() || self.prefs.layout.place_mut(Dock::Stats).is_some_and(|p| p.shown);
+        let looked_at = self.recording.is_some() || self.replay.is_some() || self.prefs.layout.place_mut(Dock::Stats).is_some_and(|p| p.shown);
         self.room = if looked_at { rusty_win::ask::room(&self.settings.folder) } else { None };
     }
 
@@ -329,13 +396,30 @@ impl Desk {
             if self.prefs.record_streams && self.recording.is_none() {
                 self.record();
             }
+            if self.prefs.replay_streams && self.settings.replay.on && self.replay.is_none() {
+                self.start_replay();
+            }
+        }
+    }
+
+    /// With a delay, viewers see the rest of it first. Asked for again, it ends at once.
+    pub(super) fn leave_stream(&mut self) {
+        match &mut self.broadcast {
+            Some(broadcast) if broadcast.leaving.is_none() && !broadcast.delay.is_zero() => broadcast.leave(),
+            _ => self.end_stream(),
         }
     }
 
     pub(super) fn end_stream(&mut self) {
         if let Some(broadcast) = self.broadcast.take() {
             // It says goodbye to the platforms, which takes a moment.
-            self.ending.push(std::thread::spawn(move || drop(broadcast)));
+            self.ending.push(std::thread::spawn(move || {
+                drop(broadcast);
+                Vec::new()
+            }));
+            if self.prefs.replay_streams && !self.prefs.keep_replay {
+                self.stop_replay();
+            }
             if self.prefs.record_streams && !self.prefs.keep_recording {
                 self.recording.iter().for_each(Recording::stop);
             }
@@ -345,11 +429,16 @@ impl Desk {
     /// Takes away what has ended by itself, and says why.
     pub(super) fn watch_outputs(&mut self) {
         self.count();
-        self.ending.retain(|e| !e.is_finished());
+        for one in self.ending.extract_if(.., |e| e.is_finished()).collect::<Vec<_>>() {
+            self.heard(one.join().unwrap_or_default());
+        }
+        self.watch_replay();
         if let Some(recording) = &self.recording {
             let status = recording.status.lock().unwrap().clone();
             if status.phase == Phase::Off {
-                self.last_recording = status.since.map(|_| recording.file());
+                if status.since.is_some() {
+                    self.said = format!("Recording saved to {}", recording.file().display());
+                }
                 self.recording = None;
                 if let Some(why) = status.trouble {
                     self.notice(why);

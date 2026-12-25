@@ -5,6 +5,7 @@ use rusty_core::geometry::Rect as Room;
 use rusty_core::project::{Id, Input, Layer, Source, Text};
 use rusty_win::draw;
 
+use super::audio::Sounds;
 use super::docks::hint;
 use super::filters::Sieves;
 use super::properties::Properties;
@@ -28,12 +29,14 @@ pub(super) struct Dialogs {
     pub transform: Option<Placing>,
     pub filters: Option<Sieves>,
     pub transition: Option<Setting>,
+    /// The advanced audio properties.
+    pub sounds: Option<Sounds>,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -135,6 +138,7 @@ impl Desk {
         self.show_transform(ui);
         self.show_filters(ui);
         self.show_transition(ui);
+        self.show_sounds(ui);
         self.show_adding(ui);
         self.show_sheet(ui);
         self.show_question(ui);
@@ -195,8 +199,13 @@ impl Desk {
             self.closed = self.notices.is_empty();
             return;
         }
+        let running: String = [
+            (self.broadcast.is_some(), "The stream ends on all platforms. "),
+            (self.recording.is_some(), "The recording ends, and is saved. "),
+            (self.replay.is_some(), "The replay buffer ends, and what was not saved of it is lost."),
+        ].iter().filter(|(on, _)| *on).map(|(_, text)| *text).collect();
         let (title, text, names) = match sure {
-            Sure::Close => ("Exit RustyObs?", "It is still streaming or recording. If you exit, the stream ends and the recording is saved.", ["Stop and Exit", "Keep Going"]),
+            Sure::Close => ("Exit RustyObs?", running.as_str(), ["Stop and Exit", "Keep Going"]),
             Sure::StartStream => ("Start Streaming?", "Your viewers will see and hear what is in the program from now on.", ["Start Streaming", "Cancel"]),
             Sure::StopStream => ("Stop Streaming?", "The stream ends on all platforms.", ["Stop Streaming", "Keep Going"]),
             Sure::StopRecording => ("Stop Recording?", "What was recorded up to now is saved.", ["Stop Recording", "Keep Going"]),
@@ -213,7 +222,7 @@ impl Desk {
             match sure {
                 Sure::Close => self.closed = true,
                 Sure::StartStream => self.go_live(),
-                Sure::StopStream => self.end_stream(),
+                Sure::StopStream => self.leave_stream(),
                 Sure::StopRecording => self.recording.iter().for_each(crate::record::Recording::stop),
             }
         }

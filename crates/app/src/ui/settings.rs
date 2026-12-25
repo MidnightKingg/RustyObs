@@ -3,19 +3,23 @@
 use std::collections::HashMap;
 
 use egui::{ComboBox, CornerRadius, DragValue, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
-use rusty_core::project::{Project, Size, Source};
+use rusty_core::keys::Hotkey;
+use rusty_core::naming::{PARTS, USUAL};
+use rusty_core::project::{Id, LINGER, Project, Push, Size, Source};
 use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
-use rusty_core::{Codec, Container, Effort};
+use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Maker};
 use rusty_win::sound::Device;
 use rusty_win::{ask, desk, ffmpeg, secret};
 
+use super::audio::tracks;
 use super::dialogs::{answers, modal};
+use super::hotkeys::Choosing;
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
 use crate::look::{self, Icon, TONES, tone};
 use crate::reel::Phase;
-use crate::settings::{Coding, Destination, Platform, Prefs, Settings, Way, home};
+use crate::settings::{By, Coding, Colors, Decay, Destination, MOST_DELAY, Platform, Prefs, SOUND_RATES, Settings, Split, Way, When, home};
 
 const SIZES: [(&str, Size); 7] = [
     ("1920x1080", (1920, 1080)),
@@ -38,11 +42,26 @@ pub(super) enum Page {
     Output,
     Audio,
     Video,
+    Hotkeys,
+    Accessibility,
     Advanced,
 }
 
+/// The parts of the page Output.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Tab {
+    Streaming,
+    Recording,
+    Audio,
+    Replay,
+}
+
+impl Tab {
+    const ALL: [(Self, &str); 4] = [(Self::Streaming, "Streaming"), (Self::Recording, "Recording"), (Self::Audio, "Audio"), (Self::Replay, "Replay Buffer")];
+}
+
 impl Page {
-    const ALL: [Self; 7] = [Self::General, Self::Appearance, Self::Stream, Self::Output, Self::Audio, Self::Video, Self::Advanced];
+    const ALL: [Self; 9] = [Self::General, Self::Appearance, Self::Stream, Self::Output, Self::Audio, Self::Video, Self::Hotkeys, Self::Accessibility, Self::Advanced];
 
     fn name(self) -> &'static str {
         match self {
@@ -52,6 +71,8 @@ impl Page {
             Self::Output => "Output",
             Self::Audio => "Audio",
             Self::Video => "Video",
+            Self::Hotkeys => "Hotkeys",
+            Self::Accessibility => "Accessibility",
             Self::Advanced => "Advanced",
         }
     }
@@ -68,12 +89,20 @@ const DESKTOPS: usize = 2;
 #[derive(Clone, PartialEq)]
 pub(super) struct Sheet {
     pub page: Page,
+    pub tab: Tab,
     pub settings: Settings,
     pub prefs: Prefs,
     canvas: Size,
     slots: [Slot; 6],
     /// Keys as they are typed. They are sealed when this is taken over, and forgotten either way.
     keys: HashMap<u64, String>,
+    /// All of them: those of the profile, and those of the scenes and sounds.
+    pub hotkeys: Vec<Hotkey>,
+    /// What the user looks for among them, and for what keys are chosen just now.
+    pub wanted: String,
+    pub choosing: Option<Choosing>,
+    /// For each sound whether it is only heard while a key is held, and whether it is silent then.
+    pushes: Vec<(Id, Push, Push)>,
 }
 
 /// The sounds that are in the slots, by their numbers.
@@ -95,7 +124,24 @@ fn slots(project: &Project) -> [Option<(u32, Option<String>)>; 6] {
 
 impl Sheet {
     pub fn new(settings: Settings, prefs: Prefs, project: &Project) -> Self {
-        Self { page: Page::General, settings, prefs, canvas: project.canvas, slots: slots(project).map(|s| s.map(|(_, device)| device)), keys: HashMap::new() }
+        Self {
+            page: Page::General,
+            tab: Tab::Streaming,
+            hotkeys: settings.hotkeys.iter().chain(&project.hotkeys).copied().collect(),
+            settings,
+            prefs,
+            canvas: project.canvas,
+            slots: slots(project).map(|s| s.map(|(_, device)| device)),
+            keys: HashMap::new(),
+            wanted: String::new(),
+            choosing: None,
+            pushes: project.sounds().map(|i| (i.id, i.audio.talk, i.audio.hush)).collect(),
+        }
+    }
+
+    /// Keys that are pressed are for a hotkey.
+    pub fn choosing(&self) -> bool {
+        self.choosing.is_some()
     }
 
     pub fn add(&mut self, platform: Platform) {
@@ -108,7 +154,7 @@ impl Desk {
         let Some(mut sheet) = self.dialogs.sheet.take() else { return };
         let room = ui.ctx().content_rect();
         let (wide, high) = ((room.width() - 60.0).min(860.0), (room.height() - 150.0).min(620.0));
-        let before = Sheet { page: sheet.page, ..Sheet::new(self.settings.clone(), self.prefs.clone(), &self.project) };
+        let before = Sheet::new(self.settings.clone(), self.prefs.clone(), &self.project);
         let mut answer = None;
         let left = modal(ui, "Settings", wide, |ui| {
             let all = egui::Rect::from_min_size(ui.cursor().min, vec2(wide, high));
@@ -119,16 +165,18 @@ impl Desk {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for page in Page::ALL {
                     if ui.add(egui::Button::selectable(sheet.page == page, page.name()).min_size(vec2(ui.available_width(), 30.0))).clicked() {
-                        sheet.page = page;
+                        (sheet.page, sheet.choosing) = (page, None);
                     }
                 }
             });
-            ui.scope_builder(egui::UiBuilder::new().id_salt(sheet.page.name()).max_rect(page), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().id_salt((sheet.page.name(), sheet.tab as u8)).max_rect(page), |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.set_width(ui.available_width() - 10.0);
                     match sheet.page {
                         Page::General => general(ui, &mut sheet.prefs),
                         Page::Appearance => appearance(ui, &mut sheet.prefs),
+                        Page::Hotkeys => self.hotkeys_page(ui, &mut sheet),
+                        Page::Accessibility => accessibility(ui, &mut sheet.prefs),
                         Page::Stream => self.stream_page(ui, &mut sheet),
                         Page::Output => self.output_page(ui, &mut sheet),
                         Page::Audio => self.audio_page(ui, &mut sheet),
@@ -137,8 +185,10 @@ impl Desk {
                     }
                 });
             });
-            // One change more can be waiting in the field of a key.
-            let changed = sheet != before && !(sheet.keys.values().all(String::is_empty) && Sheet { keys: HashMap::new(), ..sheet.clone() } == before);
+            // Where the user is in it is no change, nor is a key's field that is still empty.
+            let mut now = Sheet { page: before.page, tab: before.tab, wanted: String::new(), choosing: None, ..sheet.clone() };
+            now.keys.retain(|_, key| !key.is_empty());
+            let changed = now != before;
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(changed, egui::Button::new("Apply").min_size(vec2(82.0, 26.0))).clicked() {
@@ -150,10 +200,10 @@ impl Desk {
         match answer {
             Some(0) => self.take_over(sheet),
             Some(2) => {
-                let page = sheet.page;
+                let (page, tab, wanted) = (sheet.page, sheet.tab, sheet.wanted.clone());
                 self.take_over(sheet);
                 self.open_settings();
-                self.dialogs.sheet.iter_mut().for_each(|s| s.page = page);
+                self.dialogs.sheet.iter_mut().for_each(|s| (s.page, s.tab, s.wanted) = (page, tab, wanted.clone()));
             }
             Some(_) => {}
             None if left && self.asking.is_none() => {}
@@ -176,6 +226,10 @@ impl Desk {
         if sheet.prefs.hidden != self.prefs.hidden {
             desk::hide_from_capture(self.window, sheet.prefs.hidden);
         }
+        for (id, talk, hush) in sheet.pushes {
+            self.project.input_mut(id).into_iter().for_each(|i| (i.audio.talk, i.audio.hush) = (talk, hush));
+        }
+        (sheet.settings.hotkeys, self.project.hotkeys) = sheet.hotkeys.iter().partition(|h| h.act.of().is_none());
         for ((there, wanted), (at, name)) in slots(&self.project).into_iter().zip(sheet.slots).zip(SLOTS.into_iter().enumerate()) {
             let source = |device| if at < DESKTOPS { Source::Desktop { device } } else { Source::Microphone { device } };
             match (there, wanted) {
@@ -305,13 +359,65 @@ impl Desk {
     }
 
     fn output_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        ui.horizontal(|ui| {
+            for (tab, name) in Tab::ALL {
+                if ui.add(egui::Button::selectable(sheet.tab == tab, name).min_size(vec2(100.0, 28.0))).clicked() {
+                    sheet.tab = tab;
+                }
+            }
+        });
+        ui.separator();
+        match sheet.tab {
+            Tab::Streaming => self.streaming_tab(ui, sheet),
+            Tab::Recording => self.recording_tab(ui, sheet),
+            Tab::Audio => audio_tab(ui, &mut sheet.settings, self.busy()),
+            Tab::Replay => self.replay_tab(ui, sheet),
+        }
+    }
+
+    fn streaming_tab(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
         let backend = self.devices.backend();
         let all = sheet.settings.clone();
         let choices = Choices { backend: backend.as_deref(), settings: &all, canvas: sheet.canvas };
-        heading(ui, "Streaming");
-        ui.label(quiet("For servers of your own, and for platforms that are set to it on the page Stream. All others get what is best for them."));
-        ui.add_enabled_ui(self.broadcast.is_none(), |ui| ui.push_id("stream", |ui| choices.stream(ui, &mut sheet.settings.stream, Platform::Other)));
-        heading(ui, "Recording");
+        ui.add_enabled_ui(self.broadcast.is_none(), |ui| {
+            field(ui, "Audio Track", |ui| {
+                let all = (0..TRACKS).map(|n| ui.radio_value(&mut sheet.settings.stream_track, n, (n + 1).to_string()));
+                all.reduce(|a, b| a | b).unwrap_or_else(|| ui.label(""))
+            });
+            ui.label(quiet("What follows is for servers of your own, and for platforms that are set to it on the page Stream. All others get what is best for them."));
+            ui.push_id("stream", |ui| choices.stream(ui, &mut sheet.settings.stream, Platform::Other));
+        });
+    }
+
+    fn replay_tab(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        let backend = self.devices.backend();
+        ui.label(quiet("The last moments are always kept in memory, and written to a file when you save a replay: with its button, or with a hotkey."));
+        ui.add_enabled_ui(self.replay.is_none(), |ui| {
+            let replay = &mut sheet.settings.replay;
+            field(ui, "", |ui| ui.checkbox(&mut replay.on, "Enable Replay Buffer"));
+            ui.add_enabled_ui(replay.on, |ui| {
+                field(ui, "Maximum Replay Time", |ui| ui.add(DragValue::new(&mut replay.seconds).range(1..=6 * 3600).suffix(" s")));
+                field(ui, "Maximum Memory", |ui| ui.add(DragValue::new(&mut replay.megabytes).range(16..=65_536).speed(8).suffix(" MB")));
+            });
+        });
+        let settings = &sheet.settings;
+        let take = backend.as_deref().and_then(|b| settings.recording(sheet.canvas, b).ok());
+        if take.as_ref().is_some_and(|t| t.encoding.codec == Codec::Raw) {
+            ui.colored_label(tone().warn, format!("There is no replay buffer with {}: nothing is encoded before the file is written. Choose H.264, H.265 or AV1 on the tab Recording.", settings.record.codec.name()));
+        } else if let Some(Quality::Steady(rate)) = take.map(|t| t.encoding.quality) {
+            let sound: u32 = settings.tracks.iter().enumerate().filter(|(n, _)| settings.record_tracks >> n & 1 == 1).map(|(_, t)| t.rate).sum();
+            let needs = u64::from(settings.replay.seconds) * u64::from(rate / 1000 + sound) / 8000;
+            let enough = needs <= u64::from(settings.replay.megabytes);
+            ui.label(quiet(format!("It needs about {needs} MB of memory{}.", if enough { "" } else { ", so with less it is shorter" })));
+        } else {
+            ui.label(quiet("It has the format, the encoder and the tracks of recordings. If the memory is full, it is shorter."));
+        }
+    }
+
+    fn recording_tab(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        let backend = self.devices.backend();
+        let all = sheet.settings.clone();
+        let choices = Choices { backend: backend.as_deref(), settings: &all, canvas: sheet.canvas };
         ui.add_enabled_ui(self.recording.is_none(), |ui| {
             field(ui, "Recording Path", |ui| {
                 let mut shown = sheet.settings.folder.display().to_string();
@@ -323,6 +429,17 @@ impl Desk {
                 browse
             });
             let settings = &mut sheet.settings;
+            field(ui, "", |ui| ui.checkbox(&mut settings.naming.no_spaces, "Generate File Name without Space"));
+            field(ui, "Audio Track", |ui| {
+                ui.horizontal(|ui| {
+                    let was = settings.record_tracks;
+                    tracks(ui, &mut settings.record_tracks, "recordings");
+                    if settings.record_tracks == 0 {
+                        settings.record_tracks = was;
+                    }
+                }).response
+            });
+            split(ui, &mut settings.split);
             field(ui, "", |ui| ui.checkbox(&mut settings.record_stream, "Record what is streamed, with the same encoder"));
             let codec = if settings.record_stream { Codec::H264 } else { settings.record.codec };
             field(ui, "Recording Format", |ui| {
@@ -368,6 +485,49 @@ impl Desk {
                 }).response
             });
         }
+        self.more_audio(ui, sheet, &found.speakers);
+    }
+
+    /// How the user hears sounds, and with which keys others do.
+    fn more_audio(&self, ui: &mut Ui, sheet: &mut Sheet, speakers: &[Device]) {
+        heading(ui, "Meters");
+        field(ui, "Decay Rate", |ui| {
+            let name = |decay: Decay| match decay {
+                Decay::Fast => "Fast",
+                Decay::Medium => "Medium",
+                Decay::Slow => "Slow",
+            };
+            ComboBox::from_id_salt("decay").width(220.0).selected_text(name(sheet.prefs.decay)).show_ui(ui, |ui| {
+                [Decay::Fast, Decay::Medium, Decay::Slow].into_iter().for_each(|d| _ = ui.selectable_value(&mut sheet.prefs.decay, d, name(d)));
+            }).response
+        });
+        heading(ui, "Monitoring");
+        field(ui, "Monitoring Device", |ui| {
+            let monitor = &mut sheet.settings.monitor;
+            let mine = if monitor.is_empty() { "Default" } else { speakers.iter().find(|d| d.id == *monitor).map_or("Not connected", |d| d.name.as_str()) };
+            ComboBox::from_id_salt("monitoring").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, |ui| {
+                ui.selectable_value(monitor, String::new(), "Default");
+                for device in speakers {
+                    ui.selectable_value(monitor, device.id.clone(), &device.name);
+                }
+            }).response
+        });
+        ui.label(quiet("Where you hear the sounds that are set to be monitored: Edit, Advanced Audio Properties."));
+        heading(ui, "Push-to-talk and Push-to-mute");
+        ui.label(quiet("The keys for them are on the page Hotkeys."));
+        for (id, talk, hush) in &mut sheet.pushes {
+            let Some(name) = self.project.input(*id).map(|i| i.name.as_str()) else { continue };
+            for (push, what, title) in [(hush, "Push-to-mute", name), (talk, "Push-to-talk", "")] {
+                field(ui, title, |ui| {
+                    ui.horizontal(|ui| {
+                        let on = ui.checkbox(&mut push.on, format!("Enable {what}"));
+                        ui.ctx().accesskit_node_builder(on.id, |node| node.set_label(format!("Enable {what} for {name}")));
+                        ui.add_enabled(push.on, DragValue::new(&mut push.delay).range(0..=LINGER).speed(5).suffix(" ms"));
+                        ui.label(quiet("longer than the key is held"));
+                    }).response
+                });
+            }
+        }
     }
 
     fn video_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
@@ -409,6 +569,34 @@ impl Desk {
     }
 
     fn advanced_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        heading(ui, "Recording");
+        let naming = &mut sheet.settings.naming;
+        field(ui, "Filename Formatting", |ui| ui.add(TextEdit::singleline(&mut naming.pattern).hint_text(USUAL).desired_width(ui.available_width()).char_limit(150))).on_hover_ui(|ui| {
+            for (part, what) in PARTS {
+                ui.label(format!("{part}  {what}"));
+            }
+        });
+        let fps = sheet.settings.fps;
+        field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("Now it would be: {}", sheet.settings.naming.name("", "", fps, sheet.canvas)))).truncate()));
+        let replay = &mut sheet.settings.replay;
+        field(ui, "Replay Prefix", |ui| ui.add(TextEdit::singleline(&mut replay.prefix).desired_width(220.0).char_limit(60)));
+        field(ui, "Replay Suffix", |ui| ui.add(TextEdit::singleline(&mut replay.suffix).desired_width(220.0).char_limit(60)));
+        heading(ui, "Stream Delay");
+        ui.add_enabled_ui(self.broadcast.is_none(), |ui| {
+            field(ui, "Duration", |ui| ui.add(DragValue::new(&mut sheet.settings.delay).range(0..=MOST_DELAY).speed(0.2).custom_formatter(|n, _| if n == 0.0 { "No delay".into() } else { format!("{n} s") })));
+        });
+        ui.label(quiet("Viewers see everything that much later. What waits is in memory, and not on the disk."));
+        heading(ui, "Hotkeys");
+        field(ui, "Hotkey Focus Behavior", |ui| {
+            let name = |when: When| match when {
+                When::Always => "Never disable hotkeys",
+                When::Behind => "Disable hotkeys when main window is in focus",
+                When::InFront => "Disable hotkeys when main window is not in focus",
+            };
+            ComboBox::from_id_salt("focus").width(ui.available_width()).selected_text(name(sheet.prefs.hotkeys)).show_ui(ui, |ui| {
+                [When::Always, When::Behind, When::InFront].into_iter().for_each(|w| _ = ui.selectable_value(&mut sheet.prefs.hotkeys, w, name(w)));
+            }).response
+        });
         heading(ui, "Files");
         let path = |ui: &mut Ui, text: String, button: &str| {
             let mut shown = text;
@@ -631,7 +819,76 @@ fn recording(ui: &mut Ui, choices: &Choices, settings: &mut Settings) {
     }
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+/// How the six tracks are encoded, and what they are called.
+fn audio_tab(ui: &mut Ui, settings: &mut Settings, busy: bool) {
+    if busy {
+        ui.label(quiet("These can be changed when nothing is recorded or streamed."));
+    }
+    ui.add_enabled_ui(!busy, |ui| {
+        for (n, track) in settings.tracks.iter_mut().enumerate() {
+            heading(ui, &format!("Track {}", n + 1));
+            field(ui, "Audio Bitrate", |ui| {
+                ComboBox::from_id_salt(("rate", n)).width(120.0).selected_text(format!("{} kbps", track.rate)).show_ui(ui, |ui| {
+                    for rate in SOUND_RATES {
+                        ui.selectable_value(&mut track.rate, rate, format!("{rate} kbps"));
+                    }
+                }).response
+            });
+            field(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut track.name).id_salt(("name", n)).desired_width(280.0).char_limit(60)));
+        }
+    });
+    ui.label(quiet("Which sounds are in which track is set under Edit, Advanced Audio Properties."));
+}
+
+/// When a recording goes on in another file.
+fn split(ui: &mut Ui, split: &mut Split) {
+    field(ui, "Automatic File Splitting", |ui| {
+        ui.horizontal(|ui| {
+            let on = ui.checkbox(&mut split.on, "");
+            ui.ctx().accesskit_node_builder(on.id, |node| node.set_label("Automatic File Splitting"));
+            ui.add_enabled_ui(split.on, |ui| {
+                let name = |by: By| match by {
+                    By::Time => "Split by Time",
+                    By::Size => "Split by Size",
+                    By::Hand => "Only split manually",
+                };
+                ComboBox::from_id_salt("split").width(160.0).selected_text(name(split.by)).show_ui(ui, |ui| {
+                    [By::Time, By::Size, By::Hand].into_iter().for_each(|by| _ = ui.selectable_value(&mut split.by, by, name(by)));
+                });
+                match split.by {
+                    By::Time => _ = ui.add(DragValue::new(&mut split.minutes).range(1..=24 * 60).speed(0.1).suffix(" min")),
+                    By::Size => _ = ui.add(DragValue::new(&mut split.megabytes).range(20..=1_000_000).speed(20).suffix(" MB")),
+                    By::Hand => {}
+                }
+            });
+        }).response
+    });
+}
+
+fn accessibility(ui: &mut Ui, prefs: &mut Prefs) {
+    heading(ui, "Colors");
+    let presets = [("Default", Colors::default()), ("Color Blind Alternative", Colors::APART)];
+    let mine = presets.iter().find(|(_, c)| *c == prefs.colors).map_or("Custom", |(name, _)| name);
+    field(ui, "Color Preset", |ui| {
+        ComboBox::from_id_salt("preset").width(220.0).selected_text(mine).show_ui(ui, |ui| {
+            for (name, colors) in presets {
+                ui.selectable_value(&mut prefs.colors, colors, name);
+            }
+        }).response
+    });
+    let colors = &mut prefs.colors;
+    for (group, all) in [
+        ("Preview", [("Selected Source", &mut colors.chosen), ("Cropped Side", &mut colors.cropped), ("Source under the Mouse", &mut colors.over)]),
+        ("Audio Mixer", [("Normal", &mut colors.quiet), ("Loud", &mut colors.loud), ("Too Loud", &mut colors.hot)]),
+    ] {
+        heading(ui, group);
+        for (name, rgb) in all {
+            field(ui, name, |ui| ui.color_edit_button_srgb(rgb));
+        }
+    }
+}
+
+pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).font(look::strong(14.0)));
 }
@@ -643,6 +900,8 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
     ui.checkbox(&mut prefs.ask_stop_record, "Show confirmation dialog when stopping recordings");
     ui.checkbox(&mut prefs.record_streams, "Automatically record when streaming");
     ui.add_enabled_ui(prefs.record_streams, |ui| ui.indent("keep", |ui| ui.checkbox(&mut prefs.keep_recording, "Keep recording when stream stops")));
+    ui.checkbox(&mut prefs.replay_streams, "Automatically start replay buffer when streaming");
+    ui.add_enabled_ui(prefs.replay_streams, |ui| ui.indent("keep replay", |ui| ui.checkbox(&mut prefs.keep_replay, "Keep replay buffer active when stream stops")));
     heading(ui, "Source Alignment Snapping");
     ui.checkbox(&mut prefs.snap.on, "Enable");
     ui.add_enabled_ui(prefs.snap.on, |ui| {

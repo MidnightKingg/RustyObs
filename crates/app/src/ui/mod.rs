@@ -1,9 +1,12 @@
 //! The window's contents. `Desk` holds what the user works on; each part of the window is a file here.
 
+mod acts;
+mod audio;
 mod canvas;
 mod dialogs;
 mod docks;
 mod filters;
+mod hotkeys;
 mod menus;
 mod outputs;
 mod properties;
@@ -24,15 +27,17 @@ use std::time::{Duration, Instant};
 use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::filter::{Filter, Kind};
+use rusty_core::keys::{Act, Combo};
 use rusty_core::project::{History, Id, Input, Layer, Project, Source};
 use rusty_core::transition::Program;
 use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
-use rusty_win::{ask, desk, draw, ffmpeg, sound as devices, webcam};
+use rusty_win::{ask, desk, draw, ffmpeg, keys, sound as devices, webcam};
 
 use crate::library::Shelf;
 use crate::look::{self, Icon, tone};
-use crate::record::Recording;
+use crate::mixer::Tuning;
+use crate::record::{Recording, Replay};
 use crate::settings::{Prefs, Saver, Settings};
 use crate::stage::{Studio, View, whole};
 use crate::stream::Broadcast;
@@ -111,23 +116,38 @@ pub struct Desk {
     drag: Option<canvas::Drag>,
     /// The canvas or a source in the list has the focus: arrows and Delete are for what is chosen.
     focused: bool,
-    /// When the buttons for the stream and the recording were pressed last.
-    pressed: [Option<Instant>; 2],
+    /// When the buttons for the stream, the recording and the replay buffer were pressed last.
+    pressed: [Option<Instant>; 3],
+    /// RustyObs is the program that the user works with, as far as the window knows.
+    pub in_front: bool,
+    /// Keys are for a text now, or for a hotkey that is chosen.
+    typing: bool,
+    /// Looks after the keys of the hotkeys, and which those are.
+    pub watch: Option<keys::Watch>,
+    watched: Vec<u16>,
+    /// Keys that do something for as long as they are held.
+    holding: Vec<(u16, Act)>,
+    /// Asks which keys are pressed, when hotkeys are chosen.
+    any_key: fn() -> Option<Combo>,
     naming: Option<Naming>,
     devices: Devices,
     asking: Option<(Purpose, Receiver<PathBuf>)>,
     recording: Option<Recording>,
     broadcast: Option<Broadcast>,
+    replay: Option<Replay>,
+    /// What the mixer was told last about all sounds.
+    tuned: Tuning,
     notices: Vec<String>,
     meters: HashMap<Id, sound::Meter>,
     troubles: (Instant, HashMap<Id, String>),
     numbers: outputs::Numbers,
     paces: HashMap<u64, outputs::Pace>,
-    last_recording: Option<PathBuf>,
+    /// What was done last, for the line at the bottom.
+    said: String,
     /// How much the disk of the recordings still takes.
     room: Option<u64>,
-    /// Streams that say goodbye.
-    ending: Vec<std::thread::JoinHandle<()>>,
+    /// Streams that say goodbye, and files that are written.
+    ending: Vec<std::thread::JoinHandle<acts::Said>>,
     view: View,
     closed: bool,
     /// The theme that is on.
@@ -167,18 +187,26 @@ impl Desk {
             dialogs: Default::default(),
             drag: None,
             focused: false,
-            pressed: [None; 2],
+            pressed: [None; 3],
+            in_front: false,
+            typing: false,
+            watch: None,
+            watched: Vec::new(),
+            holding: Vec::new(),
+            any_key: keys::any,
             naming: None,
             devices,
             asking: None,
             recording: None,
             broadcast: None,
+            replay: None,
+            tuned: Tuning::default(),
             notices,
             meters: HashMap::new(),
             troubles: (Instant::now(), HashMap::new()),
             numbers: Default::default(),
             paces: HashMap::new(),
-            last_recording: None,
+            said: String::new(),
             room: None,
             ending: Vec::new(),
             view: View::default(),
@@ -211,9 +239,9 @@ impl Desk {
         }
     }
 
-    /// Something is recorded or streamed.
+    /// Something is recorded, kept for replays, or streamed.
     pub fn busy(&self) -> bool {
-        self.recording.is_some() || self.broadcast.is_some()
+        self.recording.is_some() || self.replay.is_some() || self.broadcast.is_some()
     }
 
     /// Draws the window and does what the user asks.
@@ -230,6 +258,7 @@ impl Desk {
         }
         self.answered();
         self.watch_outputs();
+        self.choose_keys(ui.ctx());
         if let Some(why) = self.saver.trouble() {
             self.notice(why);
         }
@@ -248,6 +277,7 @@ impl Desk {
         {
             self.naming = None;
         }
+        self.typing = ui.ctx().text_edit_focused() || self.naming.is_some() || self.dialogs.sheet.as_ref().is_some_and(|s| s.choosing());
         self.settle(ui.ctx());
     }
 
@@ -382,7 +412,7 @@ impl Desk {
     fn travel(&mut self, how: fn(&mut History, &mut Project, bool)) {
         // What was changed just now is a step of its own.
         self.step();
-        how(&mut self.history, &mut self.project, self.recording.is_some() || self.broadcast.is_some());
+        how(&mut self.history, &mut self.project, self.recording.is_some() || self.replay.is_some() || self.broadcast.is_some());
         self.settled = self.project.clone();
         self.drag = None;
     }
@@ -414,6 +444,16 @@ impl Desk {
         if !self.busy() {
             self.studio.set_fps(self.settings.fps);
         }
+        let tuning = Tuning { tracks: self.settings.tracks.clone(), monitor: self.settings.monitor.clone() };
+        if tuning != self.tuned {
+            self.studio.mixer.tune(tuning.clone());
+            self.tuned = tuning;
+        }
+        let keys = self.watched_keys();
+        if let Some(watch) = self.watch.as_ref().filter(|_| keys != self.watched) {
+            watch.set(keys.clone());
+            self.watched = keys;
+        }
         if !ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty()) && !ctx.text_edit_focused() {
             self.step();
         }
@@ -442,6 +482,7 @@ impl Desk {
         }
         self.broadcast = None;
         self.recording = None;
+        self.replay = None;
         for one in self.ending.drain(..) {
             _ = one.join();
         }

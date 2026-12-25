@@ -52,11 +52,14 @@ pub struct Broadcast {
     pub since: Instant,
     /// Since when it only sends what viewers have not seen yet.
     pub leaving: Option<Instant>,
+    /// By how much viewers see everything later.
+    pub delay: Duration,
 }
 
 impl Broadcast {
     pub fn start(kit: Kit, goals: Vec<Goal>) -> Self {
-        let mut this = Self { kit, channels: Vec::new(), since: Instant::now(), leaving: None };
+        let delay = goals.iter().map(|g| g.delay).max().unwrap_or_default();
+        let mut this = Self { kit, channels: Vec::new(), since: Instant::now(), leaving: None, delay };
         goals.into_iter().for_each(|goal| this.add(goal));
         this
     }
