@@ -1,5 +1,7 @@
 //! AMF0, the notation RTMP writes its commands in.
 
+use std::io::{self, ErrorKind, Read};
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
     Number(f64),
@@ -9,6 +11,21 @@ pub enum Value {
     Null,
 }
 
+// The byte that says what follows.
+const NUMBER: u8 = 0;
+const BOOL: u8 = 1;
+const TEXT: u8 = 2;
+const OBJECT: u8 = 3;
+const NULL: u8 = 5;
+const UNDEFINED: u8 = 6;
+/// An object that says first how long it is, which need not be true.
+const COUNTED: u8 = 8;
+const END: u8 = 9;
+const LONG_TEXT: u8 = 12;
+
+/// How deep objects are in each other at most: a server could send them without end.
+const DEEPEST: u8 = 16;
+
 impl Value {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
@@ -16,97 +33,106 @@ impl Value {
 
     /// What an object has under `name`, as text.
     pub fn get(&self, name: &str) -> Option<&str> {
-        let Self::Object(pairs) = self else { return None };
-        pairs.iter().find(|(n, _)| n == name).and_then(|(_, v)| if let Self::Text(t) = v { Some(t.as_str()) } else { None })
+        match self {
+            Self::Object(pairs) => pairs.iter().find_map(|pair| match pair {
+                (key, Self::Text(text)) if key == name => Some(text.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        }
     }
 
-    pub fn write(&self, out: &mut Vec<u8>) {
+    fn append(&self, out: &mut Vec<u8>) {
         match self {
-            Self::Number(n) => {
-                out.push(0);
-                out.extend(n.to_be_bytes());
+            Self::Null => out.push(NULL),
+            Self::Bool(yes) => out.extend([BOOL, (*yes).into()]),
+            Self::Number(number) => {
+                out.push(NUMBER);
+                out.extend_from_slice(&number.to_be_bytes());
             }
-            Self::Bool(on) => out.extend([1, u8::from(*on)]),
             Self::Text(text) => {
-                out.push(2);
-                name(out, text);
+                out.push(TEXT);
+                append_text(text, out);
             }
             Self::Object(pairs) => {
-                out.push(3);
-                for (key, value) in pairs {
-                    name(out, key);
-                    value.write(out);
-                }
-                out.extend([0, 0, 9]);
+                out.push(OBJECT);
+                pairs.iter().for_each(|(key, value)| {
+                    append_text(key, out);
+                    value.append(out);
+                });
+                append_text("", out);
+                out.push(END);
             }
-            Self::Null => out.push(5),
         }
+    }
+
+    fn read(from: &mut &[u8], depth: u8) -> io::Result<Self> {
+        let [kind] = bytes(from)?;
+        Ok(match kind {
+            NUMBER => Self::Number(f64::from_be_bytes(bytes(from)?)),
+            BOOL => Self::Bool(bytes(from)? != [0]),
+            TEXT => Self::Text(short_text(from)?),
+            LONG_TEXT => {
+                let long = u32::from_be_bytes(bytes(from)?);
+                Self::Text(text(from, long)?)
+            }
+            NULL | UNDEFINED => Self::Null,
+            OBJECT | COUNTED if depth < DEEPEST => {
+                if kind == COUNTED {
+                    bytes::<4>(from)?;
+                }
+                let mut pairs = Vec::new();
+                // It ends with a name of no letters and a mark.
+                while !from.starts_with(&[0, 0, END]) {
+                    pairs.push((short_text(from)?, Self::read(from, depth + 1)?));
+                }
+                bytes::<3>(from)?;
+                Self::Object(pairs)
+            }
+            _ => return Err(ErrorKind::Unsupported.into()),
+        })
     }
 }
 
-fn name(out: &mut Vec<u8>, text: &str) {
+fn append_text(text: &str, out: &mut Vec<u8>) {
     // shortcut: 65535 bytes at most, nothing RustyObs sends is near that.
-    let text = &text.as_bytes()[..text.len().min(u16::MAX.into())];
-    out.extend((text.len() as u16).to_be_bytes());
-    out.extend(text);
+    let long = u16::try_from(text.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&long.to_be_bytes());
+    out.extend_from_slice(&text.as_bytes()[..long.into()]);
+}
+
+fn bytes<const N: usize>(from: &mut &[u8]) -> io::Result<[u8; N]> {
+    let mut some = [0; N];
+    from.read_exact(&mut some)?;
+    Ok(some)
+}
+
+fn text(from: &mut &[u8], long: u32) -> io::Result<String> {
+    let mut letters = Vec::new();
+    if from.take(long.into()).read_to_end(&mut letters)? < long as usize {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok(String::from_utf8_lossy(&letters).into_owned())
+}
+
+fn short_text(from: &mut &[u8]) -> io::Result<String> {
+    let long = u16::from_be_bytes(bytes(from)?);
+    text(from, long.into())
 }
 
 pub fn write_all(values: &[Value]) -> Vec<u8> {
     let mut out = Vec::new();
-    values.iter().for_each(|v| v.write(&mut out));
+    values.iter().for_each(|value| value.append(&mut out));
     out
 }
 
 /// The values in `data`, up to the first that is not understood.
 pub fn read_all(mut data: &[u8]) -> Vec<Value> {
-    let mut out = Vec::new();
-    while let Some(value) = read(&mut data, 0) {
-        out.push(value);
+    let mut values = Vec::new();
+    while let Ok(value) = Value::read(&mut data, 0) {
+        values.push(value);
     }
-    out
-}
-
-fn take<'a>(data: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
-    let (first, rest) = data.split_at_checked(count)?;
-    *data = rest;
-    Some(first)
-}
-
-fn read_name(data: &mut &[u8]) -> Option<String> {
-    let long = u16::from_be_bytes(take(data, 2)?.try_into().ok()?);
-    Some(String::from_utf8_lossy(take(data, long.into())?).into_owned())
-}
-
-fn read(data: &mut &[u8], depth: u8) -> Option<Value> {
-    // A server could send objects in objects without end.
-    if depth > 16 {
-        return None;
-    }
-    Some(match take(data, 1)?[0] {
-        0 => Value::Number(f64::from_be_bytes(take(data, 8)?.try_into().ok()?)),
-        1 => Value::Bool(take(data, 1)?[0] != 0),
-        2 => Value::Text(read_name(data)?),
-        kind @ (3 | 8) => {
-            if kind == 8 {
-                take(data, 4)?;
-            }
-            let mut pairs = Vec::new();
-            loop {
-                let key = read_name(data)?;
-                if key.is_empty() && data.first() == Some(&9) {
-                    take(data, 1)?;
-                    break Value::Object(pairs);
-                }
-                pairs.push((key, read(data, depth + 1)?));
-            }
-        }
-        5 | 6 => Value::Null,
-        12 => {
-            let long = u32::from_be_bytes(take(data, 4)?.try_into().ok()?);
-            Value::Text(String::from_utf8_lossy(take(data, long as usize)?).into_owned())
-        }
-        _ => return None,
-    })
+    values
 }
 
 #[cfg(test)]

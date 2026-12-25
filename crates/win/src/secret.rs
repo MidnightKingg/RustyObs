@@ -2,34 +2,53 @@
 
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
-use windows::core::Result;
 
 /// A sealed secret is of no use to another program that asks Windows to open it without this.
 const SALT: &[u8] = b"RustyObs stream key";
 
-fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr().cast_mut() }
+/// Bytes that Windows made and wants back.
+#[derive(Default)]
+struct Made(CRYPT_INTEGER_BLOB);
+
+impl Made {
+    fn bytes(&self) -> &[u8] {
+        if self.0.pbData.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(self.0.pbData, self.0.cbData as usize) } }
+    }
 }
 
-fn run(bytes: &[u8], work: impl FnOnce(&CRYPT_INTEGER_BLOB, &CRYPT_INTEGER_BLOB, *mut CRYPT_INTEGER_BLOB) -> Result<()>) -> Option<Vec<u8>> {
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    work(&blob(bytes), &blob(SALT), &mut out).ok()?;
-    let copy = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe { LocalFree(Some(HLOCAL(out.pbData.cast()))) };
-    Some(copy)
+impl Drop for Made {
+    fn drop(&mut self) {
+        unsafe { LocalFree(Some(HLOCAL(self.0.pbData.cast()))) };
+    }
+}
+
+/// `bytes`, as Windows wants to be told about them. It only reads them.
+fn ours(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr().cast_mut() }
 }
 
 /// `text` sealed, as letters and digits.
 pub fn seal(text: &str) -> Option<String> {
-    let sealed = run(text.as_bytes(), |data, salt, out| unsafe { CryptProtectData(data, None, Some(salt), None, None, CRYPTPROTECT_UI_FORBIDDEN, out) })?;
-    Some(sealed.iter().map(|b| format!("{b:02x}")).collect())
+    let mut sealed = Made::default();
+    unsafe { CryptProtectData(&ours(text.as_bytes()), None, Some(&ours(SALT)), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut sealed.0) }.ok()?;
+    let mut letters = String::new();
+    for byte in sealed.bytes() {
+        letters += &format!("{byte:02x}");
+    }
+    Some(letters)
 }
 
 /// What was sealed. Nothing if it was by another user, on another computer, or is damaged.
 pub fn open(sealed: &str) -> Option<String> {
-    let bytes: Option<Vec<u8>> = sealed.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
-    let text = run(&bytes?, |data, salt, out| unsafe { CryptUnprotectData(data, None, Some(salt), None, None, CRYPTPROTECT_UI_FORBIDDEN, out) })?;
-    String::from_utf8(text).ok()
+    let (pairs, []) = sealed.as_bytes().as_chunks::<2>() else { return None };
+    let digit = |letter: u8| char::from(letter).to_digit(16).map(|d| d as u8);
+    let mut bytes = Vec::with_capacity(pairs.len());
+    for [high, low] in pairs {
+        bytes.push(digit(*high)? << 4 | digit(*low)?);
+    }
+    let mut text = Made::default();
+    unsafe { CryptUnprotectData(&ours(&bytes), None, Some(&ours(SALT)), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut text.0) }.ok()?;
+    std::str::from_utf8(text.bytes()).ok().map(str::to_owned)
 }
 
 #[cfg(test)]

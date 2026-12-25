@@ -23,26 +23,32 @@ pub struct Address {
 
 impl Address {
     pub fn parse(url: &str) -> Option<Self> {
-        let (scheme, rest) = url.trim().split_once("://")?;
-        let encrypted = match scheme.to_ascii_lowercase().as_str() {
-            "rtmp" => false,
-            "rtmps" => true,
-            _ => return None,
-        };
-        let (place, app) = rest.split_once('/')?;
-        let (host, port) = match place.rsplit_once(':') {
-            Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
-            _ => (place, if encrypted { 443 } else { 1935 }),
-        };
-        let app = app.trim_end_matches('/');
-        (!host.is_empty() && !app.is_empty()).then(|| Self { encrypted, host: host.to_owned(), port, app: app.to_owned() })
+        let url = url.trim().trim_end_matches('/');
+        let after = |scheme: &str| url.get(..scheme.len()).filter(|s| s.eq_ignore_ascii_case(scheme)).map(|_| &url[scheme.len()..]);
+        let (encrypted, rest) = after("rtmps://").map(|rest| (true, rest)).or(after("rtmp://").map(|rest| (false, rest)))?;
+        let (server, app) = rest.split_once('/')?;
+        // A colon can also be within an IPv6 address, which is in brackets.
+        let colon = server.rfind(':').filter(|at| !server[*at..].contains(']'));
+        let port = colon.map_or(Some(usual_port(encrypted)), |at| server[at + 1..].parse().ok())?;
+        let host = &server[..colon.unwrap_or(server.len())];
+        if host.is_empty() || app.is_empty() {
+            return None;
+        }
+        Some(Self { encrypted, host: host.into(), port, app: app.into() })
     }
 
     fn url(&self) -> String {
-        let Self { encrypted, host, port, app } = self;
-        let port = if *port == if *encrypted { 443 } else { 1935 } { String::new() } else { format!(":{port}") };
-        format!("{}://{host}{port}/{app}", if *encrypted { "rtmps" } else { "rtmp" })
+        let mut url = String::from(if self.encrypted { "rtmps://" } else { "rtmp://" });
+        url += &self.host;
+        if self.port != usual_port(self.encrypted) {
+            url += &format!(":{}", self.port);
+        }
+        url + "/" + &self.app
     }
+}
+
+fn usual_port(encrypted: bool) -> u16 {
+    if encrypted { 443 } else { 1935 }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -29,7 +29,7 @@ use rusty_win::gpu::Gpu;
 use rusty_win::show::{Brush, Surface};
 use rusty_win::{ask, desk, say};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::IconExtWindows;
@@ -74,6 +74,8 @@ struct Open {
     desk: Desk,
     /// A picture of the stage waits to be shown.
     waiting: Arc<AtomicBool>,
+    /// Where the mouse was last.
+    pointer: PhysicalPosition<f64>,
     since: Instant,
 }
 
@@ -122,7 +124,7 @@ impl Open {
         if begin == Begin::Minimized {
             window.set_minimized(true);
         }
-        Ok(Self { window, gpu, surface, brush, textures: Default::default(), ctx, state, desk, waiting, since: Instant::now() })
+        Ok(Self { window, gpu, surface, brush, textures: Default::default(), ctx, state, desk, waiting, pointer: Default::default(), since: Instant::now() })
     }
 
     fn seen(&self) -> bool {
@@ -246,6 +248,12 @@ impl ApplicationHandler<Event> for App {
                 if width > 0 {
                     open.window.request_redraw();
                 }
+            }
+            WindowEvent::CursorMoved { position, .. } => open.pointer = position,
+            // If the mouse is back where it left, as after another window was in front, winit does not say
+            // where that is, and egui would ignore clicks until it moves.
+            WindowEvent::CursorEntered { device_id } => {
+                _ = open.state.on_window_event(&open.window, &WindowEvent::CursorMoved { device_id, position: open.pointer });
             }
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
             _ => {}

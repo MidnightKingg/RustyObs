@@ -175,13 +175,18 @@ impl Project {
         Rect::new(0.0, 0.0, self.canvas.0 as f32, self.canvas.1 as f32)
     }
 
+    fn number_of(&self, scene: Id) -> Option<usize> {
+        self.scenes.iter().position(|s| s.id == scene)
+    }
+
+    /// The scene that is on.
     pub fn scene(&self) -> &Scene {
-        self.scenes.iter().find(|s| s.id == self.current).unwrap_or(&self.scenes[0])
+        &self.scenes[self.number_of(self.current).unwrap_or(0)]
     }
 
     pub fn scene_mut(&mut self) -> &mut Scene {
-        let at = self.scenes.iter().position(|s| s.id == self.current).unwrap_or(0);
-        &mut self.scenes[at]
+        let on = self.number_of(self.current).unwrap_or(0);
+        &mut self.scenes[on]
     }
 
     pub fn input(&self, id: Id) -> Option<&Input> {
@@ -252,7 +257,7 @@ impl Project {
 
     /// Another scene with the same inputs in the same places.
     pub fn duplicate_scene(&mut self, id: Id) {
-        let Some(at) = self.scenes.iter().position(|s| s.id == id) else { return };
+        let Some(at) = self.number_of(id) else { return };
         let mut copy = self.scenes[at].clone();
         copy.id = self.next();
         copy.name = free_name(&copy.name, |n| self.scenes.iter().any(|s| s.name == n));
@@ -265,11 +270,13 @@ impl Project {
 
     /// The last scene stays.
     pub fn remove_scene(&mut self, id: Id) {
-        let Some(at) = self.scenes.iter().position(|s| s.id == id).filter(|_| self.scenes.len() > 1) else { return };
-        self.scenes.remove(at);
-        if self.current == id {
-            self.current = self.scenes[at.min(self.scenes.len() - 1)].id;
+        let Some(gone) = self.number_of(id) else { return };
+        // If it is on, the one below takes over, or the one above.
+        let Some(next) = self.scenes.get(gone + 1).or(gone.checked_sub(1).map(|above| &self.scenes[above])) else { return };
+        if id == self.current {
+            self.current = next.id;
         }
+        self.scenes.remove(gone);
         self.drop_unused();
     }
 
@@ -369,54 +376,63 @@ fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     std::iter::once(name.to_owned()).chain(numbered).find(|n| !taken(n)).expect("numbers do not end")
 }
 
-/// The steps to undo.
+/// The steps to undo and to redo: how the project was before and after the present one, in order.
 #[derive(Default)]
 pub struct History {
-    past: Vec<Project>,
-    future: Vec<Project>,
+    steps: Vec<Project>,
+    /// How many of them were before.
+    before: usize,
 }
 
 impl History {
-    /// `before` is how it was before a step.
-    pub fn push(&mut self, before: Project) {
-        const MOST: usize = 100;
-        self.future.clear();
-        self.past.push(before);
-        if self.past.len() > MOST {
-            self.past.remove(0);
-        }
+    /// How many steps are kept.
+    const LONG: usize = 100;
+
+    /// A step was taken from `was`. What had been undone is forgotten.
+    pub fn push(&mut self, was: Project) {
+        self.steps.truncate(self.before);
+        self.steps.push(was);
+        self.steps.drain(..self.steps.len().saturating_sub(Self::LONG));
+        self.before = self.steps.len();
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.past.is_empty()
+        self.before > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.future.is_empty()
+        self.before < self.steps.len()
     }
 
     pub fn undo(&mut self, now: &mut Project) {
-        Self::step(&mut self.past, &mut self.future, now);
+        if self.can_undo() {
+            self.before -= 1;
+            self.trade(self.before, now);
+        }
     }
 
     pub fn redo(&mut self, now: &mut Project) {
-        Self::step(&mut self.future, &mut self.past, now);
+        if self.can_redo() {
+            self.trade(self.before, now);
+            self.before += 1;
+        }
     }
 
-    fn step(from: &mut Vec<Project>, to: &mut Vec<Project>, now: &mut Project) {
-        let Some(mut other) = from.pop() else { return };
+    /// The present project and a step change places.
+    fn trade(&mut self, step: usize, now: &mut Project) {
+        let step = &mut self.steps[step];
         // The scene that is on stays on, and so does what is done with a sound: an undo while live changes
         // the picture that was edited, not what is heard or which scene is seen.
-        if other.scenes.iter().any(|s| s.id == now.current) {
-            other.current = now.current;
+        if step.number_of(now.current).is_some() {
+            step.current = now.current;
         }
-        for input in &mut other.inputs {
+        for input in &mut step.inputs {
             if let Some(same) = now.input(input.id) {
                 (input.volume, input.muted) = (same.volume, same.muted);
             }
         }
-        other.last = now.last;
-        to.push(std::mem::replace(now, other));
+        step.last = now.last;
+        std::mem::swap(step, now);
     }
 }
 

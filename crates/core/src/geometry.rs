@@ -71,10 +71,11 @@ impl Turned {
 
     /// The upright box around it.
     pub fn bounds(&self) -> Rect {
-        let corners = self.corners();
-        let span = |of: fn(&Point) -> f32| corners.iter().map(of).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        let ((left, right), (top, bottom)) = (span(|p| p.0), span(|p| p.1));
-        Rect::new(left, top, right - left, bottom - top)
+        // How far it reaches from its middle, which is the same to either side.
+        let ((ux, uy), (vx, vy)) = self.axes();
+        let across = (ux * self.rect.w).abs() + (vx * self.rect.h).abs();
+        let down = (uy * self.rect.w).abs() + (vy * self.rect.h).abs();
+        Rect::around(self.rect.centre(), across, down)
     }
 
     /// With `handle` pulled to `to`, while the side or corner across from it stays where it is.
@@ -120,8 +121,16 @@ pub fn guides(canvas: f32, others: impl Iterator<Item = (f32, f32)>) -> Vec<f32>
 /// How far to move something whose edges are `edges` so that the nearest of them lies on a guide, and that
 /// guide. Nothing if none is within `reach`.
 pub fn snap(edges: &[f32], guides: &[f32], reach: f32) -> Option<(f32, f32)> {
-    let pairs = edges.iter().flat_map(|edge| guides.iter().map(move |guide| (guide - edge, *guide)));
-    pairs.filter(|(by, _)| by.abs() <= reach).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+    let mut nearest: Option<(f32, f32)> = None;
+    for &guide in guides {
+        for edge in edges {
+            let by = guide - edge;
+            if by.abs() <= nearest.map_or(reach, |(best, _)| best.abs()) {
+                nearest = Some((by, guide));
+            }
+        }
+    }
+    nearest
 }
 
 #[cfg(test)]

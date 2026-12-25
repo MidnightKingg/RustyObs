@@ -310,13 +310,13 @@ impl Desk {
             self.remove_layer(id);
             return;
         }
-        for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
-            for (modifiers, far) in [(Modifiers::SHIFT, 10.0), (Modifiers::NONE, 1.0)] {
-                if pressed(modifiers, key) && let Some(layer) = self.project.layer_mut(id) {
-                    layer.place.x += dx * far;
-                    layer.place.y += dy * far;
-                }
-            }
+        let way = |back: Key, forth: Key| {
+            [(Modifiers::SHIFT, 10.0), (Modifiers::NONE, 1.0)].map(|(held, far)| far * (f32::from(pressed(held, forth)) - f32::from(pressed(held, back)))).iter().sum::<f32>()
+        };
+        let (dx, dy) = (way(Key::ArrowLeft, Key::ArrowRight), way(Key::ArrowUp, Key::ArrowDown));
+        if let Some(layer) = self.project.layer_mut(id) {
+            layer.place.x += dx;
+            layer.place.y += dy;
         }
     }
 
