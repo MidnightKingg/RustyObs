@@ -19,7 +19,7 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
   sends it, or goes through a door on this computer that only opens once.
 - **What comes from outside is only read.** Overlay packs, collections, chat lines and videos can be broken or
   hostile. Scripts are not run, nothing on another computer is opened, and every length is checked.
-- **Small.** One program file and the camera, no installer, no runtime to install.
+- **Small.** One program file and the camera, no runtime to install. The setup is a program of our own, too.
 
 ## Parts
 
@@ -28,7 +28,9 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 | `crates/core` | The project (inputs, scenes, layers, undo), geometry, mixing and sound filters, the lists of codecs, MP4, MKV, FLV, RTMP, reading of OBS files, the remote protocol | no |
 | `crates/win` | Direct3D 11, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes |
 | `crates/camera` | The virtual camera: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes |
+| `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | yes |
 | `crates/app` | The studio that ties them together, the platforms, and the window | yes |
+| `crates/setup` | Installs RustyObs for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
 
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.
@@ -52,7 +54,7 @@ not drawn.
 ## Look
 
 The layout, the names and the places of things are those of OBS Studio, so that nobody has to look for them. The name,
-the logo, the icons and the colours are RustyObs' own. Four themes are in `look.rs`: Dark, Black, Light, and
+the logo, the icons and the colours are RustyObs' own. Four themes are in `crates/look`: Dark, Black, Light, and
 Enamel, the green-grey paint of old studio equipment with iron that glows where something is running.
 
 | In Dark | Colour | Used for |

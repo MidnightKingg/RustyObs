@@ -2,7 +2,12 @@
 
 <h1 align="center">RustyObs</h1>
 
-<p align="center">A streaming and recording studio for Windows, written from scratch in Rust.</p>
+<p align="center">Stream to several platforms at once while you record.<br>A free studio for Windows, written from scratch in Rust.</p>
+
+<p align="center">
+  <a href="https://github.com/MidnightKingg/RustyObs/releases/latest"><img src="assets/download.svg" alt="Download for Windows"></a>
+  <a href="https://streamelements.com/midnightkingg/tip"><img src="assets/tip.svg" alt="Leave a tip"></a>
+</p>
 
 ![The RustyObs window: menus and the preview above; below it the docks for scenes, sources, the audio mixer, the platforms, scene transitions and controls](docs/window.png)
 
@@ -13,69 +18,27 @@ that you need no stream key, and shows their chats together in one dock.
 > **RustyObs is not OBS Studio.** It is a separate program, and every line of its code is new. It is not
 > made by, connected to, or endorsed by the OBS Project. "OBS" and "OBS Studio" belong to their owners.
 
-This is the first version, 0.1. It runs on **Windows only**; Linux and macOS are next, see [the plan](docs/PLAN.md). It
-has been tested with automatic tests and on one computer with Windows 11, not yet by many people. Make a test recording
-before something that matters.
+[Install](#install) · [First steps](#use-it) · [What it does](#what-it-does) · [Privacy](#your-keys-and-your-privacy) · [Build it yourself](#build-it-yourself) · [What is new](CHANGELOG.md)
 
-## What it does
+## Install
 
-**Several platforms at once**
-- Each platform has its own connection. If one is lost it is tried again, and the others do not notice.
-- Log in to Twitch, YouTube or Kick, or paste a stream key. The best server is found for you.
-- What is best for each platform is chosen by itself: codec, encoder, size, bitrate. Or choose it yourself,
-  also with an encoder of its own for each platform.
-- One chat and one list of follows, subscriptions, gifts and raids, each line with the mark of its
-  platform. You choose where your message goes.
+1. Download `RustyObs-1.0.0-Setup.exe` from the [newest release](https://github.com/MidnightKingg/RustyObs/releases/latest).
+2. Start it and press **Install**. It needs no administrator.
+3. Open RustyObs from the start menu.
 
-**Scenes and sources**
-- Games, displays, windows, webcams, pictures, slide shows, videos (also see-through WebM), web pages for alerts and
-  overlays, texts, colours, groups, and scenes inside scenes.
-- Game Capture as in OBS: any game that fills a display, one that you choose, or the one in front when you press a hotkey.
-  Windows takes the picture, nothing is put into the game. If a game stays black, set it to borderless window.
-- A bar below the preview has what you need most of the chosen source: its game, window, display or camera, its volume, its
-  text, its colour, play and pause. If nothing is seen, it says why.
-- Filters for pictures and for sound, Studio Mode, transitions with stingers, undo for everything.
+**Windows may say that it does not know this program.** Nobody has paid for a signature yet, so this is expected: choose
+**More info, Run anyway**, but only if you got it from this page. Some virus protection asks too. If you would rather trust
+nobody, [build it yourself](#build-it-yourself): that takes a double-click.
 
-**Outputs**
-- Recording to MKV, MP4, MOV, WebM and others, in 42 codecs from H.264, H.265 and AV1 to ProRes and FFV1. Streams have 9
-  codecs of their own. Each is only offered with what it can really do.
-- Six audio tracks, replay buffer, pause, chapters, splitting, stream delay.
-- A virtual camera for video calls, projectors in windows or on whole displays, a multiview.
+The setup is built by GitHub from the source you see here, not on somebody's computer. GitHub's own program can prove it:
+`gh attestation verify RustyObs-1.0.0-Setup.exe --repo MidnightKingg/RustyObs`
 
-**Coming from OBS**
-- Import the OBS on your computer, or any folder of one: profiles, scene collections, hotkeys, browser docks
-  and settings, and stream keys if you tick them. OBS itself is not changed.
-- Import overlay packs. Their scripts are read, never run.
-- Control it from a Stream Deck or another program that speaks OBS' WebSocket protocol, version 5.
+When there is a newer version, RustyObs tells you at its start, with what is new. Press **Update Now**, and it fetches it,
+closes, and opens again as the new one. **Help, Check for Updates** looks at any time. Your scenes and settings stay.
 
-What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
+To remove RustyObs, open Windows' **Settings, Apps, Installed apps**. It asks whether your scenes and settings should go too.
 
-## Your keys and your privacy
-
-- Stream keys, log-ins, the addresses of web pages and the control password are encrypted by Windows for your
-  user account. A copy of the files is worth nothing on another computer. Stream keys and log-ins are never
-  written to a log or handed to FFmpeg.
-- Twitch, YouTube and Kick are only spoken to over encrypted connections, and only if the server proves who it is.
-  A server without encryption is refused until you allow it for that one server.
-- RustyObs speaks to the platforms and to the web pages you add, and to nobody else. There is no server of
-  ours, no telemetry and no update check. (Web pages are shown by Microsoft's WebView2, which may contact
-  Microsoft by itself.)
-- Web pages get no camera and no microphone, cannot save files, and cannot open other programs. What the web engine
-  notes about their addresses is deleted when they are loaded.
-- Profiles and scenes that somebody gives you start nothing by themselves. Their platforms are switched off and bring no
-  servers, and before scenes open web pages, cameras, microphones or displays, you are asked. A log-in only ever goes
-  to servers of its own platform. An OBS from another folder brings its servers, and its keys if you tick them, but its
-  platforms are switched off too.
-- The control server is off until you turn it on. It then only listens to your own computer and always wants a
-  password. It gives nobody your keys.
-- Your scenes, with the names of the windows and files in them, are kept as plain text in
-  `%APPDATA%\RustyObs`.
-
-Encryption protects your keys on a stolen disk or in a backup. It does not protect them from a program that
-already runs as you on your computer: nothing that a program keeps can.
-
-## What you need
-
+You need:
 - Windows 11, 64-bit. Windows 10 (version 2004 or newer) should do, but nobody has tried it. The N editions need
   Microsoft's Media Feature Pack.
 - A graphics card with Direct3D 11. NVIDIA and AMD encoders were tested, Intel's were not.
@@ -83,25 +46,9 @@ already runs as you on your computer: nothing that a program keeps can.
 - Optional: [FFmpeg](https://ffmpeg.org), for the codecs that Windows does not have. It was tested with version 9. Put
   `ffmpeg.exe` on the `PATH`, beside RustyObs, or choose it in the settings. Without it those codecs are not offered.
 
-## Build it
-
-Install [Rust](https://rustup.rs) 1.95 or newer with the MSVC build tools, then:
-
-```powershell
-git clone https://github.com/MidnightKingg/RustyObs
-cd RustyObs
-cargo build --release
-```
-
-The program is `target\release\rustyobs.exe`. Keep `rustyobs_camera.dll` beside it: that is the virtual camera. Both are
-only built if you build the whole project, as above.
-
-If you copy them somewhere else, give them a folder of their own, not the one for downloads: Windows also looks for parts
-of a program beside it. Nobody has signed the program, so Windows or your virus protection may warn about it.
-
-The tests run with `cargo test` and need a graphics card. Some more use FFmpeg, the internet, or this
-computer's displays and sound, and only run by name:
-`cargo test -p rustyobs several_platforms -- --ignored`.
+It runs on **Windows only** for now. Linux is next, then macOS: see [the plan](docs/PLAN.md). This is the first version. It has
+been tested with automatic tests and on one computer, not yet by many people, so make a test recording before something that
+matters, and please [tell what does not work](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
 
 ## Use it
 
@@ -135,16 +82,92 @@ only know Windows' newest camera interface do not see it.
 Turn it on in **Tools, WebSocket Server Settings**, and enter the port and the password in the other program, where it asks
 for those of OBS. Programs that instead need a plugin inside OBS cannot work.
 
-## How it is made
+## What it does
 
-[docs/DESIGN.md](docs/DESIGN.md) says how the parts fit together.
+**Several platforms at once**
+- Each platform has its own connection. If one is lost it is tried again, and the others do not notice.
+- Log in to Twitch, YouTube or Kick, or paste a stream key. The best server is found for you.
+- What is best for each platform is chosen by itself: codec, encoder, size, bitrate. Or choose it yourself,
+  also with an encoder of its own for each platform.
+- One chat and one list of follows, subscriptions, gifts and raids, each line with the mark of its
+  platform. You choose where your message goes.
+
+**Scenes and sources**
+- Games, displays, windows, webcams, pictures, slide shows, videos (also see-through WebM), web pages for alerts and
+  overlays, texts, colours, groups, and scenes inside scenes.
+- Game Capture as in OBS: any game that fills a display, one that you choose, or the one in front when you press a hotkey.
+  Windows takes the picture, nothing is put into the game. If a game stays black, set it to borderless window.
+- A bar below the preview has what you need most of the chosen source: its game, window, display or camera, its volume, its
+  text, its colour, play and pause. If nothing is seen, it says why.
+- Filters for pictures and for sound, Studio Mode, transitions with stingers, undo for everything.
+
+**Outputs**
+- Recording to MKV, MP4, MOV, WebM and others, in 42 codecs from H.264, H.265 and AV1 to ProRes and FFV1. Streams have 9
+  codecs of their own. Each is only offered with what it can really do.
+- Six audio tracks, replay buffer, pause, chapters, splitting, stream delay.
+- The status bar shows how your connection takes the stream: bars, bitrate, and dropped frames with their share. Hover over
+  it to see each platform.
+- A virtual camera for video calls, projectors in windows or on whole displays, a multiview.
+
+**Coming from OBS**
+- Import the OBS on your computer, or any folder of one: profiles, scene collections, hotkeys, browser docks
+  and settings, and stream keys if you tick them. OBS itself is not changed.
+- Import overlay packs. Their scripts are read, never run.
+- Control it from a Stream Deck or another program that speaks OBS' WebSocket protocol, version 5.
+
+What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
+
+## Your keys and your privacy
+
+- Stream keys, log-ins, the addresses of web pages and the control password are encrypted by Windows for your
+  user account. A copy of the files is worth nothing on another computer. Stream keys and log-ins are never
+  written to a log or handed to FFmpeg.
+- Twitch, YouTube and Kick are only spoken to over encrypted connections, and only if the server proves who it is.
+  A server without encryption is refused until you allow it for that one server.
+- RustyObs speaks to the platforms, to the web pages you add, and at its start to GitHub: it asks there which version is the
+  newest. That tells GitHub your internet address, as opening this page does, and nothing else about you. You can turn it
+  off in **Settings, General**. There is no server of ours and no telemetry. Links, such as the one for a tip, open in your
+  browser when you click them. (Web pages are shown by Microsoft's WebView2, which may contact Microsoft by itself.)
+- An update only comes from this project's releases, over an encrypted connection, and is thrown away if its SHA-256 is not
+  the one that GitHub names. Nothing is fetched or installed before you press **Update Now**.
+- Web pages get no camera and no microphone, cannot save files, and cannot open other programs. What the web engine
+  notes about their addresses is deleted when they are loaded.
+- Profiles and scenes that somebody gives you start nothing by themselves. Their platforms are switched off and bring no
+  servers, and before scenes open web pages, cameras, microphones or displays, you are asked. A log-in only ever goes
+  to servers of its own platform. An OBS from another folder brings its servers, and its keys if you tick them, but its
+  platforms are switched off too.
+- The control server is off until you turn it on. It then only listens to your own computer and always wants a
+  password. It gives nobody your keys.
+- Your scenes, with the names of the windows and files in them, are kept as plain text in
+  `%APPDATA%\RustyObs`.
+
+Encryption protects your keys on a stolen disk or in a backup. It does not protect them from a program that
+already runs as you on your computer: nothing that a program keeps can.
+
+## Build it yourself
+
+1. Install [Rust](https://rustup.rs). Say yes when it offers the Visual Studio build tools.
+2. [Download the source code](https://github.com/MidnightKingg/RustyObs/archive/refs/heads/main.zip) and unpack it, or clone it with Git.
+3. Double-click **`build.bat`**.
+
+The program and its setup are then in `target\release`. If you copy the program somewhere else, take `rustyobs_camera.dll`
+along, and give both a folder of their own, not the one for downloads: Windows also looks for parts of a program beside it.
+
+[docs/DESIGN.md](docs/DESIGN.md) says how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to run the tests
+and send a change.
+
+## Leave a tip
+
+RustyObs is free, without adverts and without a paid version. If it is worth something to you,
+[leave a tip](https://streamelements.com/midnightkingg/tip). A star on GitHub or a bug report helps too.
 
 ## Licence
 
 RustyObs is free software under the [GNU General Public License, version 3](LICENSE). It comes with no
 warranty.
 
-It is built with the work of others, all listed in `Cargo.lock`; among them [egui](https://github.com/emilk/egui) for the
+It is built with the work of others, all listed with their licences in
+[THIRD-PARTY.txt](THIRD-PARTY.txt); among them [egui](https://github.com/emilk/egui) for the
 window, [windows-rs](https://github.com/microsoft/windows-rs), [webview2-com](https://github.com/wravery/webview2-rs) for web
 pages and [nnnoiseless](https://github.com/jneem/nnnoiseless) for noise suppression (BSD 3-Clause). The typeface
 [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby, under the [SIL Open Font License](assets/fonts/OFL.txt), stands in

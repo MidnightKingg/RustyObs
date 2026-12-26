@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40" viewBox="0 0 140 40" role="img" aria-label="Leave a tip">
+  <rect width="140" height="40" rx="6" fill="#C9562B"/>
+  <polygon points="25.0,17.7 25.0,17.4 25.3,16.6 26.1,15.5 27.2,14.6 28.8,14.2 30.5,14.3 32.0,15.2 33.0,16.5 33.4,18.2 33.0,19.9 32.0,21.6 30.5,23.2 28.8,24.8 27.2,26.2 26.1,27.5 25.3,28.5 25.0,29.2 25.0,29.5 25.0,29.2 24.7,28.5 23.9,27.5 22.8,26.2 21.2,24.8 19.5,23.3 18.0,21.6 17.0,19.9 16.6,18.2 17.0,16.5 18.0,15.2 19.5,14.3 21.2,14.2 22.8,14.6 23.9,15.5 24.7,16.6 25.0,17.4" fill="#fff"/>
+  <text x="44" y="25.5" fill="#fff" font-family="Segoe UI, system-ui, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">Leave a tip</text>
+</svg>

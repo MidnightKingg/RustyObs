@@ -1,0 +1,11 @@
+name: An idea
+description: Something that RustyObs should do or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do, and why?
+      description: Have a look at docs/PLAN.md first. Perhaps it is planned, or left out on purpose.
+    validations:
+      required: true

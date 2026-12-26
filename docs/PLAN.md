@@ -13,7 +13,7 @@ icons are RustyObs' own.
 - [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
 - [x] A bar for the chosen source: Properties, Filters, Fit to Screen, and what is needed most of each kind: the list of
       games, windows, displays or cameras, volume, text, colour, play and pause; and why nothing is seen
-- [x] Status bar: each platform, lost pictures, LIVE and REC time, CPU, FPS
+- [x] Status bar: how good the connections are, bitrate, dropped pictures with their share, LIVE and REC time, CPU, FPS
 - [x] Stats, full screen, always on top, scenes as a grid
 - [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
 
@@ -76,6 +76,7 @@ icons are RustyObs' own.
 
 - [x] Virtual camera; projectors, multiview
 - [x] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
+- [x] A setup of our own; updates from the releases at GitHub, with what is new in each
 - [ ] Later: an upright 9:16 canvas beside the main one
 
 ## 9. Linux and macOS
