@@ -16,7 +16,7 @@ use umbercast_win::encode::Settings;
 use umbercast_win::secret;
 
 use crate::feed::{Cue, Feed, Item, millis, since};
-use crate::reel::{Kit, Phase, Told, tell};
+use crate::reel::{Kit, Phase, Reel, Told, tell};
 
 /// How long a platform may take to answer or to take what it is sent.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -50,6 +50,8 @@ pub struct Goal {
     pub track: usize,
     /// By how much viewers see everything later, when it begins.
     pub delay: Duration,
+    /// It is encoded with less while the connection is too slow.
+    pub adapt: bool,
 }
 
 impl Goal {
@@ -120,7 +122,7 @@ impl Broadcast {
                 if stop.load(Ordering::Relaxed) { Err(String::new()) } else { kit.reel(&goal.encoding, 1 << goal.track) }
             });
             match ready {
-                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), delay: goal.delay, goal, status, stop, leave, later, kept, cue: Cue::default(), late: VecDeque::new(), at: 0, moved: false }.run(),
+                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), pace: reel.full().filter(|_| goal.adapt).map(|full| Pace::new(full, goal.delay)), reel: Some(reel), delay: goal.delay, goal, status, stop, leave, later, kept, cue: Cue::default(), late: VecDeque::new(), at: 0, moved: false }.run(),
                 Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why).filter(|why| !why.is_empty()))),
             }
             door.iter().for_each(|door| door.close());
@@ -258,6 +260,9 @@ struct Sender {
     items: Receiver<Item>,
     /// Where they come from. It goes on for as long as the stream does.
     feed: Arc<Feed>,
+    /// Nothing in tests.
+    reel: Option<Arc<Reel>>,
+    pace: Option<Pace>,
     goal: Goal,
     status: Told,
     stop: Arc<AtomicBool>,
@@ -338,7 +343,9 @@ impl Sender {
                 self.goal.remember();
             }
         };
-        tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::Off, None, trouble));
+        // The others that have the encoder are not held back by it.
+        self.reel.iter().for_each(|reel| _ = reel.carry(self.goal.id, None));
+        tell(&self.status, |s| (s.phase, s.since, s.trouble, s.less) = (Phase::Off, None, trouble, None));
     }
 
     fn stopped(&self) -> bool {
@@ -489,6 +496,16 @@ impl Sender {
         end
     }
 
+    /// Has it encoded with less if the connection is too slow. Returns with what, then.
+    fn learn(&mut self, behind: Duration) -> Option<u32> {
+        let (pace, reel) = (self.pace.as_mut()?, self.reel.as_ref()?);
+        pace.learn(behind, Instant::now());
+        // Each time: others can have come or gone.
+        let less = reel.carry(self.goal.id, Some(pace.now).filter(|now| *now < pace.full));
+        pace.made = less.unwrap_or(pace.full);
+        less
+    }
+
     fn send_all(&mut self, to: &mut Publisher<Box<dyn Both>>) -> Result<(), End> {
         // What came while it connected is old.
         while let Ok(item) = self.receive(Duration::ZERO) {
@@ -560,7 +577,8 @@ impl Sender {
             // What could not be sent yet waits longer still.
             let waits = pictures.back().filter(|_| !all).map_or(0, |last| last.time - pictures[0].time);
             let behind = begun.elapsed() + Duration::from_millis(waits.into());
-            tell(&self.status, |s| s.behind = s.behind.max(behind));
+            let less = self.learn(behind);
+            tell(&self.status, |s| (s.behind, s.less) = (s.behind.max(behind), less));
         }
         Ok(())
     }
@@ -591,10 +609,69 @@ fn in_order(pictures: &mut VecDeque<Tag>, sounds: &mut VecDeque<Tag>) -> Option<
     if picture_first { Some((Kind::Video, pictures.pop_front()?)) } else { Some((Kind::Audio, sounds.pop_front()?)) }
 }
 
+/// How many bits a second a connection can carry, learned from how far behind it is. Goes down fast, before pictures have to
+/// be left out, and up slowly.
+struct Pace {
+    /// What is wanted of the encoder.
+    full: u32,
+    now: u32,
+    /// What the encoder makes. That is more than it can carry here if others want more.
+    made: u32,
+    changed: Instant,
+    /// How long it takes until a change can be seen.
+    wait: Duration,
+}
+
+impl Pace {
+    fn new(full: u32, delay: Duration) -> Self {
+        Self { full, now: full, made: full, changed: Instant::now(), wait: Duration::from_secs(2) + delay }
+    }
+
+    fn learn(&mut self, behind: Duration, at: Instant) {
+        let since = at.saturating_duration_since(self.changed);
+        let better = if behind > Duration::from_millis(1000) && since >= self.wait {
+            (self.made / 10 * 7).max(self.full / 8)
+        } else if behind < Duration::from_millis(200) && since >= self.wait * 5 {
+            (self.now + self.full / 10).min(self.full)
+        } else {
+            return;
+        };
+        (self.now, self.changed) = (better, at);
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::feed::Feed;
+
+    #[test]
+    fn a_slow_connection_gets_less_before_pictures_are_left_out() {
+        let mut pace = Pace::new(6_000_000, Duration::ZERO);
+        let begun = pace.changed;
+        // What it makes, and what a connection of 3 Mbit takes of it, ten times a second.
+        let (mut behind, mut most, mut lowest) = (0.0f64, 0.0f64, u32::MAX);
+        let mut run = |pace: &mut Pace, from: u64, to: u64, carries: f64| {
+            (most, lowest) = (0.0, u32::MAX);
+            for n in from * 10..to * 10 {
+                behind = (behind + (f64::from(pace.now) - carries) / f64::from(pace.now) / 10.0).max(0.0);
+                pace.learn(Duration::from_secs_f64(behind), begun + Duration::from_millis(n * 100));
+                pace.made = pace.now;
+                (most, lowest) = (most.max(behind), lowest.min(pace.now));
+            }
+            (most, lowest)
+        };
+        let (most, lowest) = run(&mut pace, 0, 120, 3e6);
+        assert!(most * 1000.0 < f64::from(BEHIND), "{most} s behind");
+        assert!((1_500_000..3_000_000).contains(&lowest), "{lowest}");
+        run(&mut pace, 120, 300, 20e6);
+        assert_eq!(pace.now, 6_000_000, "all of it, once it is well again");
+        run(&mut pace, 300, 400, 1e5);
+        assert_eq!(pace.now, 750_000, "less than that is no picture");
+        let mut pace = Pace::new(6_000_000, Duration::ZERO);
+        (1..60).for_each(|n| pace.learn(Duration::from_secs(3), pace.changed + Duration::from_secs(n)));
+        assert_eq!(pace.now, 4_200_000, "one step, for as long as the encoder does not follow");
+    }
 
     fn tags(times: impl IntoIterator<Item = u32>, keys: &[u32]) -> VecDeque<Tag> {
         times.into_iter().map(|time| Tag { time, key: keys.contains(&time), body: Vec::new() }).collect()
@@ -624,11 +701,16 @@ pub mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(1), feed: feed.clone(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), later: Arc::default(), kept: Arc::default(), cue: Cue::default(), late: VecDeque::new(), at: 0, delay: Duration::ZERO, moved: false }
+        Sender { items: feed.listen(1), feed: feed.clone(), reel: None, pace: None, goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO, adapt: false }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), later: Arc::default(), kept: Arc::default(), cue: Cue::default(), late: VecDeque::new(), at: 0, delay: Duration::ZERO, moved: false }
     }
 
     /// Takes streams and does nothing with them. Returns where it is.
     pub fn taker() -> std::net::SocketAddr {
+        taker_of(usize::MAX)
+    }
+
+    /// The same, for so many bytes in a tenth of a second.
+    pub fn taker_of(bytes: usize) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let place = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -637,7 +719,9 @@ pub mod tests {
                     let mut client = client.unwrap();
                     greet(&mut client);
                     agree(&mut client);
-                    _ = io::copy(&mut client, &mut io::sink());
+                    while io::copy(&mut (&mut client).take(bytes as u64), &mut io::sink()).is_ok_and(|n| n > 0) {
+                        thread::sleep(Duration::from_millis(100));
+                    }
                 });
             }
         });

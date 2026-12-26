@@ -679,6 +679,9 @@ impl Desk {
             field(ui, "Duration", |ui| ui.add(DragValue::new(&mut sheet.settings.delay).range(0..=MOST_DELAY).speed(0.2).custom_formatter(|n, _| if n == 0.0 { "No delay".into() } else { format!("{n} s") })));
         });
         ui.label(quiet("Viewers see everything that much later. What waits is in memory, and not on the disk."));
+        heading(ui, "Network");
+        field(ui, "Slow Connection", |ui| ui.checkbox(&mut sheet.settings.adapt, "Lower the bitrate for as long as it is needed"));
+        ui.label(quiet("Otherwise frames are dropped. A recording that uses the same encoder keeps its quality."));
         heading(ui, "Hotkeys");
         field(ui, "Hotkey Focus Behavior", |ui| {
             let name = |when: When| match when {
@@ -1006,7 +1009,7 @@ pub(super) fn heading(ui: &mut Ui, text: &str) {
 }
 
 /// The settings that are looked for by name, and where they are.
-const FIND: [(Page, Option<Tab>, &str); 47] = [
+const FIND: [(Page, Option<Tab>, &str); 48] = [
     (Page::General, None, "Automatically check for updates on startup"),
     (Page::General, None, "Automatically record when streaming"),
     (Page::General, None, "Source Alignment Snapping"),
@@ -1051,6 +1054,7 @@ const FIND: [(Page, Option<Tab>, &str); 47] = [
     (Page::Advanced, None, "Filename Formatting"),
     (Page::Advanced, None, "Replay Prefix"),
     (Page::Advanced, None, "Stream Delay"),
+    (Page::Advanced, None, "Slow Connection"),
     (Page::Advanced, None, "Hotkey Focus Behavior"),
     (Page::Advanced, None, "Settings Folder"),
     (Page::Advanced, None, "FFmpeg"),

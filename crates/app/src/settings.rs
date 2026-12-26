@@ -258,7 +258,7 @@ impl Destination {
                 })?
             }
         };
-        Ok(Goal { id: self.id, encoding, address, key, door: None, track: 0, delay: Duration::ZERO })
+        Ok(Goal { id: self.id, encoding, address, key, door: None, track: 0, delay: Duration::ZERO, adapt: true })
     }
 }
 
@@ -379,6 +379,8 @@ pub struct Settings {
     pub replay: Replays,
     /// By how many seconds viewers see everything later; 0 for as soon as it can be.
     pub delay: u32,
+    /// A stream gets fewer bits while the connection is too slow for all of them.
+    pub adapt: bool,
     /// The id of the device on which the user hears what is monitored; empty for the one Windows uses.
     pub monitor: String,
     pub hotkeys: Vec<Hotkey>,
@@ -785,6 +787,7 @@ impl Default for Settings {
             split: Split::default(),
             replay: Replays::default(),
             delay: 0,
+            adapt: true,
             monitor: String::new(),
             hotkeys: Vec::new(),
         }
@@ -913,7 +916,7 @@ impl Settings {
             return Err(format!("{} does not take {}. Choose another codec for it: Settings, Stream.", destination.title(), coding.codec.name()));
         }
         let goal = destination.goal(self.encoding(&coding, canvas, platform.fps(self.fps)))?;
-        Ok(Goal { track: self.stream_track, delay: Duration::from_secs(self.delay.into()), ..goal })
+        Ok(Goal { track: self.stream_track, delay: Duration::from_secs(self.delay.into()), adapt: self.adapt, ..goal })
     }
 
     /// How a recording is made, or why it cannot be.

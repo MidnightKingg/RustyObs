@@ -42,7 +42,7 @@ pub(super) fn how(it: &Encoding) -> String {
 fn outcome(it: &Status) -> String {
     let done = match it.phase {
         Phase::Starting => "begins".into(),
-        Phase::On => "runs".into(),
+        Phase::On => it.less.map_or("runs".into(), |rate| format!("runs with {} kbit/s, as the connection is too slow for more", rate / 1000)),
         Phase::Again => "lost, and tried again".into(),
         Phase::Stopping => "ends".into(),
         Phase::Off => format!("ended after {} s with {} MB, {} pictures are missing", it.long().as_secs(), it.bytes / 1_000_000, it.lost),
@@ -64,7 +64,7 @@ impl Desk {
         let mut runs = false;
         for (id, (name, status)) in &now {
             let was = self.written.outputs.get(id).map(|(_, was)| was);
-            let other = was.map_or(Phase::Off, |was| was.phase) != status.phase || status.trouble.is_some() && was.is_none_or(|was| was.trouble != status.trouble);
+            let other = was.map_or((Phase::Off, false), |was| (was.phase, was.less.is_some())) != (status.phase, status.less.is_some()) || status.trouble.is_some() && was.is_none_or(|was| was.trouble != status.trouble);
             if other {
                 self.log.say(&format!("{name}: {}", outcome(status)));
                 runs |= status.phase == Phase::On;

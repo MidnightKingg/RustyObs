@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use umbercast_core::codec::{RECORDED, STREAMED, recorded};
 use umbercast_core::mix::Line;
-use umbercast_core::project::{Project, Source};
+use umbercast_core::project::{Media, Project, Source};
 use umbercast_core::rtmp::Address;
 use umbercast_win::clock::{now, sample};
 use umbercast_win::gpu::Gpu;
@@ -271,7 +271,7 @@ impl Server {
     }
 
     fn goal(id: u64, port: u16, encoding: Settings) -> Goal {
-        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into(), door: None, track: 0, delay: Duration::ZERO }
+        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into(), door: None, track: 0, delay: Duration::ZERO, adapt: true }
     }
 }
 
@@ -490,6 +490,45 @@ fn a_stream_with_a_delay_ends_when_all_was_seen() {
     let (white, loud) = onsets(&server.1);
     println!("white {white:.0?} loud {loud:.0?}");
     assert!(white.len() >= 6 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
+}
+
+/// 3 Mbit of a stream of 6 arrive. As long as another platform gets all of it, that one keeps it.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_stream_gets_fewer_bits_on_a_slow_connection_and_takes_none_from_others() {
+    use crate::stream::tests::{taker, taker_of};
+    let folder = Folder::new("slow");
+    let film = folder.0.join("noise.mp4");
+    let noise = "color=gray:s=640x360:r=30:d=3,noise=alls=100:allf=t";
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", noise, "-c:v", "libx264", "-qp", "24"]).arg(&film).stdin(Stdio::null()).status().unwrap().success());
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
+    project.add_input(Source::Media(Media { files: vec![film], looped: true, ..Media::default() }), project.whole());
+    let mut signal = Signal::of(project, 30);
+    signal.flash(Duration::from_secs(1));
+    let encoding = Settings { fps: 30, ..signal.settings(Quality::Steady(6_000_000)) };
+    let goals = [taker_of(37_500), taker()].iter().zip(1..).map(|(place, id)| Server::goal(id, place.port(), encoding.clone())).collect();
+    let mut broadcast = Broadcast::start(signal.studio.kit(), goals);
+    let status = |b: &Broadcast, n: usize| b.channels[n].status.lock().unwrap().clone();
+    for _ in 0..20 {
+        signal.flash(Duration::from_secs(1));
+        if status(&broadcast, 0).lost > 0 {
+            break;
+        }
+    }
+    let (slow, fast) = (status(&broadcast, 0), status(&broadcast, 1));
+    println!("both: {slow:?} {fast:?}");
+    assert!(slow.lost > 0 && slow.less.is_none(), "the other one can carry all: {slow:?}");
+    assert!((fast.lost, fast.less) == (0, None), "{fast:?}");
+
+    broadcast.remove(2);
+    signal.flash(Duration::from_secs(9));
+    let lower = status(&broadcast, 0);
+    signal.flash(Duration::from_secs(5));
+    let settled = status(&broadcast, 0);
+    println!("alone: {lower:?} {settled:?}");
+    assert!(settled.less.is_some_and(|rate| (1_400_000..3_000_000).contains(&rate)), "{settled:?}");
+    assert_eq!((settled.phase, settled.lost), (Phase::On, lower.lost), "nothing is left out any more");
 }
 
 /// For whoever receives it, a stream that goes back and then on to what is new is one like any other.

@@ -291,7 +291,8 @@ impl Desk {
             let how = if status.phase == Phase::Again { "reconnecting" } else if status.phase == Phase::On { line.says() } else { "not live" };
             all.worst = all.worst.max(line);
             (all.lost, all.whole) = (all.lost + status.lost, all.whole + status.lost + status.sent);
-            all.each.push(format!("{}: {how}, {:.0} kbps, {} dropped", self.name_of(channel.id), pace.map_or(0.0, |p| p.rate) * 1000.0, share(status.lost, status.lost + status.sent)));
+            let less = status.less.map_or(String::new(), |rate| format!(" (lowered to {} for this connection)", rate / 1000));
+            all.each.push(format!("{}: {how}, {:.0} kbps{less}, {} dropped", self.name_of(channel.id), pace.map_or(0.0, |p| p.rate) * 1000.0, share(status.lost, status.lost + status.sent)));
         }
         Some(all)
     }

@@ -158,6 +158,7 @@ fn ways(codec: Codec, by: &str, ffmpeg: Option<&Arc<Ffmpeg>>) -> Vec<One> {
 pub(crate) enum Job {
     Picture(Arc<Nv12>, i64),
     Key,
+    Rate(u32),
     Wants,
     Has,
     Drained,
@@ -241,6 +242,13 @@ impl Encoder {
     /// The next picture needs no other: somebody begins with it. Not every encoder can.
     pub fn key(&self) {
         _ = self.jobs.send(Job::Key);
+    }
+
+    /// Makes so many bits a second from now on, if it has a steady rate.
+    ///
+    /// shortcut: only the system's encoders can. One of FFmpeg would have to begin anew, for all who listen to it.
+    pub fn rate(&self, rate: u32) {
+        _ = self.jobs.send(Job::Rate(rate));
     }
 }
 
@@ -444,6 +452,11 @@ pub(crate) mod tests {
 
     /// Encodes three seconds of noise, another every fifth picture, and returns the packets.
     pub fn noise(codec: Codec, ways: Vec<One>, quality: Quality) -> Result<Vec<Packet>> {
+        noise_and(codec, ways, quality, |encoder, n| if n == 74 { encoder.key() })
+    }
+
+    /// The same, and does something with the encoder after each picture.
+    pub fn noise_and(codec: Codec, ways: Vec<One>, quality: Quality, also: impl Fn(&Encoder, i64)) -> Result<Vec<Packet>> {
         let (gpu, size) = (Gpu::new().unwrap(), (640, 360));
         let composer = Composer::new(&gpu).unwrap();
         let (tell, told) = channel();
@@ -464,9 +477,7 @@ pub(crate) mod tests {
                     panic!("it takes no more: {:?}", told.iter().find_map(|out| if let Out::Failed(why) = out { Some(why) } else { None }));
                 }
             }
-            if n == 74 {
-                encoder.key();
-            }
+            also(&encoder, n);
             if n == 60 {
                 assert!(Arc::strong_count(&picture) <= 3, "the encoder keeps no more of a picture than it has to");
             }

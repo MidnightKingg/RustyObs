@@ -262,6 +262,8 @@ impl Engine {
                     self.hand_out(out)?;
                 }
                 Job::Key => _ = unsafe { self.transform.cast::<ICodecAPI>()?.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)) },
+                Job::Rate(rate) if matches!(self.settings.quality, Quality::Steady(_)) => pace(&self.transform.cast()?, rate),
+                Job::Rate(_) => {}
                 Job::Wants => wanted += 1,
                 Job::Has => self.hand_out(out)?,
                 Job::Failed(e) => return Err(e),
@@ -355,6 +357,14 @@ impl Drop for Engine {
     }
 }
 
+/// Another steady rate, also while it works. One that does not know that goes on as before.
+fn pace(api: &ICodecAPI, rate: u32) {
+    // No more than a second's worth at once.
+    for what in [&CODECAPI_AVEncCommonMeanBitRate, &CODECAPI_AVEncCommonBufferSize] {
+        _ = unsafe { api.SetValue(what, &VARIANT::from(rate)) };
+    }
+}
+
 /// Tells the encoder how to work, and returns about how many bits a second to expect. What it does not
 /// know, it leaves out; whether it did as told is seen in what comes.
 fn settle(api: &ICodecAPI, settings: &Settings) -> Result<u32> {
@@ -394,7 +404,7 @@ mod tests {
 
     use super::*;
     use crate::encode::One;
-    use crate::encode::tests::noise;
+    use crate::encode::tests::{noise, noise_and};
 
     /// Something that is to be done on a queue, and takes a while.
     #[implement(IMFAsyncCallback)]
@@ -429,6 +439,27 @@ mod tests {
         }
         queue.let_go(Gone(done, tell));
         assert_eq!(told.try_recv(), Ok(3), "it is gone when that returns, and not before the rest was done");
+    }
+
+    #[test]
+    fn every_encoder_takes_another_rate_while_it_works() {
+        start().unwrap();
+        for (codec, one) in [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().flat_map(|c| find(c).into_iter().map(move |one| (c, one))) {
+            let (hardware, name) = (one.hardware(), one.name());
+            let packets = match noise_and(codec, vec![One::System(one)], Quality::Steady(4_000_000), |encoder, n| if n == 29 { encoder.rate(400_000) }) {
+                Ok(packets) => packets,
+                Err(_) if hardware => continue,
+                Err(e) => panic!("{e}"),
+            };
+            // A second each. What is between them is on its way there. Windows' own needs no more than 1 Mbit for this noise.
+            let bits = |from: i64| packets.iter().filter(|p| (from..from + 30).contains(&(p.time / 3000))).map(|p| p.data.len() * 8).sum::<usize>();
+            println!("{codec:?} {name}: {} and then {} bits a second", bits(0), bits(60));
+            if (codec, hardware) == (Codec::Hevc, false) {
+                // It takes no notice, and nothing gets worse by it.
+                continue;
+            }
+            assert!(bits(60) * 4 < bits(0) * 3, "{codec:?} {name}: {} and then {}", bits(0), bits(60));
+        }
     }
 
     #[test]

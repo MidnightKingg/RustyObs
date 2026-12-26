@@ -1,10 +1,12 @@
 //! Encoders at work: the stage gives them pictures, and a feed gets what each makes with the sound.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use umbercast_core::Quality;
 use umbercast_win::encode::{Encoder, Out, Settings};
 use umbercast_win::gpu::Gpu;
 use umbercast_win::power::Awake;
@@ -28,6 +30,10 @@ impl Studio {
     }
 }
 
+/// Which of those that have an encoder cannot carry all of its rate, and the rate that it was told last.
+#[derive(Default)]
+struct Rates(HashMap<u64, u32>, Option<u32>);
+
 /// An encoder, for as long as somebody has it. Gone, it still makes everything up to then.
 pub struct Reel {
     kit: Kit,
@@ -35,6 +41,7 @@ pub struct Reel {
     settings: Settings,
     pub feed: Arc<Feed>,
     pub lost: Arc<AtomicU64>,
+    rates: Mutex<Rates>,
     /// Nobody touches the mouse for hours in a long stream.
     _awake: Awake,
 }
@@ -80,12 +87,37 @@ impl Reel {
         feed.wait_for_audio(tracks);
         let every = i64::from(kit.stage.fps() / settings.fps).max(1);
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
-        Ok((Self { kit, id, settings, feed, lost, _awake: Awake::new("Umbercast streams or records") }, items))
+        Ok((Self { kit, id, settings, feed, lost, rates: Mutex::default(), _awake: Awake::new("Umbercast streams or records") }, items))
     }
 
     /// The next picture is one that needs no other, if the encoder can do that.
     pub fn key(&self) {
-        self.kit.stage.outputs.lock().unwrap().iter().filter(|o| o.id == self.id).for_each(|o| o.encoder.key());
+        self.encoder(Encoder::key);
+    }
+
+    fn encoder(&self, what: impl Fn(&Encoder)) {
+        self.kit.stage.outputs.lock().unwrap().iter().filter(|o| o.id == self.id).for_each(|o| what(&o.encoder));
+    }
+
+    /// The rate that it should have, if it has a steady one.
+    pub fn full(&self) -> Option<u32> {
+        if let Quality::Steady(rate) = self.settings.quality { Some(rate) } else { None }
+    }
+
+    /// `who` has it, and can carry no more than that; or all again. It makes less only if all who have it want less: a slow
+    /// platform takes nothing from another one, nor from a recording. Returns what it makes, if that is less than all.
+    pub fn carry(self: &Arc<Self>, who: u64, rate: Option<u32>) -> Option<u32> {
+        let mut rates = self.rates.lock().unwrap();
+        match rate {
+            Some(rate) => _ = rates.0.insert(who, rate),
+            None => _ = rates.0.remove(&who),
+        }
+        let less = rates.0.values().max().copied().filter(|_| rates.0.len() >= Arc::strong_count(self));
+        if rates.1 != less && let Some(rate) = less.or(self.full()) {
+            self.encoder(|encoder| encoder.rate(rate));
+        }
+        rates.1 = less;
+        less
     }
 }
 
@@ -127,6 +159,8 @@ pub struct Status {
     pub sent: u64,
     /// By how much the connection was behind at most, since somebody looked last.
     pub behind: Duration,
+    /// The bits a second that it is encoded with now, if they are fewer than usual because the connection is too slow.
+    pub less: Option<u32>,
     pub trouble: Option<String>,
 }
 
