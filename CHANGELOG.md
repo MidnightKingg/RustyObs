@@ -1,5 +1,13 @@
 # What is new
 
+## Not released yet
+
+- Graphite is the theme that a new Umbercast begins with, and the status bar is shown. If you have Umbercast already, yours
+  stays as you set it. They are in **Settings, Appearance** and **Settings, Layout**.
+- The menus begin at the left edge: the logo beside them is gone.
+- Nothing of the program's first name is left in it. On Windows this means once: log in again, and enter your stream keys
+  and the addresses of web pages again. The password for a Stream Deck is a new one.
+
 ## 1.0.0 (26 December 2026)
 
 The first version of Umbercast, for Windows, Linux and the Mac.
@@ -27,9 +35,6 @@ The first version of Umbercast, for Windows, Linux and the Mac.
 ### Windows
 
 - A setup of its own, which needs no administrator and removes everything again.
-- If you had the program under its first name, your scenes, settings and log-ins come along, and how your window was arranged
-  is kept in **Settings, Layout, "Before the new look"**. Where the virtual camera is used, choose "Umbercast Virtual Camera"
-  once.
 - Fixed: with an NVIDIA graphics card, it could crash now and then when a recording or a stream ended.
 
 ### Linux

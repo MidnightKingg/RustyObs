@@ -1,7 +1,7 @@
 //! The scenes, as a list or as live pictures.
 
 use egui::{Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use rusty_core::project::Id;
+use umbercast_core::project::Id;
 
 use super::dialogs::Sure;
 use super::{Desk, Named, context_menu, round_picture};

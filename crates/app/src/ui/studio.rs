@@ -2,9 +2,9 @@
 //! ready beside the one that is on.
 
 use egui::{Button, DragValue, Popup, Rect, ScrollArea, Slider, TextEdit, Ui, pos2, vec2};
-use rusty_core::project::{Id, Project};
-use rusty_core::transition::{LONGEST, Pace, Quick, SHORTEST, Shape, Shot, Side, Timed, Transition, Way};
-use rusty_win::clock::{SECOND, now};
+use umbercast_core::project::{Id, Project};
+use umbercast_core::transition::{LONGEST, Pace, Quick, SHORTEST, Shape, Shot, Side, Timed, Transition, Way};
+use umbercast_win::clock::{SECOND, now};
 
 use super::dialogs::{answers, leaves, window};
 use super::properties::browse;

@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusty_core::project::Size;
-use rusty_core::back::Back;
-use rusty_core::codec::{RECORDED, STREAMED, Tool, Wish, tools};
-use rusty_core::video::Unpacked;
-use rusty_core::{Codec, Effort, PICTURE_CLOCK, Packet, Quality, VideoFormat};
+use umbercast_core::project::Size;
+use umbercast_core::back::Back;
+use umbercast_core::codec::{RECORDED, STREAMED, Tool, Wish, tools};
+use umbercast_core::video::Unpacked;
+use umbercast_core::{Codec, Effort, PICTURE_CLOCK, Packet, Quality, VideoFormat};
 
 use crate::clock::SECOND;
 use crate::compose::Nv12;

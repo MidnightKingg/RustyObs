@@ -18,7 +18,7 @@ use objc2_core_graphics::{
     CGWindowListCreateDescriptionFromArray, CGWindowListOption, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSProcessInfo, NSString};
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use crate::kit::tidy;
 use crate::open::fills;

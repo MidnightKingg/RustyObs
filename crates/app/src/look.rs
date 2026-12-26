@@ -1,6 +1,6 @@
 //! How the program looks, with what only it has: the marks of the platforms, and names in a chat.
 
-pub use rusty_look::*;
+pub use umbercast_look::*;
 
 use crate::settings::Platform;
 use egui::epaint::CornerRadiusF32;

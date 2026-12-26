@@ -1,7 +1,7 @@
 use super::*;
 use crate::compose::{Composer, Fill};
-use rusty_core::geometry::{Rect, Turned};
-use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
+use umbercast_core::geometry::{Rect, Turned};
+use umbercast_core::source::{Frame, Gradient, Letters, Outline, Paint};
 
 #[test]
 fn a_weight_with_a_name_of_its_own_is_found() {
@@ -82,7 +82,7 @@ fn letters_have_an_outline_a_gradient_and_a_ground() {
 #[test]
 fn a_picture_is_saved_and_read_again() {
     let gpu = Gpu::new().unwrap();
-    let file = std::env::temp_dir().join(format!("rusty-win-save-{}.png", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-win-save-{}.png", std::process::id()));
     // Red, and a green of which half shows through: darkened by as much.
     let pixels = [0, 0, 255, 255, 0, 128, 0, 128];
     for (opaque, read) in [(false, pixels), (true, [0, 0, 255, 255, 0, 128, 0, 255])] {
@@ -105,7 +105,7 @@ fn a_picture_is_saved_and_read_again() {
 #[test]
 fn a_picture_that_is_none_says_so() {
     let gpu = Gpu::new().unwrap();
-    let file = std::env::temp_dir().join(format!("rusty-win-{}.png", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-win-{}.png", std::process::id()));
     std::fs::write(&file, b"not a picture").unwrap();
     assert!(picture(&gpu, &file).is_err());
     // Two by one pixels, red and half blue, as BMP.
@@ -119,7 +119,7 @@ fn a_picture_that_is_none_says_so() {
 
 #[test]
 fn a_photo_stands_upright() {
-    let file = std::env::temp_dir().join(format!("rusty-win-photo-{}.tif", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-win-photo-{}.tif", std::process::id()));
     // Two by two grey pixels, and how the camera was held.
     for (held, upright) in [(1, [0, 85, 170, 255]), (2, [85, 0, 255, 170]), (3, [255, 170, 85, 0]), (4, [170, 255, 0, 85]), (5, [0, 170, 85, 255]), (6, [170, 0, 255, 85]), (7, [255, 85, 170, 0]), (8, [85, 255, 0, 170])] {
         let mut tiff = b"II*\0\x08\0\0\0\x0A\0".to_vec();

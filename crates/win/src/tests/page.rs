@@ -28,7 +28,7 @@ struct Written(PathBuf);
 
 impl Written {
     fn new(name: &str, page: &str) -> Self {
-        let file = std::env::temp_dir().join(format!("rusty-win page {} {name}.html", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-win page {} {name}.html", std::process::id()));
         std::fs::write(&file, format!("<!doctype html><meta charset=utf-8>{page}")).unwrap();
         Self(file)
     }
@@ -58,7 +58,7 @@ const RED: [u8; 4] = [0, 0, 255, 255];
 
 impl Test {
     fn new(name: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("rusty-win-pages-{}-{name}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("umbercast-win-pages-{}-{name}", std::process::id()));
         Self { gpu: Gpu::new().unwrap(), pages: Pages::start(folder.clone()), folder }
     }
 
@@ -219,7 +219,7 @@ fn a_page_gets_no_camera_and_asks_and_saves_nothing() {
         said.push(await new Promise(r=>navigator.geolocation.getCurrentPosition(()=>r(false),e=>r(e.code===1))));\
         said.push(await navigator.mediaDevices.getUserMedia({audio:true}).then(()=>false,e=>e.name!=='AbortError'));\
         said.push(await Notification.requestPermission()==='denied');\
-        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['x']));a.download='rusty-win-page.txt';document.body.append(a);a.click();\
+        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['x']));a.download='umbercast-win-page.txt';document.body.append(a);a.click();\
         location.href='ms-settings:about';\
         setTimeout(()=>{document.body.style.background=said.every(x=>x)?'rgb(0,255,0)':'rgb('+said.map(x=>x?1:0).join('')+',0,0)'},500)}</script>");
     let test = Test::new("guard");
@@ -228,7 +228,7 @@ fn a_page_gets_no_camera_and_asks_and_saves_nothing() {
     test.until(&page, "the answers", |look, _| look.is_some_and(|l| l[0][3] == 255 && l[0] != RED));
     assert_eq!(test.look(&page).unwrap()[0], GREEN);
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
-    assert!(["Downloads", ""].iter().all(|folder| !Path::new(&home).join(folder).join("rusty-win-page.txt").exists()));
+    assert!(["Downloads", ""].iter().all(|folder| !Path::new(&home).join(folder).join("umbercast-win-page.txt").exists()));
 }
 
 /// The files in a folder and below it that have one of these in them.
@@ -340,7 +340,7 @@ fn the_address_of_a_page_is_not_kept() {
 #[ignore = "starts the engine"]
 fn a_page_of_a_file_asks_no_other_computer() {
     let test = Test::new("other");
-    let (own, there) = (std::env::temp_dir().join(format!("rusty-win-{}-page.bmp", std::process::id())), Written::new("other", "<body style='background:rgb(0,0,255)'>"));
+    let (own, there) = (std::env::temp_dir().join(format!("umbercast-win-{}-page.bmp", std::process::id())), Written::new("other", "<body style='background:rgb(0,0,255)'>"));
     // A blue picture of one pixel.
     let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
     bmp.extend([0; 24]);

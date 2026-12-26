@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pollster::block_on;
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::*;
 

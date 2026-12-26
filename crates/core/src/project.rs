@@ -1117,7 +1117,7 @@ mod tests {
 
     #[test]
     fn a_file_is_replaced_whole() {
-        let path = std::env::temp_dir().join(format!("rusty-core-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umbercast-core-{}.json", std::process::id()));
         write_whole(&path, b"one").unwrap();
         write_whole(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");

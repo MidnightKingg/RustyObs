@@ -30,9 +30,9 @@ use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMClock, CMSampleBuffer, CMSyncConvertTime, CMTime};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStreamConfiguration, SCStreamOutputType};
-use rusty_core::RATE;
-use rusty_core::mix::Frame;
-use rusty_core::project::Source;
+use umbercast_core::RATE;
+use umbercast_core::mix::Frame;
+use umbercast_core::project::Source;
 
 use super::kit::{self, Stream, said, tidy};
 use super::{clock, desk};

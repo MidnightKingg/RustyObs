@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender};
 
-use rusty_core::Codec;
+use umbercast_core::Codec;
 
 use crate::Result;
 use crate::encode::{Job, Out, Settings, Telling};

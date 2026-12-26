@@ -5,10 +5,10 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use rusty_win::encode::{Encoder, Out, Settings};
-use rusty_win::gpu::Gpu;
-use rusty_win::power::Awake;
-use rusty_win::say;
+use umbercast_win::encode::{Encoder, Out, Settings};
+use umbercast_win::gpu::Gpu;
+use umbercast_win::power::Awake;
+use umbercast_win::say;
 
 use crate::feed::{Feed, Item};
 use crate::mixer::Tap;

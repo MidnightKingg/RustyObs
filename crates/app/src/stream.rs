@@ -10,10 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use native_tls::{HandshakeError, TlsConnector};
-use rusty_core::rtmp::{Address, Kind, Publisher};
-use rusty_core::{Codec, flv};
-use rusty_win::encode::Settings;
-use rusty_win::secret;
+use umbercast_core::rtmp::{Address, Kind, Publisher};
+use umbercast_core::{Codec, flv};
+use umbercast_win::encode::Settings;
+use umbercast_win::secret;
 
 use crate::feed::{Cue, Feed, Item, millis, since};
 use crate::reel::{Kit, Phase, Told, tell};
@@ -653,7 +653,7 @@ pub mod tests {
 
     /// All answers at once: it does not look at what is asked.
     fn agree(client: &mut TcpStream) {
-        use rusty_core::amf::{Value, write_all};
+        use umbercast_core::amf::{Value, write_all};
         let ok = |n: f64| vec![Value::text("_result"), Value::Number(n), Value::Null, Value::Number(1.0)];
         let start = Value::Object(vec![("code".into(), Value::text("NetStream.Publish.Start"))]);
         for values in [ok(1.0), ok(4.0), vec![Value::text("onStatus"), Value::Number(0.0), Value::Null, start]] {
@@ -671,7 +671,7 @@ pub mod tests {
             _ = client.read_to_end(&mut Vec::new());
         });
         // More than waits for anyone.
-        (0..10_000).for_each(|n| feed.sound(0, &rusty_core::Packet { data: [].into(), time: n, key: true }));
+        (0..10_000).for_each(|n| feed.sound(0, &umbercast_core::Packet { data: [].into(), time: n, key: true }));
         let (status, stop) = (sender.status.clone(), sender.stop.clone());
         let worker = thread::spawn(move || sender.run());
         let until = Instant::now() + Duration::from_secs(5);
@@ -725,7 +725,7 @@ pub mod tests {
 
     #[test]
     fn a_platform_that_is_too_slow_misses_pictures_instead_of_filling_the_memory() {
-        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        use umbercast_core::{AudioFormat, Packet, VideoFormat};
         let feed = Arc::new(Feed::default());
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
         feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
@@ -780,7 +780,7 @@ pub mod tests {
         set(&sender.later.delay, 300);
         (sender.goal.delay, sender.delay) = (Duration::from_millis(300), Duration::from_millis(300));
         let begun = Instant::now();
-        (0..3).for_each(|n| feed.send(Item::Picture(rusty_core::Packet { data: [].into(), time: n, key: true })));
+        (0..3).for_each(|n| feed.send(Item::Picture(umbercast_core::Packet { data: [].into(), time: n, key: true })));
         assert!(sender.receive(Duration::from_millis(20)).is_err_and(|e| e == RecvTimeoutError::Timeout));
         assert!(matches!(sender.receive(Duration::from_secs(5)), Ok(Item::Picture(p)) if p.time == 0));
         assert!((300..600).contains(&begun.elapsed().as_millis()));
@@ -829,7 +829,7 @@ pub mod tests {
     fn came(sender: &mut Sender, all: &[(u64, Option<bool>)]) {
         let now = Instant::now();
         for (ago, what) in all {
-            let packet = |clock: i64, key| rusty_core::Packet { data: [].into(), time: (100_000 - *ago as i64) * clock / 1000, key };
+            let packet = |clock: i64, key| umbercast_core::Packet { data: [].into(), time: (100_000 - *ago as i64) * clock / 1000, key };
             let item = what.map_or_else(|| Item::Sound(0, packet(48_000, true)), |key| Item::Picture(packet(90_000, key)));
             sender.late.push_back((now - Duration::from_millis(*ago), item));
         }
@@ -866,7 +866,7 @@ pub mod tests {
         assert!(sender.moved && (5900..6100).contains(&sender.delay.as_millis()));
         thread::sleep(Duration::from_millis(30));
         assert_eq!(next(&mut sender), [5890]);
-        feed.send(Item::Picture(rusty_core::Packet { data: [].into(), time: 9_000_000, key: true }));
+        feed.send(Item::Picture(umbercast_core::Packet { data: [].into(), time: 9_000_000, key: true }));
         assert!(next(&mut sender).is_empty(), "what is new waits");
     }
 
@@ -895,8 +895,8 @@ pub mod tests {
         set(&sender.later.delay, 0);
         assert!(next(&mut sender).is_empty(), "the last key picture is old already");
         assert!(!sender.moved);
-        let picture = |time, key| Item::Picture(rusty_core::Packet { data: [].into(), time, key });
-        feed.sound(0, &rusty_core::Packet { data: [].into(), time: 48 * 100_010, key: true });
+        let picture = |time, key| Item::Picture(umbercast_core::Packet { data: [].into(), time, key });
+        feed.sound(0, &umbercast_core::Packet { data: [].into(), time: 48 * 100_010, key: true });
         feed.send(picture(90 * 100_000, true));
         feed.send(picture(90 * 100_033, false));
         assert_eq!(next(&mut sender), [0, -33]);
@@ -907,7 +907,7 @@ pub mod tests {
 
     #[test]
     fn back_to_live_before_it_began_keeps_the_formats() {
-        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        use umbercast_core::{AudioFormat, Packet, VideoFormat};
         let feed = Arc::new(Feed::default());
         let mut sender = sender(&feed, "key", |_| {});
         set(&sender.later.delay, 5000);
@@ -938,7 +938,7 @@ pub mod tests {
 
     #[test]
     fn what_a_slow_connection_still_waits_with_is_not_sent_once_a_delay_is_added() {
-        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        use umbercast_core::{AudioFormat, Packet, VideoFormat};
         const LARGE: usize = 500_000;
         let feed = Arc::new(Feed::default());
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
@@ -980,7 +980,7 @@ pub mod tests {
 
     #[test]
     fn over_both_jumps_the_times_only_go_forward() {
-        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        use umbercast_core::{AudioFormat, Packet, VideoFormat};
         let feed = Arc::new(Feed::default());
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
         feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });

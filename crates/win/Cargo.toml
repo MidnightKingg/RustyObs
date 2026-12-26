@@ -1,5 +1,5 @@
 [package]
-name = "rusty-win"
+name = "umbercast-win"
 description = "The parts of Umbercast that talk to the system: the graphics card, capture, sound and encoders"
 version.workspace = true
 edition.workspace = true
@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-rusty-camera.workspace = true
-rusty-core.workspace = true
+umbercast-camera.workspace = true
+umbercast-core.workspace = true
 # What the `implement` macro of `windows` refers to.
 windows-core = "0.62"
 windows-numerics = "0.3"
@@ -32,12 +32,12 @@ libc = "0.2"
 native-tls = "0.2"
 pollster = "1"
 # How a picture is laid out for other programs.
-rusty-camera.workspace = true
-rusty-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
 sha2 = "0.11"
+umbercast-camera.workspace = true
+umbercast-core.workspace = true
 # Draws around letters.
 swash = "0.2"
 tungstenite = { version = "0.30", features = ["native-tls"] }

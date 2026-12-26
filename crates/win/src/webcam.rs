@@ -181,10 +181,10 @@ mod tests {
     use crate::clock::SECOND;
     use crate::compose::{Composer, Fill, Nv12};
     use crate::encode::{Encoder, Out, Settings};
-    use rusty_core::Quality;
-    use rusty_core::geometry::{Rect, Turned};
-    use rusty_core::mp4::{Mp4, Track};
-    use rusty_core::Packet;
+    use umbercast_core::Quality;
+    use umbercast_core::geometry::{Rect, Turned};
+    use umbercast_core::mp4::{Mp4, Track};
+    use umbercast_core::Packet;
     use std::sync::mpsc::channel;
     use windows::core::HSTRING;
 
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn what_was_encoded_and_written_is_read_again() {
         let gpu = Gpu::new().unwrap();
-        let file = std::env::temp_dir().join(format!("rusty-win-film-{}.mp4", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-win-film-{}.mp4", std::process::id()));
         let packets = film(&gpu, &file, Quality::Picture(70));
         assert_eq!(packets.len(), 60);
         assert!(packets.iter().zip(0..).all(|(p, n)| p.time == n * 3000 && p.key == (n == 0)));

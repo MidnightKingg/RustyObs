@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rusty_win::web::{Request, sha256};
 use serde_json::Value;
+use umbercast_win::web::{Request, sha256};
 
 use crate::accounts::Web;
 
@@ -103,7 +103,7 @@ pub fn newest(web: &dyn Web) -> Result<Option<Release>, String> {
 /// Whether this program was put here by the setup. One that somebody built is not replaced.
 #[cfg(windows)]
 pub fn installed() -> bool {
-    use rusty_win::{install, registry};
+    use umbercast_win::{install, registry};
     let here = std::env::current_exe().ok().and_then(|me| Some(me.parent()?.to_owned()));
     here.is_some() && here == registry::get(install::ENTRY, "InstallLocation").map(PathBuf::from)
 }

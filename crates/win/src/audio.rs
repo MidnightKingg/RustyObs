@@ -7,9 +7,9 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_core::RATE;
-use rusty_core::mix::Frame;
-use rusty_core::project::Source;
+use umbercast_core::RATE;
+use umbercast_core::mix::Frame;
+use umbercast_core::project::Source;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_FAIL, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::*;

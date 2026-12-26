@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use egui::{Label, RichText, ScrollArea, Ui};
-use rusty_core::import::{self, Here, Notes};
-use rusty_core::project::{Pick, Project, Size, Source};
-use rusty_win::secret::{self, KEEPER};
-use rusty_win::{desk, draw, player, webcam};
+use umbercast_core::import::{self, Here, Notes};
+use umbercast_core::project::{Pick, Project, Size, Source};
+use umbercast_win::secret::{self, KEEPER};
+use umbercast_win::{desk, draw, player, webcam};
 use serde::Serialize;
 
 use super::dialogs::{answers, modal};

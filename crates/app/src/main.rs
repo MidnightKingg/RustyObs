@@ -31,11 +31,11 @@ use std::time::{Duration, Instant};
 
 use egui_winit::accesskit_winit::{Event as Access, WindowEvent as AccessEvent};
 use egui_winit::winit;
-use rusty_core::keys::Held;
-use rusty_win::desk::Begin;
-use rusty_win::gpu::Gpu;
-use rusty_win::show::Brush;
-use rusty_win::{ask, desk, keys, power, say};
+use umbercast_core::keys::Held;
+use umbercast_win::desk::Begin;
+use umbercast_win::gpu::Gpu;
+use umbercast_win::show::Brush;
+use umbercast_win::{ask, desk, keys, power, say};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 #[cfg(not(windows))]
@@ -430,7 +430,7 @@ fn main() {
     // The engine of web pages is this program once more.
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).is_some_and(|a| a == "--pages") {
-        return rusty_win::page::help();
+        return umbercast_win::page::help();
     }
     let mut home = DefaultHasher::new();
     settings::home().hash(&mut home);
@@ -441,10 +441,6 @@ fn main() {
             return desk::bring_up(TITLE);
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    // A folder that somebody chose is not from the time of the first name.
-    if std::env::var_os("UMBERCAST_HOME").is_none() && let Err(why) = settings::take_over(&settings::home()) {
-        return ask::tell(&why);
     }
     #[cfg(unix)]
     settings::make_home();

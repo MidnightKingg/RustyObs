@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusty_core::{AudioFormat, Codec, PICTURE_CLOCK, Packet, TRACKS, VideoFormat};
-use rusty_win::aac::PACKET;
-use rusty_win::clock::{SECOND, now};
+use umbercast_core::{AudioFormat, Codec, PICTURE_CLOCK, Packet, TRACKS, VideoFormat};
+use umbercast_win::aac::PACKET;
+use umbercast_win::clock::{SECOND, now};
 
 use crate::feed::{Cue, Item, Order, millis, moment, since};
 use crate::film::{Film, Take};
@@ -561,7 +561,7 @@ fn write_all(take: &Take, folder: &Path, (before, after): (&str, &str), packets:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_core::Container;
+    use umbercast_core::Container;
 
     #[test]
     fn two_that_begin_at_once_have_a_file_each() {

@@ -1,5 +1,5 @@
 [package]
-name = "rusty-look"
+name = "umbercast-look"
 description = "How Umbercast looks, and the windows it is drawn in"
 version.workspace = true
 edition.workspace = true
@@ -11,9 +11,9 @@ repository.workspace = true
 bytemuck.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
-rusty-core.workspace = true
-rusty-win.workspace = true
 serde.workspace = true
+umbercast-core.workspace = true
+umbercast-win.workspace = true
 winit.workspace = true
 
 [dev-dependencies]

@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use egui_winit::accesskit_winit::{Event as Access, WindowEvent as AccessEvent};
 use egui_winit::winit;
-use rusty_look::window::{Pane, no_card};
-use rusty_win::gpu::Gpu;
-use rusty_win::show::Brush;
-use rusty_win::{ask, install};
+use umbercast_look::window::{Pane, no_card};
+use umbercast_win::gpu::Gpu;
+use umbercast_win::show::Brush;
+use umbercast_win::{ask, install};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{StartCause, WindowEvent};
@@ -50,13 +50,13 @@ impl App {
     fn open(&self, events: &ActiveEventLoop) -> Result<(Pane, Gpu, Brush), String> {
         let gpu = Gpu::new().map_err(|e| no_card(&e))?;
         let look = Window::default_attributes().with_title("Umbercast Setup").with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)).with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
-        let pane = Pane::new(events, &self.proxy, &gpu, look, (&rusty_look::Theme::default(), if rusty_win::desk::animations() { 0.16 } else { 0.0 }))?;
+        let pane = Pane::new(events, &self.proxy, &gpu, look, (&umbercast_look::Theme::default(), if umbercast_win::desk::animations() { 0.16 } else { 0.0 }))?;
         let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
         let later = self.proxy.clone();
         pane.ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
-        let tone = rusty_look::tone();
+        let tone = umbercast_look::tone();
         let rgb = |color: egui::Color32| [color.r(), color.g(), color.b()];
-        rusty_win::desk::dress(pane.handle, rgb(tone.window), rgb(tone.text), true);
+        umbercast_win::desk::dress(pane.handle, rgb(tone.window), rgb(tone.text), true);
         pane.window.set_visible(true);
         Ok((pane, gpu, brush))
     }

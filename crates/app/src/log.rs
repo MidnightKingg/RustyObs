@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use rusty_win::{clock, crash, secret};
+use umbercast_win::{clock, crash, secret};
 
 /// How many of each there are. The oldest goes.
 const KEPT: usize = 10;

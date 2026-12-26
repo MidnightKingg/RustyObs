@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, Frames};
-use rusty_core::RATE;
-use rusty_core::mix::Frame;
-use rusty_core::project::Size;
+use umbercast_core::RATE;
+use umbercast_core::mix::Frame;
+use umbercast_core::project::Size;
 use wgpu::TextureFormat;
 
 use crate::clock::SECOND;
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_gif_with_a_picture_as_large_as_the_memory_is_refused() {
-        let file = std::env::temp_dir().join(format!("rusty-win-{}-large.gif", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-win-{}-large.gif", std::process::id()));
         // One of 20000 x 20000 in one of 1 x 1.
         let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0".to_vec();
         gif.extend([0x20, 0x4E, 0x20, 0x4E, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);

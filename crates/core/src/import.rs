@@ -1111,7 +1111,7 @@ mod tests {
 
     #[test]
     fn a_pack_is_read_and_not_run() {
-        let folder = std::env::temp_dir().join(format!("rusty-pack-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("umbercast-pack-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("Art")).unwrap();
         std::fs::write(folder.join("Art/there.png"), "x").unwrap();
         let label = |text: &str| format!(r#"{{ ["id"] = "text_gdiplus", ["name"] = "Label", ["filters"] = {{ }}, ["settings_json"] = "{{\

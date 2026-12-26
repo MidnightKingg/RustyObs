@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, PWSTR, Result};

@@ -6,8 +6,8 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_core::rtmp::Address;
-use rusty_win::web::Request;
+use umbercast_core::rtmp::Address;
+use umbercast_win::web::Request;
 
 use super::{Accounts, clean, read};
 use crate::settings::Platform;

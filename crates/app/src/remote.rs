@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusty_core::pack::{pack, unpack};
-use rusty_core::ws::{BINARY, CLOSE, Ear, Heard, PONG, TEXT, base64, frame};
-use rusty_win::web::{random, sha1, sha256};
 use serde_json::{Map, Value, json};
+use umbercast_core::pack::{pack, unpack};
+use umbercast_core::ws::{BINARY, CLOSE, Ear, Heard, PONG, TEXT, base64, frame};
+use umbercast_win::web::{random, sha1, sha256};
 
 /// Until a program has said who it is, and until Umbercast has done what it was asked for.
 const PATIENCE: Duration = Duration::from_secs(10);

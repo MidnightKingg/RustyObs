@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Button, Label, RichText, ScrollArea, Ui};
-use rusty_core::Quality;
-use rusty_win::ask;
-use rusty_win::encode::Settings as Encoding;
+use umbercast_core::Quality;
+use umbercast_win::ask;
+use umbercast_win::encode::Settings as Encoding;
 
 use super::Desk;
 use super::dialogs::{answers, modal};

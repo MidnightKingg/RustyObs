@@ -999,7 +999,7 @@ mod tests {
 
     #[test]
     fn a_page_of_a_file_never_reads_all_that_the_user_has() {
-        let all = std::env::temp_dir().join(format!("rusty-win-homes-{}", std::process::id()));
+        let all = std::env::temp_dir().join(format!("umbercast-win-homes-{}", std::process::id()));
         std::fs::create_dir_all(all.join("real/me/pack/pages")).unwrap();
         std::os::unix::fs::symlink(all.join("real"), all.join("home")).unwrap();
         for home in ["home/me", "real/me"].map(|home| all.join(home)) {

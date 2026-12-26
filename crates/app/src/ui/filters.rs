@@ -1,8 +1,8 @@
 //! The filters of a source, a sound or a scene.
 
 use egui::{ComboBox, Popup, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, pos2, vec2};
-use rusty_core::filter::{Filter, Kind, Mask};
-use rusty_core::project::{Id, Input};
+use umbercast_core::filter::{Filter, Kind, Mask};
+use umbercast_core::project::{Id, Input};
 
 use super::dialogs::{answers, leaves, window};
 use super::docks::{hint, with_tools};

@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 #[derive(Clone, Debug)]
 pub struct Display {

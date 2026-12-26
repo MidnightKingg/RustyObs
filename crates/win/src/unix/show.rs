@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use wgpu::*;
 
 use crate::compose::begin;

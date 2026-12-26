@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use crate::Result;
 use crate::gpu::{Canvas, Gpu};

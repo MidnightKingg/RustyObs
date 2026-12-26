@@ -4,8 +4,8 @@ use std::mem::zeroed;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use rusty_core::RATE;
-use rusty_core::naming::{Date, USUAL, file_name};
+use umbercast_core::RATE;
+use umbercast_core::naming::{Date, USUAL, file_name};
 
 /// Units of a time: 100 nanoseconds.
 pub const SECOND: i64 = 10_000_000;

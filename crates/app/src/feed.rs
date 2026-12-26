@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use rusty_core::{AudioFormat, PICTURE_CLOCK, Packet, RATE, TRACKS, VideoFormat};
-use rusty_win::clock::SECOND;
+use umbercast_core::{AudioFormat, PICTURE_CLOCK, Packet, RATE, TRACKS, VideoFormat};
+use umbercast_win::clock::SECOND;
 
 /// How many wait for a listener at most: a good minute, less with many tracks. One that is slower would
 /// fill the memory.
@@ -220,7 +220,7 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_core::Codec;
+    use umbercast_core::Codec;
 
     fn packet(time: i64, key: bool) -> Packet {
         Packet { data: [].into(), time, key }

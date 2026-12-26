@@ -102,15 +102,16 @@ const fn made(colors: [u32; 12], round: f32, space: f32) -> Tone {
     }
 }
 
-/// The colours of the mark, in the dark.
-const UMBERCAST: Tone = made([0x141B1A, 0x1F2A28, 0x2C3B38, 0x3A4D49, 0x172120, 0xECE6D6, 0x9DB0A6, 0xA9461F, 0xE9814F, 0xD02F49, 0xF6AA44, 0x4FA885], 10.0, 1.0);
+/// The one that is on at first.
+const GRAPHITE: Tone = made([0x151618, 0x212326, 0x303338, 0x3E4248, 0x191B1D, 0xF0F0EE, 0xA7A9AD, 0x0C6B62, 0x35C2B1, 0xD02F49, 0xF2B134, 0x3FB56B], 4.0, 0.9);
 
 /// Those that come with the program: name, letters, and the rest.
 const THEMES: [(&str, &str, Tone); 8] = [
-    ("Umbercast", USUAL, UMBERCAST),
+    ("Graphite", if cfg!(windows) { "Bahnschrift" } else { USUAL }, GRAPHITE),
+    // The colours of the mark, in the dark.
+    ("Umbercast", USUAL, made([0x141B1A, 0x1F2A28, 0x2C3B38, 0x3A4D49, 0x172120, 0xECE6D6, 0x9DB0A6, 0xA9461F, 0xE9814F, 0xD02F49, 0xF6AA44, 0x4FA885], 10.0, 1.0)),
     // Machine enamel, and iron that glows.
     ("Enamel", USUAL, made([0x1F2E2C, 0x2A3C39, 0x38504B, 0x45615B, 0x21302D, 0xECE6D6, 0xA9BBB1, 0x2F6B5D, 0x6FB8A2, 0xC4342F, 0xF6AA44, 0x5DB894], 6.0, 1.0)),
-    ("Graphite", "Bahnschrift", made([0x151618, 0x212326, 0x303338, 0x3E4248, 0x191B1D, 0xF0F0EE, 0xA7A9AD, 0x0C6B62, 0x35C2B1, 0xD02F49, 0xF2B134, 0x3FB56B], 4.0, 0.9)),
     ("Midnight", USUAL, made([0x0F101A, 0x1A1C2E, 0x292C46, 0x383C5E, 0x131522, 0xEEF0FA, 0xA5AACB, 0x5847C0, 0xA08FFF, 0xD22C52, 0xFFC061, 0x45B98A], 14.0, 1.1)),
     ("Plum", USUAL, made([0x1A1017, 0x291A25, 0x3D2938, 0x523A4B, 0x20141D, 0xF5E9EE, 0xC4A9B7, 0x9C2F66, 0xF07DB1, 0xCF3030, 0xFFB454, 0x57B98B], 16.0, 1.1)),
     ("Black", USUAL, made([0x000000, 0x0F1011, 0x232527, 0x33363A, 0x060606, 0xF4F4F2, 0xA3A5A9, 0x7A4B00, 0xF6AA44, 0xD02F49, 0xFFD166, 0x3FB56B], 8.0, 1.0)),
@@ -152,7 +153,7 @@ impl Theme {
 
 impl Default for Tone {
     fn default() -> Self {
-        UMBERCAST
+        GRAPHITE
     }
 }
 
@@ -178,7 +179,7 @@ impl Tone {
 
 thread_local! {
     /// Of the thread that draws windows.
-    static TONE: Cell<Tone> = const { Cell::new(UMBERCAST) };
+    static TONE: Cell<Tone> = const { Cell::new(GRAPHITE) };
 }
 
 /// How everything looks now.
@@ -284,7 +285,7 @@ fn read(file: &str) -> Option<FontData> {
 
 #[cfg(not(windows))]
 fn read(name: &str) -> Option<FontData> {
-    let (data, index) = rusty_win::draw::font_file(name.trim_end_matches(" bold"), name.ends_with(" bold"))?;
+    let (data, index) = umbercast_win::draw::font_file(name.trim_end_matches(" bold"), name.ends_with(" bold"))?;
     Some(FontData { index, ..FontData::from_owned(data) })
 }
 
@@ -294,7 +295,7 @@ pub fn fonts() -> Vec<&'static str> {
     let there = |(_, file, _): &(&str, &str, &str)| font_file(file).is_file();
     #[cfg(not(windows))]
     let there = {
-        let all = rusty_win::draw::fonts();
+        let all = umbercast_win::draw::fonts();
         move |(name, ..): &(&str, &str, &str)| *name == USUAL || all.iter().any(|one| one == name)
     };
     FONTS.iter().filter(|font| font.0 == "Barlow" || there(font)).map(|(name, ..)| *name).collect()
@@ -862,7 +863,7 @@ mod tests {
             ] {
                 assert!(contrast(ink, ground) >= least, "{name}, {what}: {:.2}", contrast(ink, ground));
             }
-            assert!(cfg!(not(windows)) || FONTS.iter().any(|(one, ..)| *one == font), "{name}: {font}");
+            assert!(FONTS.iter().any(|(one, ..)| *one == font), "{name}: {font}");
         }
     }
 
@@ -874,7 +875,7 @@ mod tests {
         assert!(text.contains(r##""select":"#123456""##), "{text}");
         assert_eq!(serde_json::from_str::<Theme>(&text).unwrap(), mine);
         let odd = serde_json::from_str::<Theme>(r##"{"name": "Odd", "tone": {"text": "#ffffff", "round": 900, "letters": -4}}"##).unwrap().mended();
-        assert_eq!((odd.tone.text, odd.tone.round, odd.tone.letters, odd.tone.panel), (Color32::WHITE, 20.0, 11.0, UMBERCAST.panel));
+        assert_eq!((odd.tone.text, odd.tone.round, odd.tone.letters, odd.tone.panel), (Color32::WHITE, 20.0, 11.0, GRAPHITE.panel));
         assert!(serde_json::from_str::<Theme>(r##"{"tone": {"text": "#ggffff"}}"##).is_err());
     }
 

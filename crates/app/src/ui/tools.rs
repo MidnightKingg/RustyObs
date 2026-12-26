@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use egui::{Align, Button, Checkbox, ComboBox, DragValue, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, vec2};
-use rusty_core::keys::Act;
-use rusty_core::project::{Id, Switcher};
+use umbercast_core::keys::Act;
+use umbercast_core::project::{Id, Switcher};
 
 use super::dialogs::{answers, modal};
 use super::outputs::time;

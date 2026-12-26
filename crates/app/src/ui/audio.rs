@@ -1,9 +1,9 @@
 //! Everything that can be set for how a sound is heard, for all sounds in one table.
 
 use egui::{Checkbox, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, Ui};
-use rusty_core::TRACKS;
-use rusty_core::mix::{decibels, from_decibels};
-use rusty_core::project::{EARLIEST, Input, LATEST, LOUDEST, Monitor};
+use umbercast_core::TRACKS;
+use umbercast_core::mix::{decibels, from_decibels};
+use umbercast_core::project::{EARLIEST, Input, LATEST, LOUDEST, Monitor};
 
 use super::dialogs::{answers, leaves, window};
 use super::sound::shown;

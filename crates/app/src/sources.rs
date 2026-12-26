@@ -9,16 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use rusty_core::filter::Kind as Work;
-use rusty_core::project::{Game, Id, Page, Pick, Project, Source, Text};
-use rusty_core::transition::Way;
-use rusty_win::capture::{Capture, Target};
-use rusty_win::filter::Extra;
-use rusty_win::gpu::{Gpu, Picture};
-use rusty_win::page::{self, At, Pages, Seen, Site};
-use rusty_win::player::{List, Player, Tools};
-use rusty_win::webcam::Webcam;
-use rusty_win::{desk, draw, say, secret};
+use umbercast_core::filter::Kind as Work;
+use umbercast_core::project::{Game, Id, Page, Pick, Project, Source, Text};
+use umbercast_core::transition::Way;
+use umbercast_win::capture::{Capture, Target};
+use umbercast_win::filter::Extra;
+use umbercast_win::gpu::{Gpu, Picture};
+use umbercast_win::page::{self, At, Pages, Seen, Site};
+use umbercast_win::player::{List, Player, Tools};
+use umbercast_win::webcam::Webcam;
+use umbercast_win::{desk, draw, say, secret};
 
 use crate::mixer::{By, Lines};
 

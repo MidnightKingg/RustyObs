@@ -4,8 +4,8 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::thread;
 
-use rusty_core::mix::Frame;
-use rusty_core::{AudioFormat, Packet, RATE};
+use umbercast_core::mix::Frame;
+use umbercast_core::{AudioFormat, Packet, RATE};
 
 use crate::ffmpeg::{self, Run};
 use crate::{Result, wrong};

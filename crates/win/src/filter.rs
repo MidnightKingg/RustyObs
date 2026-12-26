@@ -2,10 +2,10 @@
 
 use std::collections::VecDeque;
 
-use rusty_core::cube::Cube;
-use rusty_core::filter::{Kind, Mask};
-use rusty_core::project::Size;
-use rusty_core::transition::{Shape, Way};
+use umbercast_core::cube::Cube;
+use umbercast_core::filter::{Kind, Mask};
+use umbercast_core::project::Size;
+use umbercast_core::transition::{Shape, Way};
 
 use crate::clock::SECOND;
 use crate::compose::{Composer, Work};
@@ -243,7 +243,7 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core::transition::Side;
+    use umbercast_core::transition::Side;
 
     use super::*;
 

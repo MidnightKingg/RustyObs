@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use rusty_core::codec::{RECORDED, STREAMED, recorded};
-use rusty_core::mix::Line;
-use rusty_core::project::{Project, Source};
-use rusty_core::rtmp::Address;
-use rusty_win::clock::{now, sample};
-use rusty_win::gpu::Gpu;
-use rusty_core::{Codec, Container, Quality};
-use rusty_win::encode::{Backend, Settings};
+use umbercast_core::codec::{RECORDED, STREAMED, recorded};
+use umbercast_core::mix::Line;
+use umbercast_core::project::{Project, Source};
+use umbercast_core::rtmp::Address;
+use umbercast_win::clock::{now, sample};
+use umbercast_win::gpu::Gpu;
+use umbercast_core::{Codec, Container, Quality};
+use umbercast_win::encode::{Backend, Settings};
 
 use crate::film::Take;
 use crate::record::{Recording, Replay};
@@ -626,9 +626,9 @@ fn several_platforms_and_a_recording_at_once() {
 #[test]
 #[ignore = "needs ffmpeg"]
 fn a_click_is_where_it_was() {
-    use rusty_core::mp4::{Mp4, Track};
+    use umbercast_core::mp4::{Mp4, Track};
     let folder = Folder::new("click");
-    let mut aac = rusty_win::aac::Aac::new(160_000).unwrap();
+    let mut aac = umbercast_win::aac::Aac::new(160_000).unwrap();
     let file = folder.0.join("click.mp4");
     let mut mp4 = Mp4::new(std::fs::File::create(&file).unwrap(), vec![Track::Audio(aac.format())]).unwrap();
     let mut packets = Vec::new();
