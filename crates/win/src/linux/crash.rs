@@ -77,8 +77,9 @@ unsafe extern "C" fn last(signal: c_int, info: *mut libc::siginfo_t, context: *m
             }
         }
     }
-    // It happens again as soon as this returns, and then as if nobody had looked.
+    // It comes again as soon as this returns, and then as if nobody had looked.
     SIGNALS.iter().for_each(|signal| _ = unsafe { libc::signal(*signal, libc::SIG_DFL) });
+    unsafe { libc::raise(signal) };
 }
 
 /// Where a thread was, and the top of its stack.
@@ -138,12 +139,14 @@ mod tests {
             match how.as_str() {
                 "memory" => _ = unsafe { ptr::without_provenance::<u8>(8).read_volatile() },
                 "abort" => std::process::abort(),
+                "sent" => _ = unsafe { libc::raise(libc::SIGSEGV) },
                 _ => panic!("the hook tells of it"),
             }
         }
         let me = std::env::current_exe().unwrap();
         let name = me.file_name().unwrap().to_string_lossy();
-        for (how, place) in [("memory", format!("it used memory that is not its own at {name}+0x")), ("abort", "a part of it found an error and ended it at libc.so.6+0x".into())] {
+        let memory = "it used memory that is not its own at ";
+        for (how, place) in [("memory", format!("{memory}{name}+0x")), ("sent", format!("{memory}libc.so.6+0x")), ("abort", "a part of it found an error and ended it at libc.so.6+0x".into())] {
             let ended = std::process::Command::new(&me).args(["--exact", "--nocapture", "crash::tests::an_error_outside_of_rust_is_heard_of"]).env(CHILD, how).output().unwrap();
             let said = String::from_utf8_lossy(&ended.stderr);
             assert!(!ended.status.success() && said.matches(&place).count() == 1, "{said}");

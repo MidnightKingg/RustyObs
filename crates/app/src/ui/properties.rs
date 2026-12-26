@@ -156,6 +156,15 @@ impl Desk {
         }
     }
 
+    /// Where the desktop asks what is captured: what was chosen can be the wrong one, or was not allowed.
+    fn choose_again(&self, ui: &mut Ui, id: Id) {
+        let open = self.studio.sources.open();
+        let Some(mut screen) = open.inputs.get(&id).and_then(|live| live.screen()).map(|s| s.lock().unwrap()).filter(|s| s.asks()) else { return };
+        if field(ui, "", |ui| ui.button("Choose Again")).on_hover_text("Your desktop asks you once more what RustyObs may show").clicked() {
+            screen.ask_again();
+        }
+    }
+
     fn edit_source(&mut self, ui: &mut Ui, id: Id, source: &mut Source) {
         let found = self.devices.found();
         let choose = |ui: &mut Ui, name: &str, mine: &str, list: &mut dyn FnMut(&mut Ui)| {
@@ -171,10 +180,12 @@ impl Desk {
                     }
                 });
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
+                self.choose_again(ui, id);
             }
             Source::Window { program, title, cursor } => {
                 choose_window(ui, &found.windows, program, title);
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
+                self.choose_again(ui, id);
             }
             Source::Game(game) => {
                 choose(ui, "Mode", game.pick.name(), &mut |ui| {

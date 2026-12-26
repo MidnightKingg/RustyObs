@@ -183,8 +183,8 @@ You need:
 - FFmpeg with its `ffprobe`: here it encodes everything and reads the videos. With an NVIDIA card it uses NVENC. For AMD and Intel
   it uses VA-API, which nobody has tried yet. Otherwise the processor encodes. Fedora's own FFmpeg comes without H.264:
   take the one of RPM Fusion.
-- On Wayland, your desktop asks you what RustyObs may show, and hotkeys only work while a window that runs through XWayland
-  has the keyboard.
+- On Wayland, your desktop asks you what RustyObs may show: Choose Again, in the properties of the source, asks once more. It
+  needs XWayland, and hotkeys only work while a window that runs through it has the keyboard.
 
 [docs/DESIGN.md](docs/DESIGN.md) says how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to run the tests
 and send a change.

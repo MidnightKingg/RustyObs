@@ -106,6 +106,19 @@ impl Capture {
         self.shared.latest.lock().unwrap().clone()
     }
 
+    /// Why there is no picture, if so. Windows has one at once, and asks nobody: that is for other systems.
+    pub fn trouble(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether the desktop asks the user what is captured.
+    pub fn asks(&self) -> bool {
+        false
+    }
+
+    /// Has it ask them again.
+    pub fn ask_again(&mut self) {}
+
     fn outgrown(&self) -> Option<SizeInt32> {
         *self.shared.outgrown.lock().unwrap()
     }

@@ -16,7 +16,7 @@ use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
-use super::cast::{self, Cast};
+use super::cast::Cast;
 use super::desk;
 use crate::gpu::{Gpu, Picture};
 use crate::{Result, wrong};
@@ -31,6 +31,8 @@ pub enum Target {
 #[derive(Default)]
 pub(super) struct Shared {
     latest: Mutex<Option<Picture>>,
+    /// Why there is no picture.
+    why: Mutex<String>,
     ended: AtomicBool,
     pub stop: AtomicBool,
 }
@@ -46,12 +48,18 @@ impl Shared {
         }
         Ok(())
     }
+
+    /// From now on there is no picture, and `why`.
+    pub fn without(&self, why: &str) {
+        *self.why.lock().unwrap() = why.into();
+        *self.latest.lock().unwrap() = None;
+    }
 }
 
 /// Captures until it is dropped.
 pub struct Capture {
     shared: Arc<Shared>,
-    _cast: Option<Cast>,
+    cast: Option<Cast>,
 }
 
 /// shortcut: so often, whatever is recorded, and also when nothing moves. Ask the X server what has changed (Damage) once
@@ -65,7 +73,7 @@ impl Capture {
         let shared = Arc::new(Shared::default());
         if desk::on_wayland() && !matches!(target, Target::Window(window) if window != desk::ASKED) {
             let display = if let Target::Display(handle) = target { desk::displays().into_iter().find(|d| d.handle == handle).map(|d| d.device) } else { None };
-            return Ok(Self { _cast: Some(cast::start(gpu, display, cursor, shared.clone())), shared });
+            return Ok(Self { cast: Some(Cast::start(gpu, display, cursor, false, shared.clone())), shared });
         }
         let mut grab = Grab::open(target, cursor)?;
         grab.look(gpu, &shared)?;
@@ -81,12 +89,31 @@ impl Capture {
                 }
             }
         });
-        Ok(Self { shared, _cast: None })
+        Ok(Self { shared, cast: None })
     }
 
     /// The latest picture, once there is one.
     pub fn picture(&self) -> Option<Picture> {
         self.shared.latest.lock().unwrap().clone()
+    }
+
+    /// Why there is no picture, if so.
+    pub fn trouble(&self) -> Option<String> {
+        self.shared.latest.lock().unwrap().is_none().then(|| self.shared.why.lock().unwrap().clone())
+    }
+
+    /// Whether the desktop asks the user what is captured.
+    pub fn asks(&self) -> bool {
+        self.cast.is_some()
+    }
+
+    /// Has it ask them again.
+    pub fn ask_again(&mut self) {
+        if let Some(cast) = &mut self.cast {
+            self.shared.stop.store(true, Ordering::Relaxed);
+            self.shared = Arc::default();
+            *cast = cast.again(self.shared.clone());
+        }
     }
 
     /// The window was closed, or the display is gone.

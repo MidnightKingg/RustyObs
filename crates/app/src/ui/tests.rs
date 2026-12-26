@@ -1029,7 +1029,11 @@ fn the_status_bar_tells_how_the_connections_are() {
                 let (bytes, sent) = (status.bytes + 187_500, status.sent + 125);
                 *status = Status { phase: Phase::On, since, bytes, sent, lost: if n == 1 { lost * step } else { 0 }, ..Default::default() };
             }
-            s.wait(18);
+            // As long for a slow graphics card.
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                s.wait(1);
+            }
         }
     };
     go_on(&mut s, 0);

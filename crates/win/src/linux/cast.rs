@@ -3,9 +3,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::cell::RefCell;
+use std::error::Error;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::{env, thread};
@@ -19,42 +22,62 @@ use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::{Object, Pod, Value as PodValue, object, property};
 use pw::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
 use rusty_core::project::Size;
-use zbus::blocking::Connection;
+use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
-use super::ask;
 use super::capture::Shared;
 use super::portal::{self, Wishes};
 use crate::gpu::Gpu;
 
 /// Captures until it is dropped.
-pub struct Cast(pw::channel::Sender<()>);
+pub struct Cast {
+    gpu: Gpu,
+    display: Option<String>,
+    cursor: bool,
+    quit: pw::channel::Sender<()>,
+}
 
 impl Drop for Cast {
     fn drop(&mut self) {
-        _ = self.0.send(());
+        _ = self.quit.send(());
     }
 }
 
-/// `display`: its name; without one, the user chooses a window. Its pictures come once they have. If they do not want to,
-/// none come, and they are not asked again until this is opened anew.
-pub fn start(gpu: &Gpu, display: Option<String>, cursor: bool, shared: Arc<Shared>) -> Cast {
-    let (quit, over) = pw::channel::channel();
-    let gpu = gpu.clone();
-    thread::spawn(move || {
-        let trouble = |e: String| ask::tell(&format!("Your desktop does not let RustyObs capture it. It needs xdg-desktop-portal with the part of it for your desktop, and PipeWire. ({e})"));
-        let to = match Connection::session() {
-            Ok(to) => to,
-            Err(e) => return trouble(e.to_string()),
-        };
-        // The connection stays: the capture ends with it.
-        match choose(&to, display.as_deref(), cursor) {
-            Ok(Some((node, remote))) if !shared.stop.load(Ordering::Relaxed) => _ = show(&gpu, node, remote, &shared, over).map_err(|e| trouble(e.to_string())),
-            Ok(_) => {}
-            Err(e) => trouble(e.to_string()),
-        }
-    });
-    Cast(quit)
+impl Cast {
+    /// `display`: its name; without one, the user chooses a window. Its pictures come once they have. If they do not want
+    /// to, none come, and they are not asked again until this is opened anew.
+    /// `again`: they are asked even if they have allowed this display before, as that can have been the wrong one.
+    pub fn start(gpu: &Gpu, display: Option<String>, cursor: bool, again: bool, shared: Arc<Shared>) -> Self {
+        let (quit, over) = pw::channel::channel();
+        let this = Self { gpu: gpu.clone(), display: display.clone(), cursor, quit: quit.clone() };
+        let gpu = gpu.clone();
+        shared.without("Your desktop asks you what RustyObs may show.");
+        thread::spawn(move || {
+            let all = || -> Result<(), Box<dyn Error>> {
+                // The connection stays: the capture ends with it.
+                let to = Connection::session()?;
+                let Some((session, node, remote)) = choose(&to, display.as_deref(), cursor, again)? else { return Ok(()) };
+                let mut closed = Proxy::new(&to, portal::SERVICE, session, "org.freedesktop.portal.Session")?.receive_signal("Closed")?;
+                // The user has ended it in their desktop, or this is over and the connection with it.
+                thread::spawn(move || closed.next().map(|_| quit.send(())));
+                if !shared.stop.load(Ordering::Relaxed) {
+                    shared.without("Your desktop has not sent a picture yet.");
+                    show(&gpu, node, remote, &shared, over)?;
+                }
+                Ok(to.close()?)
+            };
+            match all() {
+                Ok(()) => shared.without("Your desktop does not show this, as it was not allowed or has been ended. Choose Again in the properties asks you once more."),
+                Err(e) => shared.without(&format!("Your desktop does not let RustyObs capture it. It needs xdg-desktop-portal with the part of it for your desktop, and PipeWire. ({e})")),
+            }
+        });
+        this
+    }
+
+    /// The same, but the user is asked what it is.
+    pub fn again(&self, shared: Arc<Shared>) -> Self {
+        Self::start(&self.gpu, self.display.clone(), self.cursor, true, shared)
+    }
 }
 
 type Answer = std::collections::HashMap<String, OwnedValue>;
@@ -64,7 +87,7 @@ fn text(answer: &Answer, name: &str) -> Option<String> {
 }
 
 /// Which stream the desktop gives, and where. Nothing if the user does not want it.
-fn choose(to: &Connection, display: Option<&str>, cursor: bool) -> zbus::Result<Option<(u32, OwnedFd)>> {
+fn choose(to: &Connection, display: Option<&str>, cursor: bool, again: bool) -> zbus::Result<Option<(ObjectPath<'static>, u32, OwnedFd)>> {
     let part = portal::part(to, "ScreenCast")?;
     let mut wishes = Wishes::new();
     portal::session(&mut wishes);
@@ -74,19 +97,23 @@ fn choose(to: &Connection, display: Option<&str>, cursor: bool) -> zbus::Result<
     // The pointer in the picture, or not at all.
     let with_cursor = cursor && part.get_property::<u32>("AvailableCursorModes").is_ok_and(|modes| modes & 2 != 0);
     let kind: u32 = if display.is_some() { 1 } else { 2 };
-    // Until the user takes it back. What was allowed once has a name, by which it is allowed the next time without asking.
-    let mut wishes = Wishes::from([("types", kind.into()), ("multiple", false.into()), ("cursor_mode", (if with_cursor { 2u32 } else { 1 }).into()), ("persist_mode", 2u32.into())]);
-    let (list, key) = (list(), display.unwrap_or("a window"));
-    if let Some(known) = list.as_deref().and_then(|list| allowed(list, key)) {
-        wishes.insert("restore_token", known.into());
+    let mut wishes = Wishes::from([("types", kind.into()), ("multiple", false.into()), ("cursor_mode", (if with_cursor { 2u32 } else { 1 }).into())]);
+    // What was allowed once has a name, by which it is allowed the next time without asking, until the user takes it back.
+    // Not a window: which one it is can only be said by choosing it.
+    let list = display.zip(list());
+    if let Some((display, list)) = &list {
+        wishes.insert("persist_mode", 2u32.into());
+        if let Some(known) = allowed(list, display).filter(|_| !again) {
+            wishes.insert("restore_token", known.into());
+        }
     }
     if portal::ask(to, &part, "SelectSources", wishes, |w| (&session, w))?.is_none() {
         return Ok(None);
     }
     let started = portal::ask(to, &part, "Start", Wishes::new(), |w| (&session, "", w))?;
     // Each name is good for once.
-    if let Some(list) = &list {
-        _ = allow(list, key, started.as_ref().and_then(|s| text(s, "restore_token")).as_deref());
+    if let Some((display, list)) = &list {
+        _ = allow(list, display, started.as_ref().and_then(|s| text(s, "restore_token")).as_deref());
     }
     let Some(started) = started else { return Ok(None) };
     let stream = || {
@@ -96,7 +123,7 @@ fn choose(to: &Connection, display: Option<&str>, cursor: bool) -> zbus::Result<
     };
     let Some(node) = stream() else { return Ok(None) };
     let remote: zbus::zvariant::OwnedFd = part.call("OpenPipeWireRemote", &(&session, Wishes::new()))?;
-    Ok(Some((node, remote.into())))
+    Ok(Some((session.into_owned(), node, remote.into())))
 }
 
 /// Where the names are kept under which the user has allowed something.
@@ -124,18 +151,26 @@ fn bytes(object: Object) -> Vec<u8> {
 }
 
 /// Takes pictures until it is `over`.
-fn show(gpu: &Gpu, node: u32, remote: OwnedFd, shared: &Arc<Shared>, over: pw::channel::Receiver<()>) -> Result<(), pw::Error> {
+fn show(gpu: &Gpu, node: u32, remote: OwnedFd, shared: &Arc<Shared>, over: pw::channel::Receiver<()>) -> Result<(), Box<dyn Error>> {
     pw::init();
     let main = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&main, None)?;
     let core = context.connect_fd_rc(remote, None)?;
     let stream = pw::stream::StreamBox::new(&core, "RustyObs", pw::properties::properties! { *pw::keys::MEDIA_TYPE => "Video", *pw::keys::MEDIA_CATEGORY => "Capture", *pw::keys::MEDIA_ROLE => "Screen" })?;
-    let ends = main.clone();
+    let (ends, breaks) = (main.clone(), main.clone());
+    let trouble = Rc::<RefCell<Option<String>>>::default();
+    let why = trouble.clone();
     let _over = over.attach(main.loop_(), move |()| ends.quit());
     let (gpu, shared) = (gpu.clone(), shared.clone());
     let mut tight = Vec::new();
     let _listens = stream
         .add_local_listener_with_user_data(VideoInfoRaw::default())
+        .state_changed(move |_, _, _, now| {
+            if let pw::stream::StreamState::Error(what) = now {
+                *why.borrow_mut() = Some(what);
+                breaks.quit();
+            }
+        })
         .param_changed(|stream, format, id, param| {
             if let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) && format.parse(param).is_ok() {
                 // Some give a large picture, and say which part of it is the window.
@@ -175,7 +210,7 @@ fn show(gpu: &Gpu, node: u32, remote: OwnedFd, shared: &Arc<Shared>, over: pw::c
     let mut wanted: Vec<&Pod> = Pod::from_bytes(&wanted).into_iter().collect();
     stream.connect(Direction::Input, Some(node), pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS, &mut wanted)?;
     main.run();
-    Ok(())
+    trouble.take().map_or(Ok(()), |what| Err(what.into()))
 }
 
 /// Copies a part of a picture without the gaps between its rows, blue first. False if it is not all there.
