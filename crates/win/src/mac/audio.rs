@@ -385,8 +385,14 @@ mod tests {
         assert_eq!(frames(&all[..2], 1, true), [[1.0, 1.0], [2.0, 2.0]]);
     }
 
-    /// How loud a tone is in this sound, from 0 to 1.
-    fn loud(sound: &[Frame], tone: f64) -> f64 {
+    /// How loud a tone is in each hundredth of a second, from 0 to 1: on average, and where it is the least. Not in all at
+    /// once, since what is played gets a little faster and slower to stay in time.
+    fn loud(sound: &[Frame], tone: f64) -> (f64, f64) {
+        let all: Vec<f64> = sound.chunks_exact(480).map(|part| strength(part, tone)).collect();
+        (all.iter().sum::<f64>() / all.len() as f64, all.into_iter().fold(1.0, f64::min))
+    }
+
+    fn strength(sound: &[Frame], tone: f64) -> f64 {
         let turn = |n: usize| (n as f64 * tone * std::f64::consts::TAU / f64::from(RATE)).sin_cos();
         let (sin, cos) = sound.iter().enumerate().fold((0.0, 0.0), |(s, c), (n, f)| (s + f64::from(f[0]) * turn(n).0, c + f64::from(f[0]) * turn(n).1));
         sin.hypot(cos) * 2.0 / sound.len() as f64
@@ -442,7 +448,7 @@ mod tests {
         assert!(player.device().is_some());
         let sound = last("desktop", &desktop.1);
         let much = [1000.0, 3000.0].map(|t| loud(&sound, t));
-        assert!(much[0] > 0.1 && much[1] < 0.01, "{much:?}");
+        assert!(much[0].1 > 0.1 && much[1].0 < 0.01, "{much:?}");
         _ = one.kill();
         _ = one.wait();
     }
@@ -464,8 +470,7 @@ mod tests {
         assert_eq!((microphone.0.trouble(), player.trouble()), (None, None));
         assert!(microphone.0.device().is_some());
         let sound = last("microphone", &microphone.1);
-        assert!(loud(&sound, 3000.0) > 0.1, "{}", loud(&sound, 3000.0));
-        let holes = sound.chunks(480).filter(|part| loud(part, 3000.0) < 0.05).count();
-        assert_eq!(holes, 0);
+        let much = loud(&sound, 3000.0);
+        assert!(much.0 > 0.1 && much.1 > 0.05, "{much:?}, and the loudest sample is {}", sound.iter().fold(0.0, |most: f32, f| most.max(f[0].abs())));
     }
 }

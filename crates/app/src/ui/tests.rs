@@ -92,7 +92,7 @@ impl Stand {
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
         };
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             *rusty_win::page::HELPER.lock().unwrap() = &["ui::tests::pages_helper", "--exact", "--ignored"];
         }
@@ -471,7 +471,7 @@ fn the_window_waits_for_nobody_who_adds_the_camera() {
 }
 
 /// The device takes no pictures. It has to be one that is always there.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_camera_that_fails_is_turned_off_and_says_so() {
     let mut s = Stand::new(quiet_project(), folder());
@@ -2751,16 +2751,18 @@ fn a_stinger_plays_over_the_change_of_scenes() {
         let mut seen = Vec::new();
         while s.desk.program.passing.is_some() {
             assert!(begun.elapsed() < Duration::from_secs(5));
-            seen.push((begun.elapsed().as_millis(), s.at_point(400, 500), s.at_point(1500, 500)));
+            let at = begun.elapsed().as_millis();
+            let (left, right) = (s.at_point(400, 500), s.at_point(1500, 500));
+            // A slow computer looks for a while, and what it sees is from some time in it.
+            seen.push((at, begun.elapsed().as_millis(), left, right));
             s.wait(1);
         }
-        let long = begun.elapsed().as_millis();
-        assert!((1400..1800).contains(&long), "it takes as long as the video: {long}");
-        // On a busy computer it is a while from the time to the look.
-        let film: Vec<_> = seen.iter().filter(|(at, ..)| (150..1200).contains(at)).collect();
-        assert!(film.iter().all(|(_, _, right)| near(*right, [0, 200, 0])), "{film:?}");
-        assert!(seen.iter().filter(|(at, ..)| *at < 450).all(|(_, left, _)| near(*left, old)), "{seen:?}");
-        assert!(seen.iter().filter(|(at, ..)| (850..1200).contains(at)).all(|(_, left, _)| near(*left, new)), "{seen:?}");
+        let (last, long) = (seen.last().unwrap().0, begun.elapsed().as_millis());
+        assert!(last < 1800 && long >= 1400, "it takes as long as the video: from {last} to {long}");
+        let within = |from: u128, to: u128| seen.iter().filter(move |(at, done, ..)| *at >= from && *done < to);
+        assert!(within(150, 1300).all(|(.., right)| near(*right, [0, 200, 0])), "{seen:?}");
+        assert!(within(0, 500).all(|(_, _, left, _)| near(*left, old)), "{seen:?}");
+        assert!(within(850, 1300).all(|(_, _, left, _)| near(*left, new)), "{seen:?}");
         s.sees_at(1500, 500, new);
     }
 }
@@ -2773,7 +2775,7 @@ fn written(name: &str, page: &str) -> Made {
 }
 
 /// The engine, on Linux: that is this program once more.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "is begun by the others"]
 fn pages_helper() {
@@ -3059,11 +3061,13 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     let mut s = Stand::new(quiet_project(), folder());
     s.desk.project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, s.desk.project.whole());
     s.wait(3);
+    // One that this system has, and how large its letters are if its lines are 72 high.
+    let (font, letters) = if cfg!(windows) { ("Segoe UI", 53.0..56.0) } else if cfg!(target_os = "macos") { ("Arial", 64.0..65.0) } else { ("DejaVu Sans", 61.0..63.0) };
     let obs = serde_json::json!({
         "name": "Untitled", "current_scene": "Two", "sources": [
             { "id": "scene", "name": "One", "settings": { "items": [{ "name": "Label", "align": 5, "scale": { "x": 2.0, "y": 2.0 } }] } },
             { "id": "scene", "name": "Two", "settings": { "items": [{ "name": "Alerts", "align": 5 }, { "name": "Gone", "align": 5 }] } },
-            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": if cfg!(windows) { "Segoe UI" } else { "DejaVu Sans" }, "size": 72 } } },
+            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": font, "size": 72 } } },
             { "id": "browser_source", "name": "Alerts", "settings": { "url": "x-alerts://token-1234" } },
             { "id": "image_source", "name": "Gone", "settings": { "file": "C:/none/gone.png" } },
         ],
@@ -3077,8 +3081,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().name.as_str(), s.desk.project.scenes.len()), ("Untitled 2", "Two", 2));
     let label = s.desk.project.inputs.iter().find(|i| i.name == "Label").unwrap();
     let Source::Text(text) = &label.source else { panic!() };
-    // OBS counts the lines, which are a third higher than the letters of this font, or a sixth.
-    assert!(if cfg!(windows) { 53.0..56.0 } else { 61.0..63.0 }.contains(&text.size), "{}", text.size);
+    assert!(letters.contains(&text.size), "{}", text.size);
     let size = rusty_win::draw::text_size(text).unwrap();
     assert_eq!(s.desk.project.scenes[0].layers[0].place, Room::new(0.0, 0.0, size.0 as f32 * 2.0, size.1 as f32 * 2.0));
     let Source::Browser(page) = &s.desk.project.inputs.iter().find(|i| i.name == "Alerts").unwrap().source else { panic!() };

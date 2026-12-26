@@ -279,6 +279,10 @@ mod tests {
         assert_eq!(at(600 * scale, 250 * scale), at(300 * scale, 200 * scale));
         assert_eq!(at(600 * scale, 250 * scale)[3], 255);
         assert!(!shown.ended());
+        script("tell application \"TextEdit\" to set miniaturized of window 1 to true");
+        thread::sleep(Duration::from_secs(1));
+        assert!(!shown.ended(), "it is still there, only minimized");
+        script("tell application \"TextEdit\" to set miniaturized of window 1 to false");
         script("tell application \"TextEdit\" to close window 1 saving no");
         until(|| shown.ended(), "it is closed");
         assert!(!screen.ended() && Capture::start(&gpu, Target::Window(window), false).is_err());

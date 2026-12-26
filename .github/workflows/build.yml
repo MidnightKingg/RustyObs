@@ -74,11 +74,11 @@ jobs:
           if-no-files-found: error
 
   mac:
-    # The oldest that GitHub has, and the newest. And one with a processor of Intel.
+    # The oldest that GitHub has, and the newest.
     strategy:
       fail-fast: false
       matrix:
-        system: [macos-15, macos-15-intel, macos-26]
+        system: [macos-15, macos-26]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 60
     env:

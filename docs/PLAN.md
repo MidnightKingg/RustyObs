@@ -123,7 +123,8 @@ First part, so that it records and streams:
       allow it is said
 - [ ] Sound: microphones and monitoring through audio queues; what the computer and single programs play through
       ScreenCaptureKit, so that no driver has to be installed
-- [ ] H.264, H.265 and ProRes through VideoToolbox by way of FFmpeg, which is also found where Homebrew puts it
+- [ ] H.264 and H.265 through VideoToolbox by way of FFmpeg, which is also found where Homebrew puts it. ProRes is made by the
+      processor for now
 - [ ] Keys sealed with a key in the Keychain; hotkeys while another program is in front
 - [ ] An app in a disk image, built by `build.sh` and by GitHub
 

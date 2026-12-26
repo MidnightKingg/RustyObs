@@ -1,6 +1,7 @@
 //! What there is to capture: the displays and the windows, as macOS lists them. What the windows of other programs are
 //! called it only says once the user lets RustyObs record the screen.
 
+use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,10 +12,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSColor, NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowSharingType};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID, CGRect};
+use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID, CGRect};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayMode, CGGetActiveDisplayList, CGMainDisplayID, CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+    CGWindowListCreateDescriptionFromArray, CGWindowListOption, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSProcessInfo, NSString};
 use rusty_core::project::Size;
@@ -97,7 +98,11 @@ struct Seen {
     at: CGRect,
 }
 
-fn list(which: CGWindowListOption, window: u32) -> Vec<Seen> {
+fn list(which: CGWindowListOption) -> Vec<Seen> {
+    CGWindowListCopyWindowInfo(which, 0).map(read).unwrap_or_default()
+}
+
+fn read(all: CFRetained<CFArray>) -> Vec<Seen> {
     let read = |about: &CFDictionary<CFString, CFType>| {
         let number = |key: &CFString| about.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
         let text = |key: &CFString| Some(about.get(key)?.downcast::<CFString>().ok()?.to_string());
@@ -114,15 +119,16 @@ fn list(which: CGWindowListOption, window: u32) -> Vec<Seen> {
             })
         }
     };
-    let Some(all) = CGWindowListCopyWindowInfo(which, window) else { return Vec::new() };
     // It is a list of such tables: https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo(_:_:)
     let all = unsafe { all.cast_unchecked::<CFDictionary<CFString, CFType>>() };
     all.iter().filter_map(|about| read(&about)).collect()
 }
 
 fn seen(window: isize) -> Option<Seen> {
-    let window = u32::try_from(window).ok()?;
-    tidy(|| list(CGWindowListOption::OptionIncludingWindow, window)).into_iter().find(|w| w.number == window)
+    // It takes a list of numbers that are where others have pointers. Also those that are minimized are told of.
+    let mut one = [ptr::without_provenance::<c_void>(usize::try_from(window).ok()?)];
+    let about = || unsafe { CGWindowListCreateDescriptionFromArray(Some(&*CFArray::new(None, one.as_mut_ptr(), 1, ptr::null())?)) }.map(read);
+    tidy(about)?.pop()
 }
 
 impl Seen {
@@ -158,9 +164,9 @@ pub fn windows() -> Vec<Window> {
 }
 
 fn find_windows() -> Vec<Window> {
-    let mut all = list(CGWindowListOption::OptionOnScreenOnly, 0);
+    let mut all = list(CGWindowListOption::OptionOnScreenOnly);
     // Those that are minimized, and those that fill a display while the user is at another.
-    for other in list(CGWindowListOption::OptionAll, 0) {
+    for other in list(CGWindowListOption::OptionAll) {
         if !all.iter().any(|w| w.number == other.number) {
             all.push(other);
         }
@@ -188,7 +194,7 @@ pub fn window_is_there(handle: isize) -> bool {
 }
 
 fn front() -> Option<Seen> {
-    tidy(|| list(CGWindowListOption::OptionOnScreenOnly, 0)).into_iter().find(|w| w.layer == 0)
+    tidy(|| list(CGWindowListOption::OptionOnScreenOnly)).into_iter().find(|w| w.layer == 0)
 }
 
 /// The title of the window that the user works with. Nothing if that is RustyObs, or if there is none.
@@ -341,7 +347,8 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(50));
         };
-        assert!(window_is_there(window.handle) && window_size("TextEdit", &window.title).is_some_and(|s| s.0 > 200));
+        assert!(window_is_there(window.handle) && !window_is_there(-1) && !window_is_there(0x7FFF_FFFF));
+        assert!(window_size("TextEdit", &window.title).is_some_and(|s| s.0 > 200), "{:?}", window_size("TextEdit", &window.title));
         while front_window() != Some(window.handle) {
             assert!(Instant::now() < until, "{:?}", in_front());
             thread::sleep(Duration::from_millis(50));
