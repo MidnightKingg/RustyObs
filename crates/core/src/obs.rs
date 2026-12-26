@@ -108,6 +108,9 @@ pub fn acts(name: &str, id: Id) -> Vec<Act> {
     vec![match name {
         "OBSBasic.StartStreaming" => Act::StartStream,
         "OBSBasic.StopStreaming" => Act::StopStream,
+        // OBS has none of these two.
+        "RustyObs.AddStreamDelay" => Act::AddDelay,
+        "RustyObs.BackToLive" => Act::DropDelay,
         "OBSBasic.StartRecording" => Act::StartRecording,
         "OBSBasic.StopRecording" => Act::StopRecording,
         "OBSBasic.PauseRecording" => Act::Pause,

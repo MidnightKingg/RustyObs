@@ -77,6 +77,11 @@ icons are RustyObs' own.
 - [x] Virtual camera; projectors, multiview
 - [x] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
 - [x] A setup of our own; updates from the releases at GitHub, with what is new in each
+- [x] Plugin Manager for extras that come with RustyObs; the first is Live Delay, which is added and dropped while the
+      stream runs. How the players of the platforms take the jump has to be seen on real streams
+- [x] What's New: the list of changes in the window
+- [x] A log for each time that it ran and a report of each crash, on the user's computer only: nothing is uploaded, and
+      `rusty_win::secret::hide` takes every secret out before a line is written
 - [ ] Later: an upright 9:16 canvas beside the main one
 
 ## 9. Linux and macOS
@@ -104,7 +109,8 @@ built once more for each of the others, behind the same functions, so that `crat
 
 ## Left out
 
-OBS' own plugins and scripts (they need OBS itself), and capture that injects into a game: Windows
+OBS' own plugins and scripts (they need OBS itself), plugins by other people (their code would run beside the stream
+keys), and capture that injects into a game: Windows
 takes the picture of games too, and anti-cheat systems have nothing to object to. So Game Capture has no choices for
 overlays of other programs, for SLI or for a limit of pictures a second.
 

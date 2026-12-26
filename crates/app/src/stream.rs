@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use native_tls::{HandshakeError, TlsConnector};
 use rusty_core::rtmp::{Address, Kind, Publisher};
 use rusty_core::{Codec, flv};
 use rusty_win::encode::Settings;
+use rusty_win::secret;
 
 use crate::feed::{Cue, Feed, Item, millis, since};
 use crate::reel::{Kit, Phase, Told, tell};
@@ -47,8 +48,33 @@ pub struct Goal {
     pub door: Option<Arc<dyn Door>>,
     /// The track of sound that is heard there.
     pub track: usize,
-    /// By how much viewers see everything later.
+    /// By how much viewers see everything later, when it begins.
     pub delay: Duration,
+}
+
+impl Goal {
+    /// What comes after the name of the application at the server. Some enter their key there.
+    fn beside(&self) -> &str {
+        self.address.app.split_once(['/', '?']).map_or("", |(_, rest)| rest)
+    }
+
+    /// Nothing of it may come into the log.
+    fn remember(&self) {
+        [&self.key, self.beside()].into_iter().for_each(secret::remember);
+    }
+}
+
+/// The delay of a stream that runs, for all platforms alike. In milliseconds.
+#[derive(Default)]
+struct Later {
+    /// What is wanted now.
+    delay: AtomicU64,
+    /// For how long what was sent is kept, so that a delay can be added.
+    keep: AtomicU64,
+}
+
+fn long(millis: &AtomicU64) -> Duration {
+    Duration::from_millis(millis.load(Ordering::Relaxed))
 }
 
 pub struct Channel {
@@ -56,6 +82,8 @@ pub struct Channel {
     pub status: Told,
     stop: Arc<AtomicBool>,
     leave: Arc<AtomicBool>,
+    /// How far it can go back, in milliseconds.
+    kept: Arc<AtomicU64>,
 }
 
 pub struct Broadcast {
@@ -64,14 +92,13 @@ pub struct Broadcast {
     pub since: Instant,
     /// Since when it only sends what viewers have not seen yet.
     pub leaving: Option<Instant>,
-    /// By how much viewers see everything later.
-    pub delay: Duration,
+    later: Arc<Later>,
 }
 
 impl Broadcast {
     pub fn start(kit: Kit, goals: Vec<Goal>) -> Self {
-        let delay = goals.iter().map(|g| g.delay).max().unwrap_or_default();
-        let mut this = Self { kit, channels: Vec::new(), since: Instant::now(), leaving: None, delay };
+        let mut this = Self { kit, channels: Vec::new(), since: Instant::now(), leaving: None, later: Arc::default() };
+        this.set_delay(goals.iter().map(|g| g.delay).max().unwrap_or_default());
         goals.into_iter().for_each(|goal| this.add(goal));
         this
     }
@@ -79,22 +106,45 @@ impl Broadcast {
     /// Goes to one more, or tries again one that had ended.
     pub fn add(&mut self, mut goal: Goal) {
         self.remove(goal.id);
-        let (status, stop, leave): (Told, Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
+        // Not what it began with: one that comes later would show what the others hold back.
+        goal.delay = self.delay();
+        let (status, stop, leave, kept): (Told, Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicU64>) = Default::default();
         tell(&status, |s| s.phase = Phase::Starting);
-        self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone(), leave: leave.clone() });
-        let kit = self.kit.clone();
+        self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone(), leave: leave.clone(), kept: kept.clone() });
+        let (kit, later) = (self.kit.clone(), self.later.clone());
         thread::spawn(move || {
             let door = goal.door.clone();
             let ready = door.as_ref().map_or(Ok(None), |door| door.open().map(Some)).and_then(|way| {
                 way.into_iter().for_each(|way| (goal.address, goal.key) = way);
+                goal.remember();
                 if stop.load(Ordering::Relaxed) { Err(String::new()) } else { kit.reel(&goal.encoding, 1 << goal.track) }
             });
             match ready {
-                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
+                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), delay: goal.delay, goal, status, stop, leave, later, kept, cue: Cue::default(), late: VecDeque::new(), at: 0, moved: false }.run(),
                 Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why).filter(|why| !why.is_empty()))),
             }
             door.iter().for_each(|door| door.close());
         });
+    }
+
+    /// By how much viewers see everything later.
+    pub fn delay(&self) -> Duration {
+        long(&self.later.delay)
+    }
+
+    /// Changes that. The stream goes back to what viewers have seen already, or on to what is new.
+    pub fn set_delay(&self, delay: Duration) {
+        self.later.delay.store(delay.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Keeps what was sent for so long, so that such a delay can be added.
+    pub fn keep(&self, long: Duration) {
+        self.later.keep.store(long.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// The longest delay that can be added now. One that has kept less would send nothing until it has enough.
+    pub fn kept(&self) -> Duration {
+        self.channels.iter().filter(|c| c.status.lock().unwrap().phase != Phase::Off).map(|c| long(&c.kept)).min().unwrap_or_default()
     }
 
     /// Ends when viewers have seen everything up to now. Dropped, it ends at once.
@@ -213,9 +263,16 @@ struct Sender {
     stop: Arc<AtomicBool>,
     /// Nothing new is sent any more.
     leave: Arc<AtomicBool>,
+    later: Arc<Later>,
+    kept: Arc<AtomicU64>,
     cue: Cue,
-    /// What waits because of the delay, and since when.
+    /// What has come, and when. What is before `at` was sent, and is kept to go back to.
     late: VecDeque<(Instant, Item)>,
+    at: usize,
+    /// How long everything waits. A little more than what is wanted, as it goes back to a key picture.
+    delay: Duration,
+    /// It went back, or on to what is new, and has not sent anything since.
+    moved: bool,
 }
 
 enum End {
@@ -278,6 +335,7 @@ impl Sender {
                 asked = Instant::now();
                 // If it does not say, it goes on trying as before.
                 door.open().into_iter().for_each(|way| (self.goal.address, self.goal.key) = way);
+                self.goal.remember();
             }
         };
         tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::Off, None, trouble));
@@ -300,7 +358,7 @@ impl Sender {
     fn say(&self, e: &io::Error) -> String {
         // Some keys have options after a question mark, which a server may leave out.
         let secret = self.goal.key.split('?').next().unwrap_or_default();
-        let parts = [self.goal.key.as_str(), secret].into_iter().filter(|part| !part.is_empty());
+        let parts = [self.goal.key.as_str(), secret, self.goal.beside()].into_iter().filter(|part| !part.is_empty());
         parts.fold(e.to_string(), |text, part| text.replace(part, "•••"))
     }
 
@@ -310,41 +368,95 @@ impl Sender {
 
     /// The next that comes, when it is its time.
     fn receive(&mut self, patience: Duration) -> Result<Item, RecvTimeoutError> {
-        let (until, delay) = (Instant::now() + patience, self.goal.delay);
-        if delay.is_zero() {
-            return if self.leave.load(Ordering::Relaxed) { Err(RecvTimeoutError::Disconnected) } else { self.items.recv_timeout(patience) };
-        }
+        let (until, mut idle) = (Instant::now() + patience, Duration::ZERO);
         loop {
-            let ended = self.take_in();
+            let ended = self.take_in(idle);
             let now = Instant::now();
-            let wait = self.late.front().map(|(came, _)| (*came + delay).saturating_duration_since(now));
-            match wait {
-                Some(Duration::ZERO) => return self.late.pop_front().map(|(_, item)| item).ok_or(RecvTimeoutError::Timeout),
+            idle = match self.late.get(self.at).map(|(came, _)| (*came + self.delay).saturating_duration_since(now)) {
+                Some(Duration::ZERO) => {
+                    self.at += 1;
+                    return Ok(self.late[self.at - 1].1.clone());
+                }
                 None if ended => return Err(RecvTimeoutError::Disconnected),
                 _ if now >= until => return Err(RecvTimeoutError::Timeout),
-                _ => thread::sleep(wait.unwrap_or(patience).min(until - now).min(Duration::from_millis(5))),
+                Some(wait) => {
+                    thread::sleep(wait.min(until - now).min(Duration::from_millis(5)));
+                    Duration::ZERO
+                }
+                None => until - now,
             }
         }
     }
 
-    /// Lets what has come wait for its time. Returns whether nothing comes any more.
-    fn take_in(&mut self) -> bool {
-        loop {
+    /// Takes what has come, and waits for it for a while if there is nothing. Returns whether nothing comes any more.
+    fn take_in(&mut self, mut idle: Duration) -> bool {
+        let known = self.late.len();
+        let ended = loop {
             if self.leave.load(Ordering::Relaxed) {
-                return true;
+                break true;
             }
-            match self.items.try_recv() {
+            match self.items.recv_timeout(idle) {
                 Ok(item) => self.late.push_back((Instant::now(), item)),
-                Err(e) => return e == TryRecvError::Disconnected,
+                Err(e) => break e == RecvTimeoutError::Disconnected,
             }
+            idle = Duration::ZERO;
+        };
+        self.follow(known);
+        self.forget();
+        ended
+    }
+
+    /// Goes back, or on to what is new, if another delay is wanted now. What came before `known` is not new.
+    fn follow(&mut self, known: usize) {
+        let wanted = long(&self.later.delay);
+        if wanted == self.goal.delay {
+            return;
         }
+        let key = |(_, item): &(Instant, Item)| matches!(item, Item::Picture(p) if p.key);
+        if wanted.is_zero() {
+            // The last key picture is old already: the stream would stay behind by that much.
+            let Some(to) = self.late.range(known..).rposition(key) else { return };
+            self.go_to(known + to);
+            // What waited is never shown, also not if a delay is added again.
+            self.late.drain(..self.at);
+            (self.at, self.delay) = (0, wanted);
+        } else {
+            let old = self.late.iter().rposition(|one| key(one) && one.0.elapsed() >= wanted);
+            let to = old.or_else(|| self.late.iter().position(key)).unwrap_or(self.late.len());
+            self.go_to(to);
+            // One that is not old enough waits until it is.
+            self.delay = self.late.get(to).map_or(wanted, |(came, _)| came.elapsed().max(wanted));
+        }
+        self.goal.delay = wanted;
+    }
+
+    fn go_to(&mut self, to: usize) {
+        self.cue.again();
+        // The sound of a picture comes before it, and what is skipped can say what the stream is made of.
+        for (_, item) in self.late.range(..to).filter(|(_, item)| !matches!(item, Item::Picture(_))) {
+            _ = self.cue.next(item.clone());
+        }
+        (self.at, self.moved) = (to, true);
+    }
+
+    /// Lets go of what was sent and is older than anyone can want to go back to.
+    fn forget(&mut self) {
+        let keep = long(&self.later.keep);
+        // As far back as the key picture before.
+        let most = keep + Duration::from_secs(u64::from(self.goal.encoding.key) + 2);
+        while self.at > 0 && (keep.is_zero() || self.late[0].0.elapsed() > most) {
+            self.late.pop_front();
+            self.at -= 1;
+        }
+        let first = self.late.iter().find(|(_, item)| matches!(item, Item::Picture(p) if p.key));
+        self.kept.store(first.map_or(0, |(came, _)| came.elapsed().as_millis() as u64), Ordering::Relaxed);
     }
 
     /// With a delay there is nothing to send at first, and no platform waits for long. It connects a moment
     /// before.
     fn gather(&mut self) {
         let before = Duration::from_secs(2);
-        while self.goal.delay > before && !self.stopped() && !self.take_in() && self.late.front().is_none_or(|(came, _)| came.elapsed() + before < self.goal.delay) {
+        while self.delay > before && !self.stopped() && !self.take_in(Duration::ZERO) && self.late.get(self.at).is_none_or(|(came, _)| came.elapsed() + before < self.delay) {
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -383,6 +495,9 @@ impl Sender {
             self.cue.next(item).map_err(End::Failed)?;
         }
         self.cue.again();
+        self.moved = false;
+        // Where the times are counted from, and the last that was sent.
+        let (mut base, mut last) = (0, 0);
         let (mut pictures, mut sounds): (VecDeque<Tag>, VecDeque<Tag>) = Default::default();
         let (mut introduced, mut skipping) = (false, false);
         while !self.stopped() {
@@ -393,8 +508,13 @@ impl Sender {
                 Err(RecvTimeoutError::Disconnected) => return self.over(),
             };
             while let Some(item) = next {
+                if std::mem::take(&mut self.moved) {
+                    // For viewers it goes on where it was, and what still waited here is not sent.
+                    base = last + 1000 / self.goal.encoding.fps.max(1);
+                    (pictures, sounds, skipping) = Default::default();
+                }
                 for (track, p) in self.cue.next(item).map_err(End::Failed)? {
-                    let time = millis(track, since(track, p.time, self.cue.start.unwrap_or(p.time))) as u32;
+                    let time = base + millis(track, since(track, p.time, self.cue.start.unwrap_or(p.time))) as u32;
                     if track > 0 {
                         sounds.push_back(Tag { time, key: true, body: flv::audio(&p.data) });
                         continue;
@@ -407,6 +527,10 @@ impl Sender {
                     }
                 }
                 next = self.receive(Duration::ZERO).ok();
+            }
+            if self.moved {
+                // Nothing is due yet, and what still waited here is not sent either.
+                (pictures, sounds) = Default::default();
             }
             if let (false, true, Some((video, audio))) = (introduced, self.cue.start.is_some(), &self.cue.formats)
                 && let Some(audio) = audio.first()
@@ -430,6 +554,7 @@ impl Sender {
                     continue;
                 };
                 to.send(kind, tag.time, &tag.body)?;
+                last = last.max(tag.time);
                 tell(&self.status, |s| (s.bytes, s.sent) = (s.bytes + tag.body.len() as u64, s.sent + u64::from(kind == Kind::Video)));
             }
             // What could not be sent yet waits longer still.
@@ -467,7 +592,7 @@ fn in_order(pictures: &mut VecDeque<Tag>, sounds: &mut VecDeque<Tag>) -> Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::feed::Feed;
 
@@ -499,7 +624,24 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(1), feed: feed.clone(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
+        Sender { items: feed.listen(1), feed: feed.clone(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), later: Arc::default(), kept: Arc::default(), cue: Cue::default(), late: VecDeque::new(), at: 0, delay: Duration::ZERO, moved: false }
+    }
+
+    /// Takes streams and does nothing with them. Returns where it is.
+    pub fn taker() -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                thread::spawn(move || {
+                    let mut client = client.unwrap();
+                    greet(&mut client);
+                    agree(&mut client);
+                    _ = io::copy(&mut client, &mut io::sink());
+                });
+            }
+        });
+        place
     }
 
     fn greet(client: &mut TcpStream) {
@@ -635,7 +777,8 @@ mod tests {
     fn with_a_delay_everything_comes_later_and_all_of_it() {
         let feed = Arc::new(Feed::default());
         let mut sender = sender(&feed, "key", |_| {});
-        sender.goal.delay = Duration::from_millis(300);
+        set(&sender.later.delay, 300);
+        (sender.goal.delay, sender.delay) = (Duration::from_millis(300), Duration::from_millis(300));
         let begun = Instant::now();
         (0..3).for_each(|n| feed.send(Item::Picture(rusty_core::Packet { data: [].into(), time: n, key: true })));
         assert!(sender.receive(Duration::from_millis(20)).is_err_and(|e| e == RecvTimeoutError::Timeout));
@@ -658,6 +801,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_was_entered_with_the_server_is_not_shown_either() {
+        let mut sender = sender(&Arc::default(), "stream", |_| {});
+        for (app, said, shown) in [
+            ("live2/abc-1", "live2/abc-1 is not there, nor abc-1", "live2/••• is not there, nor •••"),
+            ("app?token=abc-1", "app is not there: token=abc-1", "app is not there: •••"),
+            ("app", "app is not there", "app is not there"),
+        ] {
+            sender.goal.address.app = app.into();
+            assert_eq!(sender.say(&io::Error::other(said)), shown);
+        }
+    }
+
+    #[test]
     #[ignore = "needs the internet"]
     fn only_a_server_that_is_who_it_says_is_talked_to() {
         let dial = |host: &str| dial(&Address { encrypted: true, host: host.into(), port: 443, app: "app".into() }, &Arc::default()).map(|_| ());
@@ -666,5 +822,221 @@ mod tests {
         for host in ["expired.badssl.com", "wrong.host.badssl.com", "self-signed.badssl.com"] {
             println!("{host}: {}", dial(host).unwrap_err());
         }
+    }
+
+    /// What has come, each `ago` in milliseconds: a key picture (true), another one, or a sound. Their times are
+    /// when they came.
+    fn came(sender: &mut Sender, all: &[(u64, Option<bool>)]) {
+        let now = Instant::now();
+        for (ago, what) in all {
+            let packet = |clock: i64, key| rusty_core::Packet { data: [].into(), time: (100_000 - *ago as i64) * clock / 1000, key };
+            let item = what.map_or_else(|| Item::Sound(0, packet(48_000, true)), |key| Item::Picture(packet(90_000, key)));
+            sender.late.push_back((now - Duration::from_millis(*ago), item));
+        }
+    }
+
+    /// How long ago what comes next came, in milliseconds. Those that come at once.
+    fn next(sender: &mut Sender) -> Vec<i64> {
+        let ago = |item| match item {
+            Item::Picture(p) => 100_000 - p.time / 90,
+            Item::Sound(_, p) => 100_000 - p.time / 48,
+            _ => -1,
+        };
+        std::iter::from_fn(|| sender.receive(Duration::ZERO).ok()).map(ago).collect()
+    }
+
+    fn set(what: &AtomicU64, millis: u64) {
+        what.store(millis, Ordering::Relaxed);
+    }
+
+    const KEY: Option<bool> = Some(true);
+    const NOT: Option<bool> = Some(false);
+
+    #[test]
+    fn a_delay_that_is_added_goes_back_to_an_old_key_picture() {
+        let feed = Arc::new(Feed::default());
+        let mut sender = sender(&feed, "key", |_| {});
+        set(&sender.later.keep, 5000);
+        came(&mut sender, &[(6500, KEY), (5900, KEY), (5890, None), (4900, KEY), (4000, NOT), (50, NOT)]);
+        assert_eq!(next(&mut sender), [6500, 5900, 5890, 4900, 4000, 50], "all of it is due");
+        assert!((6500..6700).contains(&sender.kept.load(Ordering::Relaxed)));
+        set(&sender.later.delay, 5000);
+        // The youngest that is old enough, and nothing after it before its time.
+        assert_eq!(next(&mut sender), [5900]);
+        assert!(sender.moved && (5900..6100).contains(&sender.delay.as_millis()));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(next(&mut sender), [5890]);
+        feed.send(Item::Picture(rusty_core::Packet { data: [].into(), time: 9_000_000, key: true }));
+        assert!(next(&mut sender).is_empty(), "what is new waits");
+    }
+
+    #[test]
+    fn without_enough_kept_it_waits_rather_than_show_too_much() {
+        let mut sender = sender(&Arc::default(), "key", |_| {});
+        set(&sender.later.keep, 5000);
+        came(&mut sender, &[(900, NOT), (800, KEY), (10, NOT)]);
+        assert_eq!(next(&mut sender).len(), 3);
+        set(&sender.later.delay, 1000);
+        assert!(next(&mut sender).is_empty(), "the key picture is not old enough yet");
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(next(&mut sender), [800]);
+        assert_eq!(sender.delay, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn back_to_live_goes_on_at_the_next_key_picture() {
+        let feed = Arc::new(Feed::default());
+        let mut sender = sender(&feed, "key", |_| {});
+        set(&sender.later.keep, 5000);
+        set(&sender.later.delay, 5000);
+        (sender.goal.delay, sender.delay) = (Duration::from_secs(5), Duration::from_secs(5));
+        came(&mut sender, &[(5010, KEY), (4000, KEY), (100, KEY), (90, NOT)]);
+        assert_eq!(next(&mut sender), [5010]);
+        set(&sender.later.delay, 0);
+        assert!(next(&mut sender).is_empty(), "the last key picture is old already");
+        assert!(!sender.moved);
+        let picture = |time, key| Item::Picture(rusty_core::Packet { data: [].into(), time, key });
+        feed.sound(0, &rusty_core::Packet { data: [].into(), time: 48 * 100_010, key: true });
+        feed.send(picture(90 * 100_000, true));
+        feed.send(picture(90 * 100_033, false));
+        assert_eq!(next(&mut sender), [0, -33]);
+        assert!(sender.moved && sender.delay.is_zero());
+        // What waited is gone, also for one that goes back again.
+        assert_eq!(sender.late.len(), 2);
+    }
+
+    #[test]
+    fn back_to_live_before_it_began_keeps_the_formats() {
+        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        let feed = Arc::new(Feed::default());
+        let mut sender = sender(&feed, "key", |_| {});
+        set(&sender.later.delay, 5000);
+        (sender.goal.delay, sender.delay) = (Duration::from_secs(5), Duration::from_secs(5));
+        feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
+        feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
+        assert!(next(&mut sender).is_empty());
+        set(&sender.later.delay, 0);
+        feed.sound(0, &Packet { data: [].into(), time: 48 * 100_010, key: true });
+        feed.send(Item::Picture(Packet { data: [].into(), time: 90 * 100_000, key: true }));
+        let item = sender.receive(Duration::ZERO).unwrap();
+        // The picture, and the sound that came before it.
+        assert_eq!(sender.cue.next(item).unwrap().into_iter().map(|(track, _)| track).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn nothing_is_kept_unless_somebody_wants_to_go_back() {
+        let mut sender = sender(&Arc::default(), "key", |_| {});
+        came(&mut sender, &[(20, KEY), (10, NOT)]);
+        assert_eq!(next(&mut sender).len(), 2);
+        assert!(sender.late.is_empty());
+        // And no longer than somebody may want it: with the key picture before.
+        set(&sender.later.keep, 5000);
+        came(&mut sender, &[(60_000, KEY), (30_000, KEY), (5500, KEY), (10, NOT)]);
+        next(&mut sender);
+        assert_eq!(sender.late.len(), 2);
+    }
+
+    #[test]
+    fn what_a_slow_connection_still_waits_with_is_not_sent_once_a_delay_is_added() {
+        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        const LARGE: usize = 500_000;
+        let feed = Arc::new(Feed::default());
+        feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
+        feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
+        let (tell, told) = std::sync::mpsc::channel();
+        let sender = sender(&feed, "key", move |mut client| {
+            greet(&mut client);
+            agree(&mut client);
+            let (mut some, mut all) = (vec![0; LARGE], 0);
+            while let Ok(n @ 1..) = client.read(&mut some) {
+                all += n;
+                thread::sleep(Duration::from_millis(50) * n as u32 / LARGE as u32);
+            }
+            tell.send(all).unwrap();
+        });
+        let (later, status, stop) = (sender.later.clone(), sender.status.clone(), sender.stop.clone());
+        set(&later.keep, 9000);
+        let worker = thread::spawn(move || sender.run());
+        let mut n = 0;
+        let mut both = |long: usize| {
+            feed.sound(0, &Packet { data: [1].into(), time: n * 960, key: true });
+            feed.send(Item::Picture(Packet { data: vec![1; long].into(), time: n * 1800, key: long == 1 }));
+            n += 1;
+        };
+        while status.lock().unwrap().phase != Phase::On {
+            both(1);
+            thread::sleep(Duration::from_millis(20));
+        }
+        (0..60).for_each(|_| both(LARGE));
+        thread::sleep(Duration::from_millis(300));
+        // More than there is: nothing is due for a long time.
+        set(&later.delay, 9000);
+        thread::sleep(Duration::from_millis(3500));
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        let sent = told.recv().unwrap() / LARGE;
+        assert!((1..45).contains(&sent), "{sent} of 60");
+    }
+
+    #[test]
+    fn over_both_jumps_the_times_only_go_forward() {
+        use rusty_core::{AudioFormat, Packet, VideoFormat};
+        let feed = Arc::new(Feed::default());
+        feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
+        feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
+        let (tell, told) = std::sync::mpsc::channel();
+        let sender = sender(&feed, "key", move |mut client| {
+            greet(&mut client);
+            agree(&mut client);
+            let mut all = Vec::new();
+            _ = client.read_to_end(&mut all);
+            tell.send(all).unwrap();
+        });
+        let (later, status, stop) = (sender.later.clone(), sender.status.clone(), sender.stop.clone());
+        set(&later.keep, 1000);
+        let worker = thread::spawn(move || sender.run());
+        // A picture and a sound every 10 ms that carry their number, a key picture every 200.
+        let begun = Instant::now();
+        for n in 0..400u32 {
+            match n {
+                200 => set(&later.delay, 1000),
+                320 => set(&later.delay, 0),
+                _ => {}
+            }
+            feed.sound(0, &Packet { data: n.to_be_bytes().into(), time: i64::from(n) * 480, key: true });
+            feed.send(Item::Picture(Packet { data: n.to_be_bytes().into(), time: i64::from(n) * 900, key: n % 20 == 0 }));
+            thread::sleep((begun + Duration::from_millis(10) * (n + 1)).saturating_duration_since(Instant::now()));
+        }
+        assert_eq!(status.lock().unwrap().phase, Phase::On);
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        // Each message has a head of twelve bytes, and none is long enough for a second one.
+        let (all, mut at) = (told.recv().unwrap(), 0);
+        let mut sent: [Vec<(u32, u32)>; 2] = Default::default();
+        while at + 12 <= all.len() {
+            let number = |from: usize| u32::from_be_bytes([0, all[from], all[from + 1], all[from + 2]]);
+            let (time, long, kind) = (number(at + 1), number(at + 4) as usize, all[at + 7]);
+            let body = &all[at + 12..at + 12 + long];
+            // Not what comes before the first of them, which says what they are.
+            if let (8 | 9, 1) = (kind, body[1]) {
+                sent[usize::from(kind == 8)].push((time, u32::from_be_bytes(*body.last_chunk().unwrap())));
+            }
+            at += 12 + long;
+        }
+        let jumps = |all: &[(u32, u32)]| all.windows(2).filter(|two| two[1].1 != two[0].1 + 1).map(|two| (two[0].1, two[1].1)).collect::<Vec<_>>();
+        for all in &sent {
+            assert!(all.windows(2).all(|two| two[1].0 > two[0].0), "{all:?}");
+        }
+        let [(live, back), (late, on)] = jumps(&sent[0])[..] else { panic!("{:?}", jumps(&sent[0])) };
+        println!("{live} back to {back}, {late} on to {on}");
+        assert!((195..215).contains(&live) && back % 20 == 0 && (live - 130..=live - 90).contains(&back));
+        assert!(late < 240 && on % 20 == 0 && (320..=360).contains(&on));
+        // Picture and sound stay together: both are moved by the same.
+        let by = |all: &[(u32, u32)]| {
+            let mut by: Vec<i64> = all.iter().map(|(time, n)| i64::from(*time) - i64::from(*n) * 10).collect();
+            by.dedup();
+            by
+        };
+        assert_eq!((by(&sent[0]).len(), by(&sent[0])), (3, by(&sent[1])));
     }
 }
