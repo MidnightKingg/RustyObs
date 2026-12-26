@@ -371,7 +371,8 @@ impl Desk {
             look::mark(ui.painter(), rect);
             let menus = self.menu_bar(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of Umbercast", look::RUST).clicked() {
+                // In the narrowest window there is only room for the dot. The menu Help has this too.
+                if ui.cursor().right() - menus > 50.0 && look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of Umbercast", look::RUST).clicked() {
                     self.accounts.browse(look::TIP);
                 }
                 ui.add_space(6.0);
