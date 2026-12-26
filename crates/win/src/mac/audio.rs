@@ -442,7 +442,7 @@ mod tests {
             let block: Vec<Frame> = (n..n + 480).map(|n| [((n * 3000) as f64 * std::f64::consts::TAU / f64::from(RATE)).sin() as f32 * 0.2; 2]).collect();
             player.play(&block, begun + n);
             n += 480;
-            thread::sleep(Duration::from_millis(((begun + n - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
+            clock::rest(Duration::from_millis(((begun + n - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
         }
         assert_eq!((desktop.0.trouble(), player.trouble()), (None, None));
         assert!(player.device().is_some());
@@ -467,7 +467,7 @@ mod tests {
             let block: Vec<Frame> = (n..n + 480).map(|n| [((n * 3000) as f64 * std::f64::consts::TAU / f64::from(RATE)).sin() as f32 * 0.2; 2]).collect();
             player.play(&block, begun + n);
             n += 480;
-            thread::sleep(Duration::from_millis(((begun + n - ahead - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
+            clock::rest(Duration::from_millis(((begun + n - ahead - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
         }
         assert_eq!((microphone.0.trouble(), player.trouble()), (None, None));
         assert!(microphone.0.device().is_some());
