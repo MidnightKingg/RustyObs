@@ -2,7 +2,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
-use rusty_win::secret;
+use umbercast_win::secret;
 
 use super::docks::{Dock, hint, with_tools};
 use super::settings::Page;

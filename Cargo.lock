@@ -3432,104 +3432,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty-camera"
-version = "1.0.0"
-dependencies = [
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "rusty-core"
-version = "1.0.0"
-dependencies = [
- "nnnoiseless",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rusty-look"
-version = "1.0.0"
-dependencies = [
- "bytemuck",
- "egui",
- "egui-winit",
- "rusty-core",
- "rusty-win",
- "serde",
- "serde_json",
- "winit",
-]
-
-[[package]]
-name = "rusty-setup"
-version = "1.0.0"
-dependencies = [
- "egui",
- "egui-winit",
- "rusty-look",
- "rusty-win",
- "winit",
- "winresource",
-]
-
-[[package]]
-name = "rusty-win"
-version = "1.0.0"
-dependencies = [
- "aes-gcm",
- "arboard",
- "block2 0.6.2",
- "bytemuck",
- "cosmic-text",
- "dispatch2",
- "getrandom",
- "gif",
- "image",
- "libc",
- "native-tls",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-av-foundation",
- "objc2-avf-audio",
- "objc2-core-audio",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-io-surface",
- "objc2-metal 0.3.2",
- "objc2-quartz-core 0.3.2",
- "objc2-screen-capture-kit",
- "objc2-web-kit",
- "openssl",
- "pipewire",
- "pollster",
- "pulseaudio",
- "rusty-camera",
- "rusty-core",
- "security-framework",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "swash",
- "tungstenite",
- "ureq",
- "webview2-com",
- "wgpu",
- "windows",
- "windows-core",
- "windows-numerics",
- "x11rb",
- "zbus",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4171,13 +4073,111 @@ dependencies = [
  "egui",
  "egui-winit",
  "native-tls",
- "rusty-core",
- "rusty-look",
- "rusty-win",
  "serde",
  "serde_json",
+ "umbercast-core",
+ "umbercast-look",
+ "umbercast-win",
  "winit",
  "winresource",
+]
+
+[[package]]
+name = "umbercast-camera"
+version = "1.0.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "umbercast-core"
+version = "1.0.0"
+dependencies = [
+ "nnnoiseless",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "umbercast-look"
+version = "1.0.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-winit",
+ "serde",
+ "serde_json",
+ "umbercast-core",
+ "umbercast-win",
+ "winit",
+]
+
+[[package]]
+name = "umbercast-setup"
+version = "1.0.0"
+dependencies = [
+ "egui",
+ "egui-winit",
+ "umbercast-look",
+ "umbercast-win",
+ "winit",
+ "winresource",
+]
+
+[[package]]
+name = "umbercast-win"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm",
+ "arboard",
+ "block2 0.6.2",
+ "bytemuck",
+ "cosmic-text",
+ "dispatch2",
+ "getrandom",
+ "gif",
+ "image",
+ "libc",
+ "native-tls",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-av-foundation",
+ "objc2-avf-audio",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-screen-capture-kit",
+ "objc2-web-kit",
+ "openssl",
+ "pipewire",
+ "pollster",
+ "pulseaudio",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "swash",
+ "tungstenite",
+ "umbercast-camera",
+ "umbercast-core",
+ "ureq",
+ "webview2-com",
+ "wgpu",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

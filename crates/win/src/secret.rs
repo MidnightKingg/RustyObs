@@ -6,8 +6,8 @@ use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI
 pub use crate::known::{hide, remember};
 
 /// A sealed secret is of no use to another program that asks Windows to open it without this.
-/// It keeps the first name of the program: with another, the keys and log-ins of before could not be opened any more.
-const SALT: &[u8] = b"RustyObs stream key";
+/// With another one, what was sealed before cannot be opened any more.
+const SALT: &[u8] = b"Umbercast stream key";
 
 /// Bytes that Windows made and wants back.
 #[derive(Default)]

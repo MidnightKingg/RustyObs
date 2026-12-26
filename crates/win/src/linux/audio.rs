@@ -12,9 +12,9 @@ use std::{fs, thread};
 
 use pulseaudio::protocol::stream::{BufferAttr, StreamFlags};
 use pulseaudio::protocol::*;
-use rusty_core::RATE;
-use rusty_core::mix::{Frame, Line, add};
-use rusty_core::project::Source;
+use umbercast_core::RATE;
+use umbercast_core::mix::{Frame, Line, add};
+use umbercast_core::project::Source;
 
 use super::desk::{self, parent, program};
 use crate::clock;

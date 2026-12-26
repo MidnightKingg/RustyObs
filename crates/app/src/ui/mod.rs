@@ -40,13 +40,13 @@ use std::time::{Duration, Instant};
 
 use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
-use rusty_core::filter::{Filter, Kind};
-use rusty_core::keys::{Act, Combo};
-use rusty_core::project::{History, Id, Input, Layer, Media, Page, Project, Size, Source};
-use rusty_core::transition::Program;
-use rusty_win::gpu::Picture;
-use rusty_win::encode::Backend;
-use rusty_win::{ask, desk, draw, ffmpeg, keys, sound as devices, webcam};
+use umbercast_core::filter::{Filter, Kind};
+use umbercast_core::keys::{Act, Combo};
+use umbercast_core::project::{History, Id, Input, Layer, Media, Page, Project, Size, Source};
+use umbercast_core::transition::Program;
+use umbercast_win::gpu::Picture;
+use umbercast_win::encode::Backend;
+use umbercast_win::{ask, desk, draw, ffmpeg, keys, sound as devices, webcam};
 
 use crate::accounts::{Accounts, Web};
 use crate::chat::Room;
@@ -72,10 +72,7 @@ const TOUCHED: u64 = 1 << 34;
 /// Added to the numbers of the projectors for what they show.
 const FULL: u64 = 1 << 35;
 
-pub use deck::Tool;
 pub use docks::Layout;
-#[cfg(test)]
-pub use docks::{Area, Dock};
 pub use projectors::Projector;
 
 /// What a file is asked for.
@@ -154,7 +151,7 @@ pub struct Desk {
     /// What is played got its first files, and its size is not known yet.
     unsized_yet: std::collections::HashSet<Id>,
     /// The web pages in docks, with the addresses they were opened with, and where they are now.
-    docked: HashMap<u32, (String, rusty_win::page::Page)>,
+    docked: HashMap<u32, (String, umbercast_win::page::Page)>,
     page_rooms: Vec<(u32, egui::Rect, egui::LayerId)>,
     copied: Option<(Layer, Input)>,
     copied_filters: Vec<Filter>,
@@ -286,8 +283,8 @@ impl Desk {
             watched: Vec::new(),
             holding: Vec::new(),
             any_key: keys::any,
-            open_camera: rusty_win::camera::Camera::start,
-            prepare_camera: rusty_win::camera::prepare,
+            open_camera: umbercast_win::camera::Camera::start,
+            prepare_camera: umbercast_win::camera::prepare,
             camera_comes: None,
             newer: None,
             installed: crate::update::installed,
@@ -686,7 +683,7 @@ impl Desk {
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
-            Purpose::Ffmpeg => ask::What::File("FFmpeg", rusty_win::ffmpeg::NAME),
+            Purpose::Ffmpeg => ask::What::File("FFmpeg", umbercast_win::ffmpeg::NAME),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
@@ -718,7 +715,7 @@ impl Desk {
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
             (Some(Purpose::FilmOf(id)), Some(path)) => self.project.transitions.iter_mut().filter(|t| t.id == id).for_each(|t| {
-                if let rusty_core::transition::Way::Stinger { file, .. } = &mut t.way {
+                if let umbercast_core::transition::Way::Stinger { file, .. } = &mut t.way {
                     file.clone_from(&path);
                 }
             }),

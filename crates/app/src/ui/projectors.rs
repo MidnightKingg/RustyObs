@@ -2,7 +2,7 @@
 //! display.
 
 use egui::{Button, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
-use rusty_core::project::Id;
+use umbercast_core::project::Id;
 
 use super::{Desk, FULL, PREVIEW, PROGRAM, context_menu, show_picture};
 use crate::look::{self, tone};
@@ -29,7 +29,7 @@ impl Desk {
                 self.project_on(shows, None);
             }
             ui.separator();
-            for display in rusty_win::desk::displays() {
+            for display in umbercast_win::desk::displays() {
                 if ui.button(&display.label).clicked() {
                     self.project_on(shows, Some(display.device));
                 }
@@ -97,7 +97,7 @@ impl Desk {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, self.projector_title(&self.projectors[at])));
         let mut close = ui.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
         let menu = context_menu(ui, &response).show(|ui| {
-            for one in rusty_win::desk::displays() {
+            for one in umbercast_win::desk::displays() {
                 if ui.radio(display.as_ref() == Some(&one.device), format!("Fullscreen on {}", one.label)).clicked() {
                     self.projectors.retain(|p| p.id == id || p.display.as_ref() != Some(&one.device));
                     self.projectors.iter_mut().filter(|p| p.id == id).for_each(|p| p.display = Some(one.device.clone()));

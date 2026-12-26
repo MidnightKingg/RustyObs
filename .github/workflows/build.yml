@@ -27,7 +27,7 @@ jobs:
       - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # What needs a graphics card, speakers or a desktop is tested on a real computer.
-      - run: cargo test --locked -p rusty-core -p rusty-camera
+      - run: cargo test --locked -p umbercast-core -p umbercast-camera
       - run: build.bat
         shell: cmd
       # Windows Server comes without what every other Windows has for sound and video.
@@ -66,7 +66,7 @@ jobs:
           timeout 60 tools/world.sh sh -c 'umbercast & xdotool search --sync --onlyvisible --class umbercast && kill $! && wait $!'
           sudo apt-get remove -y umbercast
       # The package brought the engine of web pages along.
-      - run: tools/world.sh cargo test --locked -p rusty-win -- --ignored --exact page::tests::nothing_is_seen_before_the_page_is
+      - run: tools/world.sh cargo test --locked -p umbercast-win -- --ignored --exact page::tests::nothing_is_seen_before_the_page_is
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
@@ -105,7 +105,7 @@ jobs:
       - name: The tests that need a Mac to themselves
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
+        run: cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 --skip web
       - run: tools/as-app.sh cargo test --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
         timeout-minutes: 30

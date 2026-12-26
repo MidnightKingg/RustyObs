@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::project::write_whole;
-use rusty_core::rtmp::Address;
-use rusty_win::secret::{self, KEEPER};
-use rusty_win::web::{self, Answer, Request, Socket, query};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use umbercast_core::project::write_whole;
+use umbercast_core::rtmp::Address;
+use umbercast_win::secret::{self, KEEPER};
+use umbercast_win::web::{self, Answer, Request, Socket, query};
 
 use crate::settings::{Destination, Platform};
 use crate::stream;

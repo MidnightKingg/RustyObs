@@ -21,7 +21,7 @@ use pw::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::{Object, Pod, Value as PodValue, object, property};
 use pw::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn what_was_allowed_is_known_until_it_is_not() {
-        let list = env::temp_dir().join(format!("rusty-win-{}-allowed", std::process::id())).join("list");
+        let list = env::temp_dir().join(format!("umbercast-win-{}-allowed", std::process::id())).join("list");
         assert_eq!(allowed(&list, "DP-1"), None);
         allow(&list, "DP-1", Some("one")).unwrap();
         allow(&list, "DP-10", Some("ten")).unwrap();

@@ -8,11 +8,11 @@ use std::process::ChildStdin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusty_core::mkv::Mkv;
-use rusty_core::mp4::{Mp4, Track};
-use rusty_core::{AudioFormat, Codec, Container, Packet, VideoFormat};
-use rusty_win::encode::Settings as Encoding;
-use rusty_win::ffmpeg::{Ffmpeg, Run};
+use umbercast_core::mkv::Mkv;
+use umbercast_core::mp4::{Mp4, Track};
+use umbercast_core::{AudioFormat, Codec, Container, Packet, VideoFormat};
+use umbercast_win::encode::Settings as Encoding;
+use umbercast_win::ffmpeg::{Ffmpeg, Run};
 
 use crate::settings::{Naming, Split};
 

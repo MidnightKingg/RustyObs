@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::RATE;
-use rusty_core::mix::{Frame, Line};
-use rusty_core::project::Source;
+use umbercast_core::RATE;
+use umbercast_core::mix::{Frame, Line};
+use umbercast_core::project::Source;
 
 pub use crate::audio::{devices, programs};
 use crate::audio::{listen, play};

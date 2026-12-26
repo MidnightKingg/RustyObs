@@ -67,20 +67,20 @@ not drawn.
 
 The window is a deck: scenes as live pictures at one side, what is on air in the middle, and one bar with the buttons
 under it. All else is in panels around it. The names in the menus and settings are the usual ones, so that nobody has
-to learn them anew; how it looks and where things are is Umbercast's own: the dark green enamel of old studio
-equipment, cream letters, and the rust of the mark where something is chosen.
+to learn them anew; how it looks and where things are is Umbercast's own. At first it wears Graphite: dark grey, narrow
+letters, and teal where something is chosen. The rust of the mark is in the theme Umbercast.
 
 | In Umbercast | Colour | Used for |
 |---|---|---|
-| Window | `#141B1A` | between the panels, and around the canvas |
-| Panels | `#1F2A28` | panels and dialogs |
-| Buttons | `#2C3B38` | buttons |
-| Lists and Fields | `#172120` | lists and fields |
-| Accent | `#A9461F` | what is chosen, and the main button |
-| Outlines | `#E9814F` | around what is chosen or has the focus |
+| Window | `#151618` | between the panels, and around the canvas |
+| Panels | `#212326` | panels and dialogs |
+| Buttons | `#303338` | buttons |
+| Lists and Fields | `#191B1D` | lists and fields |
+| Accent | `#0C6B62` | what is chosen, and the main button |
+| Outlines | `#35C2B1` | around what is chosen or has the focus |
 | On Air | `#D02F49` | live, recording, sound that is cut off |
-| Warnings | `#F6AA44` | what to look out for |
-| All Is Well | `#4FA885` | in order |
+| Warnings | `#F2B134` | what to look out for |
+| All Is Well | `#3FB56B` | in order |
 
 - **Themes** are in `crates/look`: twelve colours, a font, and how round, wide and large things are. Eight come with the
   program. A change to one of them makes a copy, which is the user's. A test checks that all of them can be read.

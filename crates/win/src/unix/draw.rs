@@ -12,7 +12,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, RgbaImage};
-use rusty_core::project::{Align, Size, Text};
+use umbercast_core::project::{Align, Size, Text};
 use swash::zeno::{Cap, Join, Mask, Stroke};
 
 use crate::gpu::{Gpu, Picture};

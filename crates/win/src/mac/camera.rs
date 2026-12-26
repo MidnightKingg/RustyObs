@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 pub use umbercast_camera::NAME;
 pub use umbercast_camera::fit::fitted;
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use crate::Result;
 use crate::compose::Nv12;

@@ -7,8 +7,8 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_win::web::{Request, query, random, sha256};
 use serde_json::Value;
+use umbercast_win::web::{Request, query, random, sha256};
 
 use super::{Account, Accounts, Login, Trouble, clean, read, strange, text, token_address, tokens};
 use crate::settings::Platform;

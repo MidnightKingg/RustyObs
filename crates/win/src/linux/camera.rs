@@ -10,7 +10,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 pub use umbercast_camera::NAME;
 pub use umbercast_camera::fit::fitted;
 use umbercast_camera::fit::{Layout, fit, to_601};
@@ -208,7 +208,7 @@ impl Loop {
 mod tests {
     use super::*;
     use crate::compose::{Composer, Fill};
-    use rusty_core::geometry::{Rect, Turned};
+    use umbercast_core::geometry::{Rect, Turned};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Another program, which knows nothing of Umbercast, records from the camera.

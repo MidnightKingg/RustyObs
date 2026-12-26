@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use crate::ffmpeg::{self, Run};
 use crate::gpu::{Gpu, Picture};

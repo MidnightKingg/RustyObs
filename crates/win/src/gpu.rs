@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, ID3DBlob};
@@ -352,7 +352,7 @@ mod tests {
     fn the_processor_does_where_there_is_no_card() {
         let gpu = Gpu::on(None, D3D_DRIVER_TYPE_WARP).unwrap();
         let canvas = gpu.canvas((64, 36)).unwrap();
-        crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty::<(crate::compose::Fill, rusty_core::geometry::Turned, f32)>()).unwrap();
+        crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty::<(crate::compose::Fill, umbercast_core::geometry::Turned, f32)>()).unwrap();
         assert_eq!(gpu.read(&canvas).unwrap().len(), 64 * 36 * 4);
     }
 }

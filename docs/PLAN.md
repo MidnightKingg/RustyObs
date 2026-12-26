@@ -18,7 +18,7 @@ Umbercast's own.
 - [x] Every display: small, large, wide and upright ones, with any scale; the window comes back where it was
 - [x] A bar for the chosen source: Properties, Filters, Fit to Screen, and what is needed most of each kind: the list of
       games, windows, displays or cameras, volume, text, colour, play and pause; and why nothing is seen
-- [x] Status bar, for those who want it: how good the connections are, bitrate, dropped pictures with their share, LIVE and REC time, CPU, FPS
+- [x] Status bar, which can be turned off: how good the connections are, bitrate, dropped pictures with their share, LIVE and REC time, CPU, FPS
 - [x] Stats, full screen, always on top, scenes as a list
 - [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
 
@@ -86,7 +86,7 @@ Umbercast's own.
       stream runs. How the players of the platforms take the jump has to be seen on real streams
 - [x] What's New: the list of changes in the window
 - [x] A log for each time that it ran and a report of each crash, on the user's computer only: nothing is uploaded, and
-      `rusty_win::secret::hide` takes every secret out before a line is written
+      `umbercast_win::secret::hide` takes every secret out before a line is written
 - [ ] Later: an upright 9:16 canvas beside the main one
 
 ## 9. Linux and macOS

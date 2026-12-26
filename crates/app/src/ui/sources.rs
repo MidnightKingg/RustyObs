@@ -1,7 +1,7 @@
 //! What the scene shows, the topmost first.
 
 use egui::{Rect, Response, RichText, Sense, Ui, pos2, vec2};
-use rusty_core::project::{Id, Layer, Source};
+use umbercast_core::project::{Id, Layer, Source};
 
 use super::dialogs::Sure;
 use super::docks::hint;

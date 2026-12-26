@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{ComboBox, DragValue, RichText, Sense, TextEdit, Ui, vec2};
-use rusty_core::geometry::Rect as Room;
-use rusty_core::project::{Align, Game, Id, Input, Media, Page, Pick, Slides, Source, Text};
-use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
-use rusty_win::draw;
+use umbercast_core::geometry::Rect as Room;
+use umbercast_core::project::{Align, Game, Id, Input, Media, Page, Pick, Slides, Source, Text};
+use umbercast_core::source::{Frame, Gradient, Letters, Outline, Paint};
+use umbercast_win::draw;
 
 use super::dialogs::{answers, leaves, window};
 use super::pages::Typed;
@@ -349,7 +349,7 @@ fn letters(ui: &mut Ui, text: &mut Text) {
     }
 }
 
-fn choose_window(ui: &mut Ui, windows: &[rusty_win::desk::Window], program: &mut String, title: &mut String) {
+fn choose_window(ui: &mut Ui, windows: &[umbercast_win::desk::Window], program: &mut String, title: &mut String) {
     let mine = window_label(program, title);
     field(ui, "Window", |ui| ComboBox::from_id_salt("window").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, |ui| window_list(ui, windows, program, title)).response);
 }
@@ -359,7 +359,7 @@ pub(super) fn window_label(program: &str, title: &str) -> String {
 }
 
 /// Returns whether one was chosen.
-pub(super) fn window_list(ui: &mut Ui, windows: &[rusty_win::desk::Window], program: &mut String, title: &mut String) -> bool {
+pub(super) fn window_list(ui: &mut Ui, windows: &[umbercast_win::desk::Window], program: &mut String, title: &mut String) -> bool {
     ui.set_max_width(460.0);
     let mut chosen = false;
     for window in windows {
@@ -377,7 +377,7 @@ pub(super) fn window_list(ui: &mut Ui, windows: &[rusty_win::desk::Window], prog
 }
 
 /// Which device a sound comes from.
-pub(super) fn device_choice(ui: &mut Ui, list: &[rusty_win::sound::Device], device: &mut Option<String>) {
+pub(super) fn device_choice(ui: &mut Ui, list: &[umbercast_win::sound::Device], device: &mut Option<String>) {
     let mine = match device {
         None => "Default",
         Some(id) => list.iter().find(|d| d.id == *id).map_or("Not connected", |d| d.name.as_str()),
@@ -387,7 +387,7 @@ pub(super) fn device_choice(ui: &mut Ui, list: &[rusty_win::sound::Device], devi
     });
 }
 
-pub(super) fn device_list(ui: &mut Ui, list: &[rusty_win::sound::Device], device: &mut Option<String>) {
+pub(super) fn device_list(ui: &mut Ui, list: &[umbercast_win::sound::Device], device: &mut Option<String>) {
     ui.selectable_value(device, None, "Default");
     for one in list {
         ui.selectable_value(device, Some(one.id.clone()), &one.name);

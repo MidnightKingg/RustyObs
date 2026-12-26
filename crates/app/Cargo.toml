@@ -12,11 +12,11 @@ bytemuck.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 native-tls = "0.2"
-rusty-core.workspace = true
-rusty-look.workspace = true
-rusty-win.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+umbercast-core.workspace = true
+umbercast-look.workspace = true
+umbercast-win.workspace = true
 winit.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

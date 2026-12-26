@@ -34,10 +34,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - name: Pages
         if: always()
-        run: tools/as-app.sh cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 page
+        run: tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 page
       - name: Webcams
         if: always()
-        run: cargo test --locked --no-fail-fast -p rusty-win -- --include-ignored --test-threads 1 webcam
+        run: cargo test --locked --no-fail-fast -p umbercast-win -- --include-ignored --test-threads 1 webcam
       - name: The rest
         if: always()
         run: tools/as-app.sh cargo test --locked --no-fail-fast
@@ -53,5 +53,5 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev libssl-dev ffmpeg
           xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
           fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy
-      - run: cargo clippy -p rusty-win --all-targets --locked -- -D warnings
-      - run: tools/world.sh cargo test --locked --no-fail-fast -p rusty-win -- --include-ignored --test-threads 1 page
+      - run: cargo clippy -p umbercast-win --all-targets --locked -- -D warnings
+      - run: tools/world.sh cargo test --locked --no-fail-fast -p umbercast-win -- --include-ignored --test-threads 1 page

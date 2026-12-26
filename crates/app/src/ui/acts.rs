@@ -3,11 +3,11 @@
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::keys::{Act, Held, pressed};
-use rusty_core::project::{Id, Pick, Source};
-use rusty_win::gpu::Picture;
-use rusty_win::player::{Order, Phase as Deck};
-use rusty_win::{draw, say};
+use umbercast_core::keys::{Act, Held, pressed};
+use umbercast_core::project::{Id, Pick, Source};
+use umbercast_win::gpu::Picture;
+use umbercast_win::player::{Order, Phase as Deck};
+use umbercast_win::{draw, say};
 
 use super::Desk;
 use crate::record::{Replay, free_file};

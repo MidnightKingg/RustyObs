@@ -1,8 +1,8 @@
 //! The virtual camera: its button, and what it shows.
 
 use egui::{ComboBox, Ui};
-use rusty_win::camera::{self, Camera};
-use rusty_win::say;
+use umbercast_win::camera::{self, Camera};
+use umbercast_win::say;
 
 use super::dialogs::{answers, modal};
 use super::sources::field;
@@ -136,7 +136,7 @@ impl Desk {
 }
 
 /// How the camera is turned on. Tests have a way of their own, which leaves Windows as it is.
-pub(super) type OpenCamera = fn(&rusty_win::gpu::Gpu) -> Result<(Camera, bool), String>;
+pub(super) type OpenCamera = fn(&umbercast_win::gpu::Gpu) -> Result<(Camera, bool), String>;
 
 /// What the system has to do before that, for as long as it does it.
 pub(super) type Coming = std::thread::JoinHandle<Result<(), String>>;

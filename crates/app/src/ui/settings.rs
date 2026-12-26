@@ -3,15 +3,15 @@
 use std::collections::HashMap;
 
 use egui::{ComboBox, CornerRadius, DragValue, Id, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, pos2, vec2};
-use rusty_core::keys::Hotkey;
-use rusty_core::naming::{PARTS, USUAL};
-use rusty_core::project::{LINGER, Project, Push, Size, Source};
-use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
-use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
-use rusty_win::encode::{Backend, Maker};
-use rusty_win::sound::Device;
-use rusty_win::secret::{self, KEEPER};
-use rusty_win::{ask, desk, ffmpeg};
+use umbercast_core::keys::Hotkey;
+use umbercast_core::naming::{PARTS, USUAL};
+use umbercast_core::project::{LINGER, Project, Push, Size, Source};
+use umbercast_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
+use umbercast_core::{Codec, Container, Effort, Quality, TRACKS};
+use umbercast_win::encode::{Backend, Maker};
+use umbercast_win::sound::Device;
+use umbercast_win::secret::{self, KEEPER};
+use umbercast_win::{ask, desk, ffmpeg};
 
 use super::audio::tracks;
 use super::dialogs::bare_modal;
@@ -130,7 +130,7 @@ pub(super) struct Sheet {
     pub told: String,
     pub choosing: Option<Choosing>,
     /// For each sound whether it is only heard while a key is held, and whether it is silent then.
-    pushes: Vec<(rusty_core::project::Id, Push, Push)>,
+    pushes: Vec<(umbercast_core::project::Id, Push, Push)>,
 }
 
 /// The sounds that are in the slots, by their numbers.
@@ -736,7 +736,7 @@ impl Desk {
                 format!("Version {}. {does}. It gets the picture and the sound, and never a stream key.", ffmpeg.version)
             }
             #[cfg(unix)]
-            (_, None) => format!("Not found. Umbercast needs this free program to record and to stream. {}.", rusty_win::ffmpeg::HELP),
+            (_, None) => format!("Not found. Umbercast needs this free program to record and to stream. {}.", umbercast_win::ffmpeg::HELP),
             #[cfg(windows)]
             (_, None) => "Not found. Umbercast records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));

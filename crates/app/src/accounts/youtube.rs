@@ -3,8 +3,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusty_win::web::{Request, query};
 use serde_json::{Value, json};
+use umbercast_win::web::{Request, query};
 
 use super::{Accounts, Trouble, clean, text};
 use crate::settings::{Platform, Privacy};

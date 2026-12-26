@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_win::clock;
-use rusty_win::web::Request;
 use serde_json::{Value, json};
+use umbercast_win::clock;
+use umbercast_win::web::Request;
 
 use crate::accounts::{Accounts, Ear, Trouble, clean};
 use crate::settings::Platform;

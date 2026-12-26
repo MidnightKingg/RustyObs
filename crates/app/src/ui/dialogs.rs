@@ -1,10 +1,10 @@
 //! What is in front of the window: questions, adding a source, its place in numbers, and what Umbercast is.
 
 use egui::{Button, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
-use rusty_core::geometry::Rect as Room;
-use rusty_core::group::Group;
-use rusty_core::project::{Id, Input, Layer, Source, Text};
-use rusty_win::draw;
+use umbercast_core::geometry::Rect as Room;
+use umbercast_core::group::Group;
+use umbercast_core::project::{Id, Input, Layer, Source, Text};
+use umbercast_win::draw;
 
 use super::audio::Sounds;
 use super::docks::hint;
@@ -483,11 +483,11 @@ impl Desk {
     fn ready(&mut self, kind: &Source) -> (Source, Room) {
         let found = self.devices.found();
         let whole = self.project.whole();
-        let first = |list: &[rusty_win::webcam::Device]| list.first().map(|d| d.id.clone()).unwrap_or_default();
+        let first = |list: &[umbercast_win::webcam::Device]| list.first().map(|d| d.id.clone()).unwrap_or_default();
         match kind {
             Source::Display { cursor, .. } => {
                 // Not from the list: it may not be there yet.
-                let device = rusty_win::desk::displays().into_iter().find(|d| d.primary).map(|d| d.device).unwrap_or_default();
+                let device = umbercast_win::desk::displays().into_iter().find(|d| d.primary).map(|d| d.device).unwrap_or_default();
                 (Source::Display { device, cursor: *cursor }, whole)
             }
             Source::Window { cursor, .. } => {
@@ -512,7 +512,7 @@ impl Desk {
     }
 
     /// In the middle, as large as it is, or as fits.
-    pub(super) fn as_large(&self, size: rusty_core::project::Size) -> Room {
+    pub(super) fn as_large(&self, size: umbercast_core::project::Size) -> Room {
         let (whole, w, h) = (self.project.whole(), size.0 as f32, size.1 as f32);
         if w > whole.w || h > whole.h { whole.fitting(w, h) } else { Room::around(whole.centre(), w, h) }
     }
@@ -551,7 +551,7 @@ pub(super) fn leaves(ui: &Ui) -> bool {
     !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-fn transform(ui: &mut Ui, layer: &mut Layer, size: Option<rusty_core::project::Size>) {
+fn transform(ui: &mut Ui, layer: &mut Layer, size: Option<umbercast_core::project::Size>) {
     let number = |ui: &mut Ui, value: &mut f32, name: &str, least: f32| ui.add(DragValue::new(value).range(least..=99_999.0).speed(1.0).max_decimals(1).prefix(format!("{name}  ")));
     field(ui, "Position", |ui| {
         let first = number(ui, &mut layer.place.x, "X", -99_999.0);

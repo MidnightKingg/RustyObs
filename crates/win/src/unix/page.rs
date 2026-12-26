@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_core::project::Size;
 use serde::{Deserialize, Serialize};
+use umbercast_core::project::Size;
 
 use crate::gpu::{Gpu, Picture};
 #[cfg(target_os = "linux")]

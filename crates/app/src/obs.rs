@@ -4,15 +4,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusty_core::codec::{RECORDED, recorded};
-use rusty_core::import::{About, Notes, note};
-use rusty_core::keys::Hotkey;
-use rusty_core::naming::{PARTS, USUAL};
-use rusty_core::obs::{Ini, acts, combos};
-use rusty_core::project::Size;
-use rusty_core::rtmp::Address;
-use rusty_core::{Codec, Container, Effort, TRACKS};
-use rusty_win::secret::{self, KEEPER};
+use umbercast_core::codec::{RECORDED, recorded};
+use umbercast_core::import::{About, Notes, note};
+use umbercast_core::keys::Hotkey;
+use umbercast_core::naming::{PARTS, USUAL};
+use umbercast_core::obs::{Ini, acts, combos};
+use umbercast_core::project::Size;
+use umbercast_core::rtmp::Address;
+use umbercast_core::{Codec, Container, Effort, TRACKS};
+use umbercast_win::secret::{self, KEEPER};
 use serde_json::Value;
 
 use crate::settings::{By, Coding, Colors, Decay, Platform, Prefs, Settings, Split, Way, When};
@@ -213,7 +213,7 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
 
     let at = PathBuf::from(ini.word(part, if film { "FFFilePath" } else if advanced { "RecFilePath" } else { "FilePath" }));
     // One on another computer is not even looked for: that would tell it who the user is.
-    let away = rusty_core::import::is_away(&at.to_string_lossy());
+    let away = umbercast_core::import::is_away(&at.to_string_lossy());
     if !away && at.is_dir() {
         settings.folder = at;
     } else if at != Path::new("") {
@@ -411,8 +411,8 @@ pub fn program(ini: &Ini, prefs: &mut Prefs) {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core::keys::{Act, Combo, Held};
     use serde_json::json;
+    use umbercast_core::keys::{Act, Combo, Held};
 
     use super::*;
 

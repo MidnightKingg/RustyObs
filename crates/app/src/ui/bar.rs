@@ -1,9 +1,9 @@
 //! The bar below the preview: what is needed most of the source that is chosen, without opening its properties.
 
 use egui::{ComboBox, DragValue, Label, Rect, Sense, TextEdit, Ui, vec2};
-use rusty_core::keys::Act;
-use rusty_core::mix::decibels;
-use rusty_core::project::{Game, Input, Pick, Source};
+use umbercast_core::keys::Act;
+use umbercast_core::mix::decibels;
+use umbercast_core::project::{Game, Input, Pick, Source};
 
 use super::menus::Change;
 use super::properties::{color_and_opacity, device_list, window_label, window_list};

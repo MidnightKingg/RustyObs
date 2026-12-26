@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusty_core::codec::{RECORDED, STREAMED, Tool, Wish};
-use rusty_core::{Effort, Quality};
+use umbercast_core::codec::{RECORDED, STREAMED, Tool, Wish};
+use umbercast_core::{Effort, Quality};
 
 /// What its file is called.
 pub const NAME: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };

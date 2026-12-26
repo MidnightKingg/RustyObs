@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use egui::epaint::Primitive;
 use egui::{FullOutput, ImageData, TextureId};
-use rusty_core::project::Size;
-use rusty_win::Result;
-use rusty_win::gpu::{Gpu, Picture};
-use rusty_win::say;
-use rusty_win::show::{Brush, Piece, Surface};
+use umbercast_core::project::Size;
+use umbercast_win::Result;
+use umbercast_win::gpu::{Gpu, Picture};
+use umbercast_win::say;
+use umbercast_win::show::{Brush, Piece, Surface};
 use egui_winit::winit;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
@@ -147,7 +147,7 @@ fn icon() -> Option<Icon> {
 
 #[cfg(not(windows))]
 fn icon() -> Option<Icon> {
-    let ((wide, high), pixels) = rusty_win::draw::unpack(include_bytes!("../../../assets/logo.png"), 128)?;
+    let ((wide, high), pixels) = umbercast_win::draw::unpack(include_bytes!("../../../assets/logo.png"), 128)?;
     Icon::from_rgba(pixels, wide, high).ok()
 }
 
@@ -165,6 +165,6 @@ fn known(look: WindowAttributes) -> WindowAttributes {
 }
 
 /// What is said where nothing can be drawn.
-pub fn no_card(e: &rusty_win::Error) -> String {
+pub fn no_card(e: &umbercast_win::Error) -> String {
     format!("Umbercast needs a graphics card with {}: {}", if cfg!(windows) { "Direct3D 11" } else if cfg!(target_os = "macos") { "Metal" } else { "Vulkan, and its driver" }, say(e))
 }

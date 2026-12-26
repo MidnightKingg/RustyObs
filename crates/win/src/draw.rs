@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use rusty_core::project::{Align, Size, Text};
+use umbercast_core::project::{Align, Size, Text};
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE, HGLOBAL};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;

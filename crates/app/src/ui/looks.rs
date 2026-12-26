@@ -392,12 +392,12 @@ mod tests {
     fn a_change_to_a_ready_made_theme_makes_a_copy() {
         let mut prefs = Prefs::default();
         prefs.own_theme().tone.round = 3.0;
-        assert_eq!((prefs.theme.as_str(), prefs.look().tone.round), ("My Umbercast", 3.0));
+        assert_eq!((prefs.theme.as_str(), prefs.look().tone.round), ("My Graphite", 3.0));
         prefs.own_theme().tone.round = 4.0;
         assert_eq!((prefs.themes.len(), prefs.look().tone.round), (1, 4.0));
-        prefs.theme = "Umbercast".into();
+        prefs.theme = "Graphite".into();
         prefs.own_theme();
-        assert_eq!((prefs.theme.as_str(), prefs.themes.len()), ("My Umbercast 2", 2));
+        assert_eq!((prefs.theme.as_str(), prefs.themes.len()), ("My Graphite 2", 2));
         prefs.theme = "Gone".into();
         assert_eq!(prefs.look(), Theme::default());
     }

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
-use rusty_core::keys::Act;
 use serde::{Deserialize, Serialize};
+use umbercast_core::keys::Act;
 
 use super::dialogs::Sure;
 use super::docks::{Dock, Layout, Spot};
@@ -367,8 +367,6 @@ impl Desk {
     /// What is above everything: the menus, and what is going on.
     pub(super) fn header(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            look::mark(ui.painter(), rect);
             let menus = self.menu_bar(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // In the narrowest window there is only room for the dot. The menu Help has this too.

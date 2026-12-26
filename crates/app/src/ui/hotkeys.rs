@@ -1,9 +1,9 @@
 //! The page of the settings on which keys are chosen for what Umbercast can do.
 
 use egui::{Button, Event, RichText, Sense, TextEdit, Ui, vec2};
-use rusty_core::keys::{Act, Combo, Held, Hotkey, clash};
-use rusty_core::project::{Project, Source};
-use rusty_win::keys::say;
+use umbercast_core::keys::{Act, Combo, Held, Hotkey, clash};
+use umbercast_core::project::{Project, Source};
+use umbercast_win::keys::say;
 
 use super::settings::{Sheet, heading};
 use super::{Desk, quiet};

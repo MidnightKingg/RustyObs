@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{CornerRadius, Popup, Rect, RichText, Sense, Ui, pos2, vec2};
-use rusty_core::project::Size;
-use rusty_win::clock;
-use rusty_win::encode::Backend;
+use umbercast_core::project::Size;
+use umbercast_win::clock;
+use umbercast_win::encode::Backend;
 
 use super::docks::{Dock, hint};
 use super::logs::how;
@@ -338,7 +338,7 @@ impl Desk {
         });
     }
 
-    /// The line at the bottom of the window, for those who want every number.
+    /// The line at the bottom of the window, with every number.
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let record = self.recording.as_ref().map(|r| r.status.lock().unwrap().clone());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -442,7 +442,7 @@ impl Desk {
         }
         (numbers.last, numbers.memory) = (Some((Instant::now(), cpu, frames)), memory);
         let looked_at = self.recording.is_some() || self.replay.is_some() || self.prefs.layout.place_mut(Dock::Stats).is_some_and(|p| p.shown);
-        self.room = if looked_at { rusty_win::ask::room(&self.settings.folder) } else { None };
+        self.room = if looked_at { umbercast_win::ask::room(&self.settings.folder) } else { None };
     }
 
     pub(super) fn record(&mut self) {

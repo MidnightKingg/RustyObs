@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use egui::{Button, Key, KeyboardShortcut, Modifiers, Ui};
-use rusty_core::geometry::{Rect as Room, Turned};
-use rusty_core::project::{Crop, History, Id, Layer, Project};
-use rusty_win::ask;
+use umbercast_core::geometry::{Rect as Room, Turned};
+use umbercast_core::project::{Crop, History, Id, Layer, Project};
+use umbercast_win::ask;
 
 use super::dialogs::{Act, Question, Sure};
 use super::docks::Dock;

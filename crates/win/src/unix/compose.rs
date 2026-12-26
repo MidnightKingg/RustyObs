@@ -1,7 +1,7 @@
 //! Draws layers on a canvas, and canvases for the encoders.
 
-use rusty_core::geometry::{Point, Rect, Turned};
-use rusty_core::project::Size;
+use umbercast_core::geometry::{Point, Rect, Turned};
+use umbercast_core::project::Size;
 use wgpu::*;
 
 use crate::filter::{Extra, Set};

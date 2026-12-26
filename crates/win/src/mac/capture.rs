@@ -15,7 +15,7 @@ use objc2_core_video::{CVPixelBufferGetIOSurface, kCVPixelFormatType_32BGRA};
 use objc2_foundation::NSArray;
 use objc2_metal::{MTLDevice, MTLPixelFormat, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
 use objc2_screen_capture_kit::{SCContentFilter, SCFrameStatus, SCStreamConfiguration, SCStreamFrameInfoContentRect, SCStreamFrameInfoStatus, SCStreamOutputType};
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use wgpu::hal::{self, api::Metal};
 use wgpu::{Extent3d, TextureDescriptor, TextureDimension, TextureUsages, TextureUses, TextureViewDescriptor};
 

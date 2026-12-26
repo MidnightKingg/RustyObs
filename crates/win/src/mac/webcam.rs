@@ -17,7 +17,7 @@ use objc2_av_foundation::{
 use objc2_core_media::{CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetDimensions};
 use objc2_core_video::{kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use super::capture;
 use super::kit::{self, said, tidy};

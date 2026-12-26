@@ -3,8 +3,8 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use rusty_core::RATE;
-use rusty_core::naming::{Date, USUAL, file_name};
+use umbercast_core::RATE;
+use umbercast_core::naming::{Date, USUAL, file_name};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};

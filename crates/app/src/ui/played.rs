@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{DragValue, ScrollArea, Sense, Slider, Ui, vec2};
-use rusty_core::project::{Id, Media, Slides, Source};
-use rusty_win::clock::SECOND;
-use rusty_win::player::{Order, Phase, Player};
+use umbercast_core::project::{Id, Media, Slides, Source};
+use umbercast_win::clock::SECOND;
+use umbercast_win::player::{Order, Phase, Player};
 
 use super::docks::hint;
 use super::sources::field;

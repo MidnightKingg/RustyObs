@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use rusty_core::keys::{Combo, Held};
+use umbercast_core::keys::{Combo, Held};
 
 use crate::keyboard::{Now, printed};
 

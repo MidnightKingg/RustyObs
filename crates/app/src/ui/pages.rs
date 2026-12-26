@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use egui::{Button, DragValue, Event, EventFilter, Key, Order, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
-use rusty_core::project::{Id, Page};
-use rusty_win::page::{At, Place, Site, Touch, is_open_to_others};
-use rusty_win::secret::{self, KEEPER};
+use umbercast_core::project::{Id, Page};
+use umbercast_win::page::{At, Place, Site, Touch, is_open_to_others};
+use umbercast_win::secret::{self, KEEPER};
 
 use super::dialogs::{answers, leaves, modal, window};
 use super::docks::{Dock, Web, hint};

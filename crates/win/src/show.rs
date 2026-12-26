@@ -1,6 +1,6 @@
 //! Draws Umbercast's own window: triangles with pictures on them, as its interface library makes them.
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::*;

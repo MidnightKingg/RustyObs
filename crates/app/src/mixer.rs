@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::effects::Chain;
-use rusty_core::filter::Filter;
-use rusty_core::mix::{Frame, Gain, Line, add, set_sides};
-use rusty_core::project::{Audio, Id, Monitor, Project, Push, Source};
-use rusty_core::transition::{Pace, Program, Way};
-use rusty_core::{AudioFormat, RATE, TRACKS};
-use rusty_win::aac::Aac;
-use rusty_win::clock::{moment, now, sample};
-use rusty_win::sound::{Listener, Player};
+use umbercast_core::effects::Chain;
+use umbercast_core::filter::Filter;
+use umbercast_core::mix::{Frame, Gain, Line, add, set_sides};
+use umbercast_core::project::{Audio, Id, Monitor, Project, Push, Source};
+use umbercast_core::transition::{Pace, Program, Way};
+use umbercast_core::{AudioFormat, RATE, TRACKS};
+use umbercast_win::aac::Aac;
+use umbercast_win::clock::{moment, now, sample};
+use umbercast_win::sound::{Listener, Player};
 
 use crate::feed::{Feed, Item};
 use crate::settings::Track;
@@ -320,7 +320,7 @@ impl Shared {
             *encoding = None;
             return;
         }
-        let failed = |e| feeds.iter().for_each(|f| f.send(Item::Failed(format!("The sound cannot be encoded: {}", rusty_win::say(&e)))));
+        let failed = |e| feeds.iter().for_each(|f| f.send(Item::Failed(format!("The sound cannot be encoded: {}", umbercast_win::say(&e)))));
         let set = self.tuning.lock().unwrap().tracks[track].clone();
         if encoding.is_none() {
             match Aac::new(set.rate * 1000) {
@@ -350,8 +350,8 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core::filter::Kind as Work;
-    use rusty_win::clock::SECOND;
+    use umbercast_core::filter::Kind as Work;
+    use umbercast_win::clock::SECOND;
 
     use super::*;
 

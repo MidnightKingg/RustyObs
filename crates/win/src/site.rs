@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 #[derive(Clone, PartialEq)]
 pub enum At {

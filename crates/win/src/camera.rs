@@ -9,7 +9,7 @@ pub use umbercast_camera::NAME;
 use umbercast_camera::memory::{PLACE, Writer};
 pub use umbercast_camera::memory::{Reader, fitted};
 use umbercast_camera::{FILE, ID};
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use windows::Win32::Media::MediaFoundation::CLSID_VideoInputDeviceCategory;
 use windows::core::{GUID, Result};
 
@@ -143,7 +143,7 @@ impl Camera {
 mod tests {
     use super::*;
     use crate::compose::{Composer, Fill};
-    use rusty_core::geometry::{Rect, Turned};
+    use umbercast_core::geometry::{Rect, Turned};
     use std::time::{Duration, Instant};
 
     #[test]

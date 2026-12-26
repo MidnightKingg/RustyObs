@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 use serde::Serialize;
 
 use crate::Result;

@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use rusty_core::geometry::{Rect, Turned};
-use rusty_core::project::Size;
-use rusty_core::transition::Way;
+use umbercast_core::geometry::{Rect, Turned};
+use umbercast_core::project::Size;
+use umbercast_core::transition::Way;
 
 use crate::clock::SECOND;
 use crate::compose::{Composer, Fill};

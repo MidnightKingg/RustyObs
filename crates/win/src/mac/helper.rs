@@ -35,7 +35,7 @@ use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin,
     WKUIDelegate, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
-use rusty_core::project::Size;
+use umbercast_core::project::Size;
 
 use super::capture;
 use super::kit::{self, Free, Stream, tidy};

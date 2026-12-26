@@ -1,8 +1,8 @@
 //! The mixer: for each sound how loud it is, and how loud it should be.
 
 use egui::{CornerRadius, Popup, Rect, Sense, Stroke, Ui, pos2, vec2};
-use rusty_core::mix::{Frame, decibels, from_decibels};
-use rusty_core::project::{Input, LOUDEST, Monitor};
+use umbercast_core::mix::{Frame, decibels, from_decibels};
+use umbercast_core::project::{Input, LOUDEST, Monitor};
 
 use super::audio::Sounds;
 use super::canvas::ink;

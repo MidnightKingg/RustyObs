@@ -7,17 +7,17 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{DragValue, TextEdit, Ui};
-use rusty_core::filter::Filter;
-use rusty_core::keys::Act;
-use rusty_core::obs::acts;
-use rusty_core::project::{Id, Input, LOUDEST, Layer, Monitor, Project, Source};
-use rusty_core::transition::{LONGEST, SHORTEST, Transition, Way};
-use rusty_core::ws::base64;
-use rusty_win::clock::{SECOND, now};
-use rusty_win::player::{Order, Phase as Deck};
-use rusty_win::web::random;
-use rusty_win::secret::{self, KEEPER};
-use rusty_win::{ask, desk, draw, say};
+use umbercast_core::filter::Filter;
+use umbercast_core::keys::Act;
+use umbercast_core::obs::acts;
+use umbercast_core::project::{Id, Input, LOUDEST, Layer, Monitor, Project, Source};
+use umbercast_core::transition::{LONGEST, SHORTEST, Transition, Way};
+use umbercast_core::ws::base64;
+use umbercast_win::clock::{SECOND, now};
+use umbercast_win::player::{Order, Phase as Deck};
+use umbercast_win::web::random;
+use umbercast_win::secret::{self, KEEPER};
+use umbercast_win::{ask, desk, draw, say};
 use serde_json::{Value, json};
 
 use super::dialogs::{answers, modal};
@@ -979,7 +979,7 @@ impl Desk {
             "GetInputAudioBalance" => return say(json!({ "inputAudioBalance": input.audio.balance })),
             "SetInputAudioBalance" => input.audio.balance = between(data, "inputAudioBalance", 0.0, 1.0)? as f32,
             "GetInputAudioSyncOffset" => return say(json!({ "inputAudioSyncOffset": input.audio.offset })),
-            "SetInputAudioSyncOffset" => input.audio.offset = between(data, "inputAudioSyncOffset", rusty_core::project::EARLIEST.into(), rusty_core::project::LATEST.into())? as i32,
+            "SetInputAudioSyncOffset" => input.audio.offset = between(data, "inputAudioSyncOffset", umbercast_core::project::EARLIEST.into(), umbercast_core::project::LATEST.into())? as i32,
             _ => return Err(unknown(request)),
         }
         say(Value::Null)

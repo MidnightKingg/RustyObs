@@ -1,7 +1,7 @@
 //! AAC, by the encoder that Windows has.
 
-use rusty_core::mix::Frame;
-use rusty_core::{AudioFormat, Packet, RATE};
+use umbercast_core::mix::Frame;
+use umbercast_core::{AudioFormat, Packet, RATE};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::Result;

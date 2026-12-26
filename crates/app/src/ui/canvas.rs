@@ -1,9 +1,9 @@
 //! The preview: what is recorded and streamed, and on it the layers to move, size, turn and crop.
 
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
-use rusty_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
-use rusty_core::group::Lens;
-use rusty_core::project::{Crop, Id, Layer, Project, Size};
+use umbercast_core::geometry::{Handle, Point, Rect as Room, Turned, guides, snap};
+use umbercast_core::group::Lens;
+use umbercast_core::project::{Crop, Id, Layer, Project, Size};
 
 use super::{Desk, PREVIEW, PROGRAM, context_menu, show_picture};
 use crate::look::tone;
@@ -440,7 +440,7 @@ mod tests {
 
     fn drag(grip: Grip) -> Drag {
         let mut project = Project::new((1920, 1080));
-        let id = project.add_input(rusty_core::project::Source::Color { rgb: [0; 3], seen: 1.0 }, Room::new(100.0, 100.0, 800.0, 400.0));
+        let id = project.add_input(umbercast_core::project::Source::Color { rgb: [0; 3], seen: 1.0 }, Room::new(100.0, 100.0, 800.0, 400.0));
         let start = project.layer(id).unwrap().clone();
         let from = match grip {
             Grip::Side(handle) => handle.on(&start.drawn(PICTURE)),

@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use egui::{Align, Color32, CornerRadius, Key, Layout, Margin, RichText, Sense, Ui, vec2};
-use rusty_look::{self as look, tone};
-use rusty_win::ask;
+use umbercast_look::{self as look, tone};
+use umbercast_win::ask;
 
 use crate::job::Places;
 
@@ -51,17 +51,16 @@ pub struct Setup {
 impl Setup {
     pub fn new(places: Places, job: Job) -> Self {
         let update = places.taken();
-        let there = places.before.as_deref().unwrap_or(&places);
         Self {
             // Somebody who removed the shortcut does not want it back.
-            desktop: !there.taken() || there.desktop.exists(),
+            desktop: !update || places.desktop.exists(),
             settings: false,
             alone: false,
             stage: Stage::Asks(None),
             picked: None,
             handle: 0,
             ended: false,
-            browse: rusty_win::web::browse,
+            browse: umbercast_win::web::browse,
             start: |program| std::process::Command::new(&program).current_dir(program.parent().unwrap_or(&program)).spawn().map(drop),
             places,
             job,
@@ -246,9 +245,9 @@ mod tests {
     use crate::job::tests::Trial;
     use egui::accesskit::NodeId;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
-    use rusty_look::window::Textures;
-    use rusty_win::gpu::Gpu;
-    use rusty_win::show::Brush;
+    use umbercast_look::window::Textures;
+    use umbercast_win::gpu::Gpu;
+    use umbercast_win::show::Brush;
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::Instant;

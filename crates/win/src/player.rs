@@ -9,9 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use rusty_core::RATE;
-use rusty_core::mix::{Frame, Line};
-use rusty_core::project::{Size, Source};
+use umbercast_core::RATE;
+use umbercast_core::mix::{Frame, Line};
+use umbercast_core::project::{Size, Source};
 
 use crate::clock::{SECOND, moment, now, sample};
 use crate::{Result, draw};
@@ -714,7 +714,7 @@ mod tests {
 
     impl Made {
         fn new(name: &str, args: &str) -> Self {
-            let file = std::env::temp_dir().join(format!("rusty-win-{}-{name}", std::process::id()));
+            let file = std::env::temp_dir().join(format!("umbercast-win-{}-{name}", std::process::id()));
             let made = Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args.split(' ')).arg(&file).output().expect("these tests need FFmpeg");
             assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
             Self(file)
@@ -947,7 +947,7 @@ mod tests {
     #[test]
     fn a_file_that_is_not_there_is_played_once_it_is() {
         let made = Made::new("later.mp4", &format!("{STEPS} -c:v libx264"));
-        let later = Made(made.0.with_file_name(format!("rusty-win-{}-really later.mp4", std::process::id())));
+        let later = Made(made.0.with_file_name(format!("umbercast-win-{}-really later.mp4", std::process::id())));
         let mut test = Test::new(list(&[&later]));
         test.watch(5000, |s| s.player.trouble().is_some());
         assert!(test.player.trouble().unwrap().contains("not there"), "{:?}", test.player.trouble());
