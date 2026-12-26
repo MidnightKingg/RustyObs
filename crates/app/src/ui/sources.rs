@@ -1,15 +1,15 @@
 //! What the scene shows, the topmost first.
 
-use egui::{CornerRadius, Rect, Response, RichText, Sense, Ui, pos2, vec2};
+use egui::{Rect, Response, RichText, Sense, Ui, pos2, vec2};
 use rusty_core::project::{Id, Layer, Source};
 
 use super::dialogs::Sure;
-use super::docks::{hint, with_tools};
+use super::docks::hint;
 use super::menus::Order;
 use super::{Desk, Named, context_menu};
 use crate::look::{self, Icon, tone};
 
-const ROW: f32 = 26.0;
+const ROW: f32 = 28.0;
 /// How far what is in a group is to the right.
 const INDENT: f32 = 26.0;
 
@@ -36,7 +36,7 @@ impl Target {
         let at = top_left + vec2(left, self.line * ROW);
         let stroke = egui::Stroke::new(2.0, tone().line);
         if self.on {
-            ui.painter().rect_stroke(Rect::from_min_size(at, vec2(width, ROW)), CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(Rect::from_min_size(at, vec2(width, ROW)), look::corners(), stroke, egui::StrokeKind::Inside);
         } else {
             ui.painter().hline(at.x..=top_left.x + width, at.y, stroke);
         }
@@ -65,16 +65,15 @@ pub(super) fn icon_of(source: &Source) -> Icon {
 
 impl Desk {
     pub(super) fn sources(&mut self, ui: &mut Ui) {
-        let (list, tools) = with_tools(ui);
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        let (list, tools) = self.beside_title(ui, 6);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         if self.project.scene().layers.is_empty() {
-            hint(ui, list, "You don't have any sources. Click the + button below to add one, or drop an image on the window.");
+            hint(ui, list, "Nothing is in this scene yet. Add a source with the + button, or drop a picture or a video on the window.");
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(3.0)), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.list(ui));
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        Self::tools(ui, tools, |ui| {
             if look::icon_button(ui, Icon::Add, "Add Source").clicked() {
                 self.add_source();
             }
@@ -125,9 +124,9 @@ impl Desk {
             let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click_and_drag());
             let chosen = self.is_chosen(layer.id);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, &name));
-            if chosen || response.hovered() || response.has_focus() {
-                ui.painter().rect_filled(rect, CornerRadius::same(3), if chosen { tone().select } else { tone().raised.gamma_multiply(0.6) });
-            }
+            let hot = look::eased(ui.ctx(), response.id.with("hot"), response.hovered() || response.has_focus());
+            let lit = look::eased(ui.ctx(), response.id.with("on"), chosen);
+            ui.painter().rect_filled(rect, look::corners(), tone().raised.gamma_multiply(0.6 * hot).lerp_to_gamma(tone().select, lit));
             let trouble = self.troubles.1.get(&layer.input).filter(|why| !why.is_empty()).cloned();
             let faint = if chosen { tone().text } else { tone().dim };
             // What is in a hidden group is not seen either.
@@ -147,7 +146,7 @@ impl Desk {
             if self.naming.as_ref().is_some_and(|n| n.of == Named::Input(layer.input)) && self.chosen == Some(layer.id) {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(words.shrink2(vec2(0.0, 1.0))), |ui| self.name_field(ui, Named::Input(layer.input), words.width()));
             } else {
-                look::short_text(ui.painter(), words.left_center(), words.width(), &name, egui::FontId::proportional(13.0), ink);
+                look::short_text(ui.painter(), words.left_center(), words.width(), &name, look::plain(13.0), ink);
             }
             let buttons = Rect::from_min_max(pos2(rect.right() - 52.0, rect.top() + 1.0), rect.max);
             ui.scope_builder(egui::UiBuilder::new().id_salt(layer.id).max_rect(buttons).layout(egui::Layout::left_to_right(egui::Align::Min)), |ui| {
@@ -258,7 +257,7 @@ impl Desk {
 pub(super) fn field(ui: &mut Ui, name: &str, contents: impl FnOnce(&mut Ui) -> Response) -> Response {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() * 0.3).clamp(80.0, 170.0), 24.0), Sense::hover());
-        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let label = left.add(egui::Label::new(RichText::new(name).color(tone().text)).truncate());
         let response = contents(ui);
         // What has no name on the left has its own.

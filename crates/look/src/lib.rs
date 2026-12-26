@@ -4,11 +4,14 @@
 
 pub mod window;
 
+use std::cell::Cell;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use egui::epaint::CornerRadiusF32;
-use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
+use egui::epaint::{CornerRadiusF32, Shadow};
+use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
+use serde::{Deserialize, Serialize};
 
 /// Where those who like Umbercast can leave a tip.
 pub const TIP: &str = "https://streamelements.com/midnightkingg/tip";
@@ -16,124 +19,264 @@ pub const TIP: &str = "https://streamelements.com/midnightkingg/tip";
 /// The orange of the mark.
 pub const RUST: Color32 = rgb(0xC9562B);
 
-/// The colours of a theme.
+/// How everything looks: the colours, and how round, how far apart and how large things are.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Tone {
-    pub name: &'static str,
-    /// Between the docks, and around the canvas.
+    /// Between the panels, and around the canvas.
+    #[serde(with = "hex")]
     pub window: Color32,
+    #[serde(with = "hex")]
     pub panel: Color32,
+    #[serde(with = "hex")]
     pub raised: Color32,
+    #[serde(with = "hex")]
     pub hover: Color32,
     /// Below the panels: lists and fields.
+    #[serde(with = "hex")]
     pub sunk: Color32,
+    #[serde(with = "hex")]
     pub text: Color32,
+    #[serde(with = "hex")]
     pub dim: Color32,
-    /// Behind what is chosen.
+    /// Behind what is chosen, and of the button that is meant.
+    #[serde(with = "hex")]
     pub select: Color32,
-    /// Around what has the focus or is chosen on the canvas.
+    /// Around what has the focus or is chosen.
+    #[serde(with = "hex")]
     pub line: Color32,
+    #[serde(with = "hex")]
     pub live: Color32,
+    #[serde(with = "hex")]
     pub warn: Color32,
+    #[serde(with = "hex")]
     pub good: Color32,
+    /// How round the panels are, in points. What is in them is a little less so.
+    pub round: f32,
+    /// How far apart things are; 1 is as usual.
+    pub space: f32,
+    /// How large the letters are, in points; 13 is as usual.
+    pub letters: f32,
+}
+
+/// Colours in files are what people know from elsewhere: `#C9562B`.
+mod hex {
+    use egui::Color32;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(color: &Color32, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Color32, D::Error> {
+        let text = String::deserialize(from)?;
+        let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+        digits.and_then(|d| u32::from_str_radix(d, 16).ok()).map(super::rgb).ok_or_else(|| D::Error::custom("a colour is written as #RRGGBB"))
+    }
 }
 
 pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-pub const TONES: [Tone; 4] = [
+pub const ROUND: RangeInclusive<f32> = 0.0..=20.0;
+pub const SPACE: RangeInclusive<f32> = 0.6..=1.6;
+pub const LETTERS: RangeInclusive<f32> = 11.0..=16.0;
+
+const fn made(colors: [u32; 12], round: f32, space: f32) -> Tone {
+    let [window, panel, raised, hover, sunk, text, dim, select, line, live, warn, good] = colors;
     Tone {
-        name: "Dark",
-        window: rgb(0x1A1C23),
-        panel: rgb(0x262932),
-        raised: rgb(0x3B3F4C),
-        hover: rgb(0x4B5060),
-        sunk: rgb(0x17191F),
-        text: rgb(0xF2F3F6),
-        dim: rgb(0xA6ABB8),
-        select: rgb(0x2C52C2),
-        line: rgb(0x6C92FF),
-        live: rgb(0xCB2A44),
-        warn: rgb(0xF2B134),
-        good: rgb(0x2E9E55),
-    },
-    Tone {
-        name: "Black",
-        window: rgb(0x000000),
-        panel: rgb(0x121317),
-        raised: rgb(0x282B34),
-        hover: rgb(0x3A3E4A),
-        sunk: rgb(0x050507),
-        text: rgb(0xF2F3F6),
-        dim: rgb(0x9CA1AE),
-        select: rgb(0x2C52C2),
-        line: rgb(0x6C92FF),
-        live: rgb(0xCB2A44),
-        warn: rgb(0xF2B134),
-        good: rgb(0x2E9E55),
-    },
+        window: rgb(window),
+        panel: rgb(panel),
+        raised: rgb(raised),
+        hover: rgb(hover),
+        sunk: rgb(sunk),
+        text: rgb(text),
+        dim: rgb(dim),
+        select: rgb(select),
+        line: rgb(line),
+        live: rgb(live),
+        warn: rgb(warn),
+        good: rgb(good),
+        round,
+        space,
+        letters: 13.0,
+    }
+}
+
+/// The colours of the mark, in the dark.
+const UMBERCAST: Tone = made([0x141B1A, 0x1F2A28, 0x2C3B38, 0x3A4D49, 0x172120, 0xECE6D6, 0x9DB0A6, 0xA9461F, 0xE9814F, 0xD02F49, 0xF6AA44, 0x4FA885], 10.0, 1.0);
+
+/// Those that come with the program: name, letters, and the rest.
+const THEMES: [(&str, &str, Tone); 8] = [
+    ("Umbercast", USUAL, UMBERCAST),
     // Machine enamel, and iron that glows.
-    Tone {
-        name: "Enamel",
-        window: rgb(0x1F2E2C),
-        panel: rgb(0x2A3C39),
-        raised: rgb(0x38504B),
-        hover: rgb(0x45615B),
-        sunk: rgb(0x172321),
-        text: rgb(0xECE6D6),
-        dim: rgb(0x9DB0A6),
-        select: rgb(0x3E7367),
-        line: rgb(0x6FB8A2),
-        live: rgb(0xC9562B),
-        warn: rgb(0xF6AA44),
-        good: rgb(0x3E8E6E),
-    },
-    Tone {
-        name: "Light",
-        window: rgb(0xCDD0D6),
-        panel: rgb(0xEBEDF0),
-        raised: rgb(0xD3D7DE),
-        hover: rgb(0xBFC5D0),
-        sunk: rgb(0xFFFFFF),
-        text: rgb(0x16181D),
-        dim: rgb(0x555B68),
-        select: rgb(0xA9C1FF),
-        line: rgb(0x2F5FE0),
-        live: rgb(0xD23A52),
-        warn: rgb(0x9A6200),
-        good: rgb(0x57BE7D),
-    },
+    ("Enamel", USUAL, made([0x1F2E2C, 0x2A3C39, 0x38504B, 0x45615B, 0x21302D, 0xECE6D6, 0xA9BBB1, 0x2F6B5D, 0x6FB8A2, 0xC4342F, 0xF6AA44, 0x5DB894], 6.0, 1.0)),
+    ("Graphite", "Bahnschrift", made([0x151618, 0x212326, 0x303338, 0x3E4248, 0x191B1D, 0xF0F0EE, 0xA7A9AD, 0x0C6B62, 0x35C2B1, 0xD02F49, 0xF2B134, 0x3FB56B], 4.0, 0.9)),
+    ("Midnight", USUAL, made([0x0F101A, 0x1A1C2E, 0x292C46, 0x383C5E, 0x131522, 0xEEF0FA, 0xA5AACB, 0x5847C0, 0xA08FFF, 0xD22C52, 0xFFC061, 0x45B98A], 14.0, 1.1)),
+    ("Plum", USUAL, made([0x1A1017, 0x291A25, 0x3D2938, 0x523A4B, 0x20141D, 0xF5E9EE, 0xC4A9B7, 0x9C2F66, 0xF07DB1, 0xCF3030, 0xFFB454, 0x57B98B], 16.0, 1.1)),
+    ("Black", USUAL, made([0x000000, 0x0F1011, 0x232527, 0x33363A, 0x060606, 0xF4F4F2, 0xA3A5A9, 0x7A4B00, 0xF6AA44, 0xD02F49, 0xFFD166, 0x3FB56B], 8.0, 1.0)),
+    ("Light", USUAL, made([0xD8D2C4, 0xF5F1E8, 0xE3DCCD, 0xD3CAB7, 0xFFFDF8, 0x1F2E2C, 0x56645E, 0xF2BFA2, 0xB5461F, 0xC42840, 0x865200, 0x247A58], 10.0, 1.0)),
+    ("High Contrast", USUAL, made([0x000000, 0x181818, 0x303030, 0x484848, 0x000000, 0xFFFFFF, 0xE2E2E2, 0x0B4FB3, 0xFFE600, 0xD80027, 0xFFD000, 0x2BD96B], 2.0, 1.1)),
 ];
 
-static TONE: AtomicUsize = AtomicUsize::new(0);
+/// A look with a name: one that comes with the program, or one of the user's own.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub name: String,
+    /// One of `fonts`.
+    pub font: String,
+    pub tone: Tone,
+}
 
-/// The theme that is chosen.
-pub fn tone() -> &'static Tone {
-    &TONES[TONE.load(Ordering::Relaxed).min(TONES.len() - 1)]
+impl Default for Theme {
+    fn default() -> Self {
+        Self::all().remove(0)
+    }
+}
+
+impl Theme {
+    /// Those that come with the program.
+    pub fn all() -> Vec<Self> {
+        THEMES.iter().map(|(name, font, tone)| Self { name: (*name).into(), font: (*font).into(), tone: *tone }).collect()
+    }
+
+    /// Makes what was edited by hand, or comes from somebody else, right.
+    pub fn mended(mut self) -> Self {
+        let usual = Tone::default();
+        for (value, range, usual) in [(&mut self.tone.round, ROUND, usual.round), (&mut self.tone.space, SPACE, usual.space), (&mut self.tone.letters, LETTERS, usual.letters)] {
+            *value = if value.is_finite() { value.clamp(*range.start(), *range.end()) } else { usual };
+        }
+        self
+    }
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        UMBERCAST
+    }
+}
+
+impl Tone {
+    /// Its colours, with what they are called.
+    pub fn colors(&mut self) -> [(&'static str, &mut Color32); 12] {
+        [
+            ("Window", &mut self.window),
+            ("Panels", &mut self.panel),
+            ("Buttons", &mut self.raised),
+            ("Under the Mouse", &mut self.hover),
+            ("Lists and Fields", &mut self.sunk),
+            ("Text", &mut self.text),
+            ("Quiet Text", &mut self.dim),
+            ("Accent", &mut self.select),
+            ("Outlines", &mut self.line),
+            ("On Air", &mut self.live),
+            ("Warnings", &mut self.warn),
+            ("All Is Well", &mut self.good),
+        ]
+    }
+}
+
+thread_local! {
+    /// Of the thread that draws windows.
+    static TONE: Cell<Tone> = const { Cell::new(UMBERCAST) };
+}
+
+/// How everything looks now.
+pub fn tone() -> Tone {
+    TONE.get()
+}
+
+/// How round lists, buttons and fields are.
+pub fn corners() -> CornerRadius {
+    CornerRadius::same((tone().round * 0.6).round() as u8)
+}
+
+/// How round panels and windows are.
+pub fn panel_corners() -> CornerRadius {
+    CornerRadius::same(tone().round.round() as u8)
+}
+
+/// How much two colours differ: <https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio>.
+pub fn contrast(one: Color32, two: Color32) -> f32 {
+    let light = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (one, two) = (light(one), light(two));
+    one.max(two) / one.min(two)
+}
+
+/// What can be read on a ground, whichever colour the user gave it.
+pub fn ink_on(ground: Color32) -> Color32 {
+    let (light, dark) = (Color32::WHITE, rgb(0x14181A));
+    if contrast(light, ground) >= 4.0 || contrast(light, ground) > contrast(dark, ground) { light } else { dark }
+}
+
+/// Letters of this size, if those of the theme are as usual.
+fn sized(size: f32, family: FontFamily) -> FontId {
+    FontId::new((size * tone().letters / 13.0 * 2.0).round() / 2.0, family)
+}
+
+pub fn plain(size: f32) -> FontId {
+    sized(size, FontFamily::Proportional)
 }
 
 pub fn numbers(size: f32) -> FontId {
-    FontId::monospace(size)
+    sized(size, FontFamily::Monospace)
 }
 
 pub fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("strong".into()))
+    sized(size, FontFamily::Name("strong".into()))
+}
+
+/// The letters that come with Windows.
+const USUAL: &str = "Segoe UI";
+/// What is there to choose from: their name, their file, and that of the strong ones. Barlow comes with the program.
+const FONTS: [(&str, &str, &str); 12] = [
+    (USUAL, "segoeui.ttf", "seguisb.ttf"),
+    ("Barlow", "Barlow", "Barlow"),
+    ("Bahnschrift", "bahnschrift.ttf", "bahnschrift.ttf"),
+    ("Arial", "arial.ttf", "arialbd.ttf"),
+    ("Calibri", "calibri.ttf", "calibrib.ttf"),
+    ("Candara", "candara.ttf", "candarab.ttf"),
+    ("Consolas", "consola.ttf", "consolab.ttf"),
+    ("Corbel", "corbel.ttf", "corbelb.ttf"),
+    ("Georgia", "georgia.ttf", "georgiab.ttf"),
+    ("Tahoma", "tahoma.ttf", "tahomabd.ttf"),
+    ("Trebuchet MS", "trebuc.ttf", "trebucbd.ttf"),
+    ("Verdana", "verdana.ttf", "verdanab.ttf"),
+];
+
+fn font_folder() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    Path::new(&windows).join("Fonts")
+}
+
+/// The letters that this computer has.
+pub fn fonts() -> Vec<&'static str> {
+    let folder = font_folder();
+    FONTS.iter().filter(|(_, file, _)| *file == "Barlow" || folder.join(file).is_file()).map(|(name, ..)| *name).collect()
 }
 
 /// The letters. Windows' own are what the user's other programs have.
-pub fn letters(ctx: &egui::Context) {
+fn letters(ctx: &egui::Context, font: &str) {
+    let (_, usual, bold) = FONTS.iter().find(|(name, ..)| *name == font).unwrap_or(&FONTS[0]);
     let mut fonts = FontDefinitions::empty();
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let folder = std::path::Path::new(&windows).join("Fonts");
+    let folder = font_folder();
     // Only the last one is always there. The others have what it lacks, such as Cyrillic in a window's title.
-    for file in ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] {
+    let others = ["segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"];
+    for file in others.iter().chain([usual, bold]) {
         if let Ok(data) = std::fs::read(folder.join(file)) {
-            fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(data)));
+            fonts.font_data.insert((*file).into(), Arc::new(FontData::from_owned(data)));
         }
     }
     fonts.font_data.insert("Barlow".into(), Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Barlow-Medium.ttf"))));
-    for (family, first) in [(FontFamily::Proportional, "segoeui.ttf"), (FontFamily::Monospace, "segoeui.ttf"), (FontFamily::Name("strong".into()), "seguisb.ttf")] {
-        let order = [first, "Barlow", "segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"];
+    // What is measured is in columns that should not move, and the figures of these all have the same width.
+    let figures = if ["Candara", "Corbel", "Georgia"].contains(&font) { "segoeui.ttf" } else { usual };
+    for (family, first) in [(FontFamily::Proportional, *usual), (FontFamily::Monospace, figures), (FontFamily::Name("strong".into()), *bold)] {
+        let order = [first, "Barlow"].into_iter().chain(others);
         let mut there: Vec<String> = Vec::new();
         for name in order {
             if fonts.font_data.contains_key(name) && !there.iter().any(|t| t == name) {
@@ -145,41 +288,54 @@ pub fn letters(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Puts the theme with this name on.
-pub fn dress(ctx: &egui::Context, theme: &str) {
-    TONE.store(TONES.iter().position(|t| t.name == theme).unwrap_or(0), Ordering::Relaxed);
+/// Puts a theme on. `motion`: how long things take to get from one place to another, in seconds.
+pub fn dress(ctx: &egui::Context, theme: &Theme, motion: f32) {
+    TONE.set(theme.tone);
+    let worn = Id::unique("letters");
+    if ctx.data(|d| d.get_temp::<String>(worn)).as_ref() != Some(&theme.font) {
+        letters(ctx, &theme.font);
+        ctx.data_mut(|d| d.insert_temp(worn, theme.font.clone()));
+    }
     ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(style);
+    ctx.all_styles_mut(|s| style(s, motion));
 }
 
-fn style(style: &mut egui::Style) {
+fn style(style: &mut egui::Style, motion: f32) {
     let t = tone();
     style.text_styles = [
-        (TextStyle::Body, FontId::proportional(13.0)),
-        (TextStyle::Button, FontId::proportional(13.0)),
-        (TextStyle::Small, FontId::proportional(12.0)),
+        (TextStyle::Body, plain(13.0)),
+        (TextStyle::Button, plain(13.0)),
+        (TextStyle::Small, plain(12.0)),
         (TextStyle::Heading, strong(15.0)),
-        (TextStyle::Monospace, FontId::monospace(13.0)),
+        (TextStyle::Monospace, numbers(13.0)),
     ]
     .into();
+    style.animation_time = motion;
+    if motion <= 0.0 {
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    } else {
+        style.scroll_animation = Default::default();
+    }
     let s = &mut style.spacing;
-    s.item_spacing = vec2(6.0, 5.0);
-    s.button_padding = vec2(10.0, 3.0);
+    s.item_spacing = vec2(6.0, 5.0) * t.space;
+    s.button_padding = vec2(10.0 * t.space, 3.0);
     s.interact_size = vec2(36.0, 24.0);
-    s.menu_margin = Margin::same(5);
+    s.menu_margin = Margin::same(6);
     s.slider_rail_height = 4.0;
     s.combo_width = 80.0;
     s.scroll = egui::style::ScrollStyle::thin();
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.5;
     let v = &mut style.visuals;
-    v.dark_mode = t.window.r() < 128;
+    v.dark_mode = is_dark(t.window);
     v.weak_text_color = Some(t.dim);
     v.panel_fill = t.window;
     v.window_fill = t.panel;
     v.window_stroke = Stroke::new(1.0, t.hover);
-    v.window_corner_radius = CornerRadius::same(6);
-    v.menu_corner_radius = CornerRadius::same(4);
+    v.window_corner_radius = panel_corners();
+    v.menu_corner_radius = panel_corners();
+    let shade = Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if v.dark_mode { 110 } else { 50 }) };
+    (v.window_shadow, v.popup_shadow) = (shade, shade);
     v.extreme_bg_color = t.sunk;
     v.faint_bg_color = t.panel;
     v.hyperlink_color = t.line;
@@ -199,9 +355,46 @@ fn style(style: &mut egui::Style) {
         widget.weak_bg_fill = fill;
         widget.bg_stroke = Stroke::new(1.0, edge);
         widget.fg_stroke = Stroke::new(1.0, t.text);
-        widget.corner_radius = CornerRadius::same(4);
+        widget.corner_radius = corners();
         widget.expansion = 0.0;
     }
+}
+
+pub fn is_dark(color: Color32) -> bool {
+    contrast(color, Color32::WHITE) > contrast(color, Color32::BLACK)
+}
+
+/// From 0 to 1 while something becomes so, and back: quick at first, and slower where it arrives.
+pub fn eased(ctx: &egui::Context, id: Id, on: bool) -> f32 {
+    ctx.animate_bool_with_easing(id, on, egui::emath::easing::cubic_out)
+}
+
+/// Follows `to` smoothly, wherever it was on the way. What was not shown just before is there at once.
+pub fn glide(ctx: &egui::Context, id: Id, to: f32) -> f32 {
+    let (time, now) = (ctx.global_style().animation_time, ctx.cumulative_frame_nr());
+    let was = ctx.data(|d| d.get_temp::<(f32, u64)>(id)).filter(|(_, seen)| now <= seen + 1);
+    let mut at = was.map_or(to, |(at, _)| at);
+    if time > 0.0 && (at - to).abs() > 0.3 {
+        // After that time, 5 % of the way are left.
+        at += (to - at) * (1.0 - (-3.0 * ctx.input(|i| i.stable_dt).min(0.05) / time).exp());
+        ctx.request_repaint();
+    } else {
+        at = to;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (at, now)));
+    at
+}
+
+/// From 0 to 1 since this is shown.
+pub fn arrived(ctx: &egui::Context, id: Id) -> f32 {
+    let (long, now, frame) = (f64::from(ctx.global_style().animation_time), ctx.input(|i| i.time), ctx.cumulative_frame_nr());
+    let begun = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).filter(|(_, seen)| frame <= seen + 1).map_or(now, |(begun, _)| begun);
+    ctx.data_mut(|d| d.insert_temp(id, (begun, frame)));
+    if long <= 0.0 || now >= begun + long {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    egui::emath::easing::cubic_out(((now - begun) / long) as f32)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -246,6 +439,18 @@ pub enum Icon {
     Mark,
     Save,
     Heart,
+    /// Waves in the air.
+    Air,
+    Record,
+    Delay,
+    /// Two pictures beside each other.
+    Studio,
+    Exit,
+    Layout,
+    Keys,
+    Grip,
+    Check,
+    Copy,
 }
 
 /// Draws an icon in the middle of `rect`, 16 units large.
@@ -350,6 +555,46 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             closed(&[(7.0, 0.0), (3.5, 6.1), (-3.5, 6.1), (-7.0, 0.0), (-3.5, -6.1), (3.5, -6.1)]);
             painter.circle_stroke(c, 2.6, stroke);
         }
+        Icon::Air => {
+            painter.circle_filled(c, 2.0, color);
+            for side in [0.0, 180.0] {
+                arc(0.0, 0.0, 4.4, side - 48.0, side + 48.0);
+                arc(0.0, 0.0, 7.4, side - 48.0, side + 48.0);
+            }
+        }
+        Icon::Record => {
+            painter.circle_stroke(c, 6.2, stroke);
+            painter.circle_filled(c, 3.4, color);
+        }
+        Icon::Delay => {
+            painter.circle_stroke(c, 6.2, stroke);
+            line(&[(0.0, -3.5), (0.0, 0.3), (2.8, 1.8)]);
+        }
+        Icon::Studio => {
+            frame(-7.5, -4.0, 6.2, 8.0);
+            frame(1.3, -4.0, 6.2, 8.0);
+        }
+        Icon::Exit => {
+            line(&[(1.0, -6.0), (-6.0, -6.0), (-6.0, 6.0), (1.0, 6.0)]);
+            line(&[(-2.0, 0.0), (7.0, 0.0)]);
+            line(&[(4.0, -3.0), (7.0, 0.0), (4.0, 3.0)]);
+        }
+        Icon::Layout => {
+            frame(-7.0, -6.0, 14.0, 12.0);
+            line(&[(-2.5, -6.0), (-2.5, 6.0)]);
+            line(&[(-2.5, 2.0), (7.0, 2.0)]);
+        }
+        Icon::Keys => {
+            frame(-7.5, -4.5, 15.0, 9.0);
+            (-1..=1).for_each(|n| _ = painter.circle_filled(p(n as f32 * 3.6, -1.5), 0.9, color));
+            line(&[(-3.0, 1.8), (3.0, 1.8)]);
+        }
+        Icon::Grip => (0..6).for_each(|n| _ = painter.circle_filled(p((n % 2) as f32 * 4.0 - 2.0, (n / 2) as f32 * 4.0 - 4.0), 1.1, color)),
+        Icon::Check => line(&[(-5.0, 0.5), (-1.5, 4.0), (5.0, -4.0)]),
+        Icon::Copy => {
+            frame(-6.0, -3.0, 8.5, 9.0);
+            line(&[(-3.0, -6.0), (6.0, -6.0), (6.0, 3.0)]);
+        }
         Icon::More => (-1..=1).for_each(|n| _ = painter.circle_filled(p(n as f32 * 5.0, 0.0), 1.5, color)),
         Icon::Folder => closed(&[(-7.0, 5.5), (-7.0, -5.0), (-2.5, -5.0), (-0.5, -3.0), (7.0, -3.0), (7.0, 5.5)]),
         Icon::Warning => {
@@ -446,37 +691,63 @@ pub fn icon_toggle(ui: &mut Ui, what: Icon, tip: &str, color: Color32) -> Respon
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     if ui.is_rect_visible(rect) {
-        let hot = enabled && (response.hovered() || response.has_focus());
-        if hot {
-            ui.painter().rect_filled(rect, CornerRadius::same(4), tone().raised);
-        }
-        let color = if !enabled { color.gamma_multiply(0.4) } else if hot && color == tone().dim { tone().text } else { color };
-        icon(ui.painter(), rect, what, color);
+        let warm = eased(ui.ctx(), response.id, enabled && (response.hovered() || response.has_focus()));
+        ui.painter().rect_filled(rect, corners(), tone().hover.gamma_multiply(warm));
+        focus_ring(ui, rect, &response);
+        let color = if !enabled { color.gamma_multiply(0.4) } else if color == tone().dim { color.lerp_to_gamma(tone().text, warm) } else { color };
+        // It gives way a little under the finger.
+        icon(ui.painter(), if response.is_pointer_button_down_on() { rect.translate(vec2(0.0, 1.0)) } else { rect }, what, color);
     }
     response.on_hover_text(tip)
 }
 
+/// Around what the keyboard is at.
+pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, corners(), Stroke::new(1.5, tone().line), StrokeKind::Inside);
+    }
+}
+
 /// A button as wide as there is room. `fill`: what it is on, if that is not a button's usual colour.
 pub fn wide_button(ui: &mut Ui, width: f32, text: &str, fill: Option<Color32>) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    pill(ui, vec2(width, 26.0), None, text, text, fill)
+}
+
+/// How wide a `pill` with this in it wants to be.
+pub fn pill_width(ui: &Ui, icon: bool, text: &str) -> f32 {
+    let words = if text.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(text.into(), strong(13.0), Color32::WHITE).size().x };
+    let between = if icon && !text.is_empty() { 7.0 } else { 0.0 };
+    words + between + if icon { 16.0 } else { 0.0 } + if text.is_empty() { 14.0 } else { 26.0 }
+}
+
+/// A button with an icon, words, or both. `name` is what it does, for those who cannot see it.
+pub fn pill(ui: &mut Ui, size: Vec2, what: Option<Icon>, text: &str, name: &str, fill: Option<Color32>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
-    let hot = enabled && response.hovered();
-    let ink = if !enabled { tone().dim } else if fill.is_some() { Color32::WHITE } else { tone().text };
-    let ground = match fill {
-        _ if !enabled => tone().raised.gamma_multiply(0.6),
-        Some(fill) => if hot { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill },
-        None => if hot { tone().hover } else { tone().raised },
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), ground);
-    if response.has_focus() {
-        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, tone().line), StrokeKind::Inside);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(13.0), ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 8.0);
+    let warm = eased(ui.ctx(), response.id, enabled && response.hovered());
+    let lit = eased(ui.ctx(), response.id.with("lit"), fill.is_some());
+    // The colour that it had stays until it has faded.
+    let color = fill.unwrap_or_else(|| ui.data(|d| d.get_temp(response.id)).unwrap_or(tone().raised));
+    ui.data_mut(|d| d.insert_temp(response.id, color));
+    let ground = tone().raised.lerp_to_gamma(tone().hover, warm).lerp_to_gamma(color.lerp_to_gamma(ink_on(color), 0.12 * warm), lit);
+    let ink = if !enabled { tone().dim } else { tone().text.lerp_to_gamma(ink_on(color), lit) };
+    let painter = ui.painter();
+    let rect = if enabled && response.is_pointer_button_down_on() { rect.shrink2(vec2(1.0, 0.5)) } else { rect };
+    painter.rect_filled(rect, corners(), if enabled { ground } else { tone().raised.gamma_multiply(0.6) });
+    focus_ring(ui, rect, &response);
+    let beside = if what.is_some() { if text.is_empty() { 16.0 } else { 23.0 } } else { 0.0 };
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), if what.is_some() { strong(13.0) } else { plain(13.0) }, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 8.0 - beside).max(0.0));
     let galley = painter.layout_job(job);
-    painter.galley(Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
+    let from = rect.center().x - (galley.size().x + beside) / 2.0;
+    if let Some(what) = what {
+        icon(painter, Rect::from_center_size(pos2(from + 8.0, rect.center().y), Vec2::splat(16.0)), what, ink);
+    }
+    painter.galley(pos2(from + beside, rect.center().y - galley.size().y / 2.0), galley, ink);
     response
 }
 
@@ -490,20 +761,36 @@ pub fn forget(ui: &Ui, typed: &Response) {
 /// A switch.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+    flip(ui, rect, &mut response, on, name);
+    response
+}
+
+/// The same with what it is for beside it, as wide as there is room. The words can be clicked too.
+pub fn toggle(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
+    let words = ui.painter().layout(text.into(), plain(13.0), tone().text, (ui.available_width() - 50.0).max(40.0));
+    let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), (words.size().y + 10.0).max(28.0)), Sense::click());
+    let warm = eased(ui.ctx(), response.id.with("hot"), response.hovered() && ui.is_enabled());
+    ui.painter().rect_filled(rect.expand2(vec2(4.0, 0.0)), corners(), tone().raised.gamma_multiply(0.5 * warm));
+    flip(ui, Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(32.0, 18.0)), &mut response, on, text);
+    ui.painter().galley_with_override_text_color(pos2(rect.left() + 42.0, rect.center().y - words.size().y / 2.0), words, if ui.is_enabled() { tone().text } else { tone().dim });
+    response
+}
+
+fn flip(ui: &Ui, rect: Rect, response: &mut Response, on: &mut bool, name: &str) {
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let (enabled, state) = (ui.is_enabled(), *on);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, name));
-    let along = ui.ctx().animate_bool(response.id, *on);
+    let along = eased(ui.ctx(), response.id, *on);
     let radius = rect.height() / 2.0;
-    ui.painter().rect_filled(rect, CornerRadiusF32::same(radius), if *on { tone().select } else { tone().sunk });
-    let edge = if response.has_focus() { tone().line } else { tone().hover };
-    ui.painter().rect_stroke(rect, CornerRadiusF32::same(radius), Stroke::new(1.0, edge), StrokeKind::Inside);
+    let seen = if enabled { 1.0 } else { 0.4 };
+    ui.painter().rect_filled(rect, CornerRadiusF32::same(radius), tone().sunk.lerp_to_gamma(tone().select, along).gamma_multiply(seen));
+    let edge = if response.has_focus() { tone().line } else { tone().dim.gamma_multiply(0.6) };
+    ui.painter().rect_stroke(rect, CornerRadiusF32::same(radius), Stroke::new(if response.has_focus() { 1.5 } else { 1.0 }, edge.gamma_multiply(seen)), StrokeKind::Inside);
     let knob = pos2(egui::lerp(rect.left() + radius..=rect.right() - radius, along), rect.center().y);
-    ui.painter().circle_filled(knob, radius - 4.0, if *on { Color32::WHITE } else { tone().dim });
-    response
+    ui.painter().circle_filled(knob, radius - 4.0, tone().dim.lerp_to_gamma(ink_on(tone().select), along).gamma_multiply(seen));
 }
 
 /// `text`, cut off with an ellipsis where it does not fit.
@@ -512,4 +799,60 @@ pub fn short_text(painter: &Painter, at: Pos2, width: f32, text: &str, font: Fon
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let galley = painter.layout_job(job);
     painter.galley(Align2::LEFT_CENTER.anchor_size(at, galley.size()).min, galley, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_theme_can_be_read() {
+        for Theme { name, tone: t, font } in Theme::all() {
+            for (what, ink, ground, least) in [
+                ("text", t.text, t.panel, 7.0),
+                ("text on the window", t.text, t.window, 7.0),
+                ("text on a button", t.text, t.raised, 4.5),
+                ("text on what is chosen", t.text, t.select, 4.5),
+                ("quiet text", t.dim, t.panel, 4.5),
+                ("quiet text on the window", t.dim, t.window, 4.0),
+                ("a warning", t.warn, t.panel, 4.5),
+                ("an outline", t.line, t.panel, 3.0),
+                ("what is well", t.good, t.panel, 3.0),
+                ("on air", ink_on(t.live), t.live, 4.5),
+                ("the button that is meant", ink_on(t.select), t.select, 4.5),
+            ] {
+                assert!(contrast(ink, ground) >= least, "{name}, {what}: {:.2}", contrast(ink, ground));
+            }
+            assert!(FONTS.iter().any(|(one, ..)| *one == font), "{name}: {font}");
+        }
+    }
+
+    #[test]
+    fn a_theme_comes_back_from_its_file_and_a_wrong_one_is_mended() {
+        let mut mine = Theme { name: "Mine".into(), ..Theme::default() };
+        mine.tone.select = rgb(0x123456);
+        let text = serde_json::to_string(&mine).unwrap();
+        assert!(text.contains(r##""select":"#123456""##), "{text}");
+        assert_eq!(serde_json::from_str::<Theme>(&text).unwrap(), mine);
+        let odd = serde_json::from_str::<Theme>(r##"{"name": "Odd", "tone": {"text": "#ffffff", "round": 900, "letters": -4}}"##).unwrap().mended();
+        assert_eq!((odd.tone.text, odd.tone.round, odd.tone.letters, odd.tone.panel), (Color32::WHITE, 20.0, 11.0, UMBERCAST.panel));
+        assert!(serde_json::from_str::<Theme>(r##"{"tone": {"text": "#ggffff"}}"##).is_err());
+    }
+
+    #[test]
+    fn what_glides_arrives_and_without_motion_it_is_there_at_once() {
+        let ctx = egui::Context::default();
+        let mut at = Vec::new();
+        for (n, motion) in [0.2, 0.0].into_iter().enumerate() {
+            at.clear();
+            ctx.all_styles_mut(|s| s.animation_time = motion);
+            for frame in 0..60 {
+                let input = egui::RawInput { time: Some((n * 60 + frame) as f64 / 60.0), ..Default::default() };
+                ctx.run_ui(input, |ui| at.push(glide(ui.ctx(), Id::unique(n), if frame == 0 { 0.0 } else { 100.0 }))).textures_delta.clear();
+            }
+            assert_eq!((at[0], at[59]), (0.0, 100.0));
+            assert_eq!(at[1] < 60.0, motion > 0.0, "{at:?}");
+            assert!(at.is_sorted(), "{at:?}");
+        }
+    }
 }

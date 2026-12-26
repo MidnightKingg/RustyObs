@@ -1,25 +1,30 @@
 # Plan
 
-Umbercast is to have the usual layout and all the features of a streaming studio, and what others need plugins
-for: several platforms at once, one chat for all of them. Every line is new, and the name, the logo and the
-icons are Umbercast's own.
+Umbercast is to have all the features of a streaming studio, and what others need plugins for: several platforms at
+once, one chat for all of them. Every line is new, and the name, the logo, the icons, the layout and the look are
+Umbercast's own.
 
 `[x]` is built and tested, `[ ]` is not yet.
 
 ## 1. Layout
 
-- [x] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
-- [x] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
-- [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
+- [x] Menus: File, Edit, View, Panels, Profile, Scene Collection, Tools, Help
+- [x] Scenes as live pictures, the preview, one bar with the buttons under it, and panels around it: Sources, Sound,
+      Platforms, Transitions, Chat, Activity, Stats
+- [x] Panels go to any side, float, or stand behind each other as tabs; they can be resized, hidden and locked
+- [x] Layouts: Deck, Strip, Focus and the user's own. The bar has the buttons that the user wants, in their order
+- [x] Themes: eight, and the user's own with all colours, font, roundness, spacing and text size, as files to share
+- [x] Motion: smooth, faster, slower or off
+- [x] Every display: small, large, wide and upright ones, with any scale; the window comes back where it was
 - [x] A bar for the chosen source: Properties, Filters, Fit to Screen, and what is needed most of each kind: the list of
       games, windows, displays or cameras, volume, text, colour, play and pause; and why nothing is seen
-- [x] Status bar: how good the connections are, bitrate, dropped pictures with their share, LIVE and REC time, CPU, FPS
-- [x] Stats, full screen, always on top, scenes as a grid
+- [x] Status bar, for those who want it: how good the connections are, bitrate, dropped pictures with their share, LIVE and REC time, CPU, FPS
+- [x] Stats, full screen, always on top, scenes as a list
 - [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
 
 ## 2. Settings and dialogs
 
-- [x] Settings with General, Appearance, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
+- [x] Settings with General, Appearance, Layout, Stream, Output, Audio, Video, Hotkeys, Accessibility, Advanced, and
       OK, Cancel, Apply
 - [x] Properties, with a preview; Add Source with what there already is; Edit Transform
 - [x] Copy, paste and duplicate sources, filters and transforms; flip, rotate, order
@@ -54,7 +59,7 @@ icons are Umbercast's own.
 
 - [x] Game Capture: any game that fills a display, a chosen one, or the one in front at a hotkey. Windows takes the
       picture, nothing is put into the game
-- [x] Browser (alerts, overlays, chat), also as docks. A page gets no camera, saves nothing, opens nothing, and
+- [x] Browser (alerts, overlays, chat), also as panels. A page gets no camera, saves nothing, opens nothing, and
       its address is encrypted
 - [x] Media with video, sound and see-through WebM; image slide show
 - [x] Groups, scenes in scenes, text with outline and from a file, colour with opacity
@@ -64,11 +69,11 @@ icons are Umbercast's own.
 ## 7. Platforms
 
 - [x] Import of a whole OBS, the installed one or one in any folder: profiles with stream keys (encrypted at once),
-  scene collections, hotkeys, browser docks and the settings of the program. Each part can be left out, and what is
+  scene collections, hotkeys, browser docks (as panels) and the settings of the program. Each part can be left out, and what is
   different here is listed
 - [x] Log in to Twitch, YouTube and Kick instead of entering a key; the best server is found by itself
 - [x] One chat for all platforms with the mark of each, and a choice of where to write. Kick lets no program read
-  its chat: there it is only written to, and its own page fits in a dock
+  its chat: there it is only written to, and its own page fits in a panel
 - [x] One list of follows, subscriptions, gifts and raids
 - [x] What is kept is encrypted by Windows on this computer; nothing goes through a server of ours
 

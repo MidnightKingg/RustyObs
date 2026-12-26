@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use egui::{CornerRadius, DragValue, ScrollArea, Sense, Slider, Ui, vec2};
+use egui::{DragValue, ScrollArea, Sense, Slider, Ui, vec2};
 use rusty_core::project::{Id, Media, Slides, Source};
 use rusty_win::clock::SECOND;
 use rusty_win::player::{Order, Phase, Player};
@@ -87,7 +87,7 @@ impl Desk {
         field(ui, name, |ui| {
             ui.vertical(|ui| {
                 let (room, all) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::hover());
-                ui.painter().rect_filled(room, CornerRadius::same(4), tone().sunk);
+                ui.painter().rect_filled(room, look::corners(), tone().sunk);
                 if files.is_empty() {
                     hint(ui, room, "Click the + button below to choose files.");
                 }

@@ -1,6 +1,6 @@
 //! The filters of a source, a sound or a scene.
 
-use egui::{ComboBox, CornerRadius, Popup, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, pos2, vec2};
+use egui::{ComboBox, Popup, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, pos2, vec2};
 use rusty_core::filter::{Filter, Kind, Mask};
 use rusty_core::project::{Id, Input};
 
@@ -118,7 +118,7 @@ impl Desk {
         let of = sieves.of;
         let (seen, heard) = input.map_or((true, false), |i| (!i.source.is_sound(), i.source.is_heard()));
         let (list, tools) = with_tools(ui);
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         if filters.is_empty() {
             hint(ui, list, "There are no filters yet. Click the + button below to add one. They are done from the top down.");
         }
@@ -170,7 +170,7 @@ impl Desk {
         let chosen = sieves.chosen == Some(filter.id);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, &filter.name));
         if chosen || response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(rect, CornerRadius::same(3), if chosen { tone().select } else { tone().raised.gamma_multiply(0.6) });
+            ui.painter().rect_filled(rect, look::corners(), if chosen { tone().select } else { tone().raised.gamma_multiply(0.6) });
         }
         let words = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(rect.right() - 30.0, rect.bottom()));
         if self.naming.as_ref().is_some_and(|n| n.of == named) {
@@ -179,7 +179,7 @@ impl Desk {
             let trouble = self.studio.filter_trouble(&filter.kind).is_some();
             let faint = if chosen { tone().text } else { tone().dim };
             let ink = if trouble { tone().warn } else if filter.on { tone().text } else { faint.gamma_multiply(0.7) };
-            look::short_text(ui.painter(), words.left_center(), words.width(), &filter.name, egui::FontId::proportional(13.0), ink);
+            look::short_text(ui.painter(), words.left_center(), words.width(), &filter.name, look::plain(13.0), ink);
         }
         let eye = Rect::from_min_max(pos2(rect.right() - 27.0, rect.top() + 1.0), rect.max);
         ui.scope_builder(egui::UiBuilder::new().id_salt(filter.id).max_rect(eye), |ui| {

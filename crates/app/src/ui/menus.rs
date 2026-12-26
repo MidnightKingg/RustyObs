@@ -12,7 +12,7 @@ use super::docks::Dock;
 use super::settings::Sheet;
 use super::{Desk, Named, Purpose};
 use crate::library::{self, Shelf};
-use crate::look::{self, Icon};
+use crate::look;
 use crate::settings::{home, load_profile, load_scenes, new_scenes, parse_profile};
 use crate::stage::Shows;
 
@@ -62,12 +62,13 @@ fn item(ui: &mut Ui, can: bool, name: &str, keys: Option<(Modifiers, Key)>) -> b
 }
 
 impl Desk {
-    pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
+    /// Returns where it ends.
+    pub(super) fn menu_bar(&mut self, ui: &mut Ui) -> f32 {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| self.file_menu(ui));
             ui.menu_button("Edit", |ui| self.edit_menu(ui));
             ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Docks", |ui| self.docks_menu(ui));
+            ui.menu_button("Panels", |ui| self.panels_menu(ui));
             for shelf in [Shelf::Profiles, Shelf::Scenes] {
                 ui.menu_button(shelf.one(), |ui| self.shelf_menu(ui, shelf));
             }
@@ -92,12 +93,9 @@ impl Desk {
                     self.dialogs.about = true;
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of Umbercast", look::RUST).clicked() {
-                    self.accounts.browse(look::TIP);
-                }
-            });
-        });
+            ui.cursor().left()
+        })
+        .inner
     }
 
     fn file_menu(&mut self, ui: &mut Ui) {
@@ -176,36 +174,45 @@ impl Desk {
         ui.checkbox(&mut self.prefs.toolbar, "Source Toolbar");
         ui.checkbox(&mut self.prefs.source_icons, "Source Icons");
         ui.checkbox(&mut self.prefs.status_bar, "Status Bar");
-        ui.checkbox(&mut self.prefs.scene_grid, "Scenes as a Grid");
-        ui.separator();
-        self.dock_switch(ui, Dock::Stats);
+        ui.checkbox(&mut self.prefs.scene_grid, "Scenes as Pictures");
         ui.separator();
         for (what, shows) in [("Multiview", Shows::Multiview), ("Program", Shows::Program), ("Preview", Shows::Preview)] {
             self.projector_menu(ui, what, shows);
         }
     }
 
-    fn dock_switch(&mut self, ui: &mut Ui, dock: Dock) {
-        let name = self.prefs.layout.name(dock);
-        if let Some(place) = self.prefs.layout.place_mut(dock) {
-            ui.checkbox(&mut place.shown, name);
+    fn panel_switch(&mut self, ui: &mut Ui, dock: Dock) {
+        let mut shown = self.prefs.layout.places.iter().any(|p| p.dock == dock && p.shown);
+        if ui.checkbox(&mut shown, self.prefs.layout.name(dock)).changed() {
+            if shown { self.prefs.layout.show(dock) } else { self.prefs.layout.place_mut(dock).into_iter().for_each(|p| p.shown = false) }
         }
     }
 
-    fn docks_menu(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.prefs.layout.locked, "Lock Docks");
-        ui.checkbox(&mut self.prefs.layout.tall, "Full-Height Docks").on_hover_text("Those at the sides reach down to the bottom");
-        if ui.button("Reset Docks").clicked() {
-            self.prefs.layout.reset();
-        }
-        ui.separator();
+    fn panels_menu(&mut self, ui: &mut Ui) {
         for dock in self.prefs.layout.all() {
-            self.dock_switch(ui, dock);
+            self.panel_switch(ui, dock);
         }
-        ui.separator();
-        if ui.button("Custom Browser Docks").clicked() {
+        if ui.button("Web Page Panels…").clicked() {
             self.open_page_docks();
         }
+        ui.separator();
+        ui.menu_button("Layout", |ui| {
+            for one in self.prefs.all_layouts() {
+                if ui.radio(self.prefs.layout.name == one.name, &one.name).clicked() {
+                    self.prefs.layout.wear(&one);
+                }
+            }
+            ui.separator();
+            if ui.button("Save This Layout").clicked() {
+                self.prefs.keep_layout();
+            }
+            if ui.button("Customize…").clicked() {
+                self.settings_at(super::settings::Page::Layout);
+            }
+        });
+        ui.checkbox(&mut self.prefs.layout.tall, "Full-Height Sides").on_hover_text("The panels at the sides reach from the top to the bottom");
+        ui.checkbox(&mut self.prefs.layout.fade, "Fade What Floats").on_hover_text("Floating panels are hardly seen while the mouse is not in the window");
+        ui.checkbox(&mut self.prefs.layout.locked, "Lock Panels");
     }
 
     fn shelf_menu(&mut self, ui: &mut Ui, shelf: Shelf) {

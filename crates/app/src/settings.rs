@@ -17,14 +17,15 @@ use rusty_core::naming::{USUAL, file_name};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Settings as Encoding};
 use rusty_win::ffmpeg::Ffmpeg;
-use rusty_win::{ask, clock, secret};
+use rusty_win::{ask, clock, desk, secret};
 use serde::{Deserialize, Serialize};
 
 use crate::film::{Film, Take};
 use crate::library::{self, FIRST, Shelf};
+use crate::look::Theme;
 use crate::stage::Shows;
 use crate::stream::Goal;
-use crate::ui::Layout;
+use crate::ui::{Layout, Tool};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -386,8 +387,19 @@ pub struct Prefs {
     pub collection: String,
     /// How large the window was, and whether it was maximized.
     pub window: (u32, u32, bool),
+    /// Where it was, on all displays together.
+    pub place: Option<(i32, i32)>,
     pub layout: Layout,
+    /// Layouts that the user kept.
+    pub layouts: Vec<Layout>,
+    /// The name of the theme, and those that the user made.
     pub theme: String,
+    pub themes: Vec<Theme>,
+    /// How fast things move; nothing for as Windows is set.
+    pub motion: Option<Motion>,
+    /// Which look of the program these are for: a file from before there were several has none.
+    #[serde(default)]
+    pub design: u32,
     /// How large everything in the window is, in hundredths.
     pub zoom: u32,
     /// The window is left out of what displays show.
@@ -557,11 +569,14 @@ pub struct Colors {
 
 impl Default for Colors {
     fn default() -> Self {
-        Self { chosen: [0xFF, 0x32, 0x42], cropped: [0x46, 0xD1, 0x7B], over: [0x4C, 0x8D, 0xFF], quiet: [0x3F, 0xBF, 0x5F], loud: [0xE0, 0xC0, 0x3A], hot: [0xE5, 0x4B, 0x4B] }
+        Self { chosen: [0xE9, 0x81, 0x4F], cropped: [0x5D, 0xB8, 0x94], over: [0xEC, 0xE6, 0xD6], quiet: [0x4F, 0xA8, 0x85], loud: [0xF6, 0xAA, 0x44], hot: [0xE0, 0x3C, 0x52] }
     }
 }
 
 impl Colors {
+    /// As they were in the first version, and are in other programs.
+    pub const CLASSIC: Self = Self { chosen: [0xFF, 0x32, 0x42], cropped: [0x46, 0xD1, 0x7B], over: [0x4C, 0x8D, 0xFF], quiet: [0x3F, 0xBF, 0x5F], loud: [0xE0, 0xC0, 0x3A], hot: [0xE5, 0x4B, 0x4B] };
+    pub const NEON: Self = Self { chosen: [0xFF, 0x3D, 0xCB], cropped: [0x7C, 0xFF, 0x6B], over: [0x3D, 0xE8, 0xFF], quiet: [0x3D, 0xE8, 0xFF], loud: [0xB0, 0x7C, 0xFF], hot: [0xFF, 0x3D, 0xCB] };
     /// Also apart for those who do not tell red from green.
     pub const APART: Self = Self { chosen: [0xE6, 0x9F, 0x00], cropped: [0xCC, 0x79, 0xA7], over: [0x56, 0xB4, 0xE9], quiet: [0x2B, 0x8A, 0xD6], loud: [0xF0, 0xE4, 0x42], hot: [0xD5, 0x5E, 0x00] };
 }
@@ -613,15 +628,20 @@ impl Default for Prefs {
             profile: FIRST.into(),
             collection: FIRST.into(),
             window: (1280, 800, false),
+            place: None,
             layout: Layout::default(),
-            theme: crate::look::TONES[0].name.into(),
+            layouts: Vec::new(),
+            theme: Theme::default().name,
+            themes: Vec::new(),
+            motion: None,
+            design: DESIGN,
             zoom: 100,
             hidden: false,
             on_top: false,
             toolbar: true,
-            status_bar: true,
+            status_bar: false,
             source_icons: true,
-            scene_grid: false,
+            scene_grid: true,
             mixer_upright: true,
             snap: Snap::default(),
             studio: StudioMode::default(),
@@ -649,12 +669,106 @@ impl Default for Prefs {
     }
 }
 
+/// The smallest window.
+pub const SMALLEST: (u32, u32) = (480, 320);
+/// The look that this version has.
+const DESIGN: u32 = 1;
+
+/// How fast panels, buttons and pages get from one place or colour to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    Off,
+    Fast,
+    Normal,
+    Calm,
+}
+
+impl Motion {
+    pub const ALL: [(Self, &str); 4] = [(Self::Off, "Off"), (Self::Fast, "Fast"), (Self::Normal, "Normal"), (Self::Calm, "Calm")];
+
+    /// How long a small change takes.
+    pub fn seconds(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Fast => 0.09,
+            Self::Normal => 0.16,
+            Self::Calm => 0.3,
+        }
+    }
+}
+
+/// A name that none of the others has: "Mine", "Mine 2" and so on.
+pub fn another(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}")));
+    names.into_iter().find(|n| !taken(n)).unwrap_or_default()
+}
+
 impl Prefs {
+    /// What the user chose here counts, whatever Windows is set to. Until then, Windows is asked.
+    pub fn motion(&self) -> Motion {
+        self.motion.unwrap_or_else(|| if desk::animations() { Motion::Normal } else { Motion::Off })
+    }
+
+    /// The theme that is chosen.
+    pub fn look(&self) -> Theme {
+        self.all_themes().into_iter().find(|t| t.name == self.theme).unwrap_or_default()
+    }
+
+    /// The user's own come first.
+    pub fn all_themes(&self) -> Vec<Theme> {
+        self.themes.iter().cloned().chain(Theme::all()).collect()
+    }
+
+    /// Adds a theme, under a name of its own, and puts it on.
+    pub fn add_theme(&mut self, mut theme: Theme) {
+        let name = if theme.name.trim().is_empty() { "Theme" } else { theme.name.trim() };
+        theme.name = another(name, |name| self.all_themes().iter().any(|t| t.name == name));
+        self.theme.clone_from(&theme.name);
+        self.themes.push(theme);
+    }
+
+    /// The theme that is on, to be changed. One that comes with the program stays as it is: a copy is changed.
+    pub fn own_theme(&mut self) -> &mut Theme {
+        let at = self.themes.iter().position(|t| t.name == self.theme).unwrap_or_else(|| {
+            let theme = self.look();
+            self.add_theme(Theme { name: format!("My {}", theme.name), ..theme });
+            self.themes.len() - 1
+        });
+        &mut self.themes[at]
+    }
+
+    pub fn all_layouts(&self) -> Vec<Layout> {
+        Layout::ready().into_iter().chain(self.layouts.iter().cloned()).collect()
+    }
+
+    /// Keeps the layout as it is now, under a name of its own.
+    pub fn keep_layout(&mut self) {
+        self.layout.name = another("My Layout", |name| self.all_layouts().iter().any(|l| l.name == name));
+        self.layouts.push(self.layout.clone());
+    }
+
+    /// Those of a version that looked different get the new look. How their panels were is kept.
+    fn renewed(mut self) -> Self {
+        if self.design < DESIGN {
+            self.design = DESIGN;
+            self.layouts.push(Layout { name: "Before the new look".into(), tools: Tool::ALL.to_vec(), ..self.layout.clone() });
+            self.layout.wear(&Layout::default());
+            (self.status_bar, self.scene_grid) = (false, true);
+            if self.colors == Colors::CLASSIC {
+                self.colors = Colors::default();
+            }
+        }
+        self
+    }
+
     /// Makes what was edited by hand right.
     pub fn mended(mut self) -> Self {
-        self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
+        self.window = (self.window.0.clamp(SMALLEST.0, 8192), self.window.1.clamp(SMALLEST.1, 8192), self.window.2);
         self.zoom = self.zoom.clamp(75, 200);
         self.layout = self.layout.mended();
+        self.layouts = self.layouts.into_iter().map(Layout::mended).collect();
+        self.themes = self.themes.into_iter().map(Theme::mended).collect();
         self.live_delay.seconds = self.live_delay.seconds.clamp(LEAST_DELAY, MOST_DELAY);
         self.snap.reach = if self.snap.reach.is_finite() { self.snap.reach.clamp(1.0, 50.0) } else { 8.0 };
         for name in [&mut self.profile, &mut self.collection] {
@@ -921,7 +1035,7 @@ fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<St
 
 /// What was saved the last time, or what a new user begins with.
 pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Prefs, Project, Settings), String> {
-    let prefs = read(&prefs_file(home), |bytes| serde_json::from_slice::<Prefs>(bytes).ok(), trouble)?.unwrap_or_default().mended();
+    let prefs = read(&prefs_file(home), |bytes| serde_json::from_slice::<Prefs>(bytes).ok(), trouble)?.unwrap_or_default().mended().renewed();
     let project = load_scenes(home, &prefs.collection, trouble)?;
     let settings = load_profile(home, &prefs.profile, trouble)?;
     Ok((prefs, project, settings))
@@ -1064,6 +1178,7 @@ mod tests {
     use rusty_win::encode::Maker;
 
     use super::*;
+    use crate::ui::{Area, Dock};
 
     #[test]
     fn what_is_saved_is_loaded_and_holds_no_key() {
@@ -1201,6 +1316,34 @@ mod tests {
         assert_eq!(take_over(&home), Ok(()));
         assert!(old.join("rustyobs.json").exists() && load(&home, &mut Vec::new()).unwrap().0.profile == "Fast");
         fs::remove_dir_all(all).unwrap();
+    }
+
+    #[test]
+    fn who_comes_from_the_first_version_gets_the_new_look_once_and_loses_nothing() {
+        let home = std::env::temp_dir().join(format!("umbercast-new-look-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let place = |dock: &str, area: &str, shown: bool| format!(r#"{{"dock":{dock},"area":"{area}","share":1.0,"shown":{shown}}}"#);
+        let places = [place(r#""sources""#, "left", true), place(r#""controls""#, "bottom", true), place(r#""chat""#, "right", true), place(r#"{"page":1}"#, "right", true)].join(",");
+        let colors = serde_json::to_string(&Colors::CLASSIC).unwrap();
+        // As version 1.0.0 wrote it, with a window that is smaller than it could be then.
+        let old = format!(r#"{{"profile":"Fast","window":[700,500,true],"theme":"Dark","status_bar":true,"scene_grid":false,"zoom":125,"colors":{colors},
+            "layout":{{"places":[{places}],"left":300.0,"right":280.0,"bottom":236.0,"locked":true,"tall":false,"pages":[{{"id":1,"name":"Alerts","sealed":"abc"}}]}}}}"#);
+        fs::write(prefs_file(&home), old).unwrap();
+        let mut trouble = Vec::new();
+        let (prefs, project, settings) = load(&home, &mut trouble).unwrap();
+        assert!(trouble.is_empty(), "{trouble:?}");
+        assert_eq!((prefs.profile.as_str(), prefs.window, prefs.zoom), ("Fast", (700, 500, true), 125));
+        assert_eq!((prefs.look(), prefs.colors, prefs.status_bar, prefs.scene_grid), (Theme::default(), Colors::default(), false, true));
+        // The new layout, with what was open besides, and the page of the user's.
+        assert_eq!((prefs.layout.name.as_str(), prefs.layout.pages.len(), prefs.layout.pages[0].sealed.as_str()), ("Deck", 1, "abc"));
+        let shown = |layout: &Layout, dock: Dock| layout.places.iter().any(|p| p.dock == dock && p.shown);
+        assert!(shown(&prefs.layout, Dock::Chat) && shown(&prefs.layout, Dock::Page(1)) && !shown(&prefs.layout, Dock::Stats));
+        // The old one can be put on again.
+        let [before] = prefs.layouts.as_slice() else { panic!("{:?}", prefs.layouts) };
+        assert_eq!((before.name.as_str(), before.left, before.places[0].dock, before.places[0].area), ("Before the new look", 300.0, Dock::Sources, Area::Left));
+        Saver::new(home.clone()).save(&prefs, &project, &settings);
+        assert_eq!(load(&home, &mut Vec::new()).unwrap().0, prefs, "only once");
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

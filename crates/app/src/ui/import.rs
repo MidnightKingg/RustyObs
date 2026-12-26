@@ -140,7 +140,7 @@ impl Desk {
                 ui.indent("keys", |ui| ui.label(quiet("Windows encrypts them at once.")));
             }
             if found.program.is_some() {
-                ui.checkbox(program, "Settings of the program").on_hover_text("The preview, Studio Mode, what is asked before a stream, your browser docks and the like. ");
+                ui.checkbox(program, "Settings of the program").on_hover_text("The preview, Studio Mode, what is asked before a stream, your browser docks, which are panels here, and the like. ");
                 ui.indent("program", |ui| ui.label(quiet("They replace yours.")));
             }
             ui.add_space(4.0);

@@ -142,7 +142,7 @@ impl Desk {
             let high = (rect.height() * 0.1).clamp(14.0, 26.0);
             let bar = rect.with_min_y(rect.bottom() - high);
             ui.painter().rect_filled(bar, CornerRadius::ZERO, egui::Color32::from_black_alpha(150));
-            look::short_text(ui.painter(), pos2(bar.left() + 8.0, bar.center().y), bar.width() - 16.0, name, egui::FontId::proportional(high * 0.62), egui::Color32::WHITE);
+            look::short_text(ui.painter(), pos2(bar.left() + 8.0, bar.center().y), bar.width() - 16.0, name, look::plain(high * 0.62), egui::Color32::WHITE);
             if let Some(line) = line {
                 ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0, line), egui::StrokeKind::Outside);
             }

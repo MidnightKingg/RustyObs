@@ -1,7 +1,7 @@
 //! The docks with the chat of all platforms and with what happens at them, and how accounts are connected.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Button, Color32, CornerRadius, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use egui::{Button, Color32, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use rusty_win::secret;
 
 use super::docks::{Dock, hint, with_tools};
@@ -76,12 +76,12 @@ fn message(ui: &mut Ui, message: &Message) {
         let mut add = |text: &str, font: egui::FontId, color: Color32| job.append(text, 0.0, TextFormat { font_id: font, color, ..Default::default() });
         if !message.failed {
             if !message.role.is_empty() {
-                add(&format!("{} ", message.role), egui::FontId::proportional(11.0), t.dim);
+                add(&format!("{} ", message.role), look::plain(11.0), t.dim);
             }
             add(&message.name, look::strong(13.0), look::name_color(message.color, &message.name, t.sunk));
-            add(": ", egui::FontId::proportional(13.0), t.dim);
+            add(": ", look::plain(13.0), t.dim);
         }
-        add(&message.text, egui::FontId::proportional(13.0), if message.failed { t.warn } else { t.text });
+        add(&message.text, look::plain(13.0), if message.failed { t.warn } else { t.text });
         ui.add(Label::new(job).wrap()).on_hover_text(format!("{}, {}", message.platform.name(), message.time));
     });
 }
@@ -120,7 +120,7 @@ impl Desk {
         let (mut list, tools) = with_tools(ui);
         if connected.is_empty() {
             list.max.y = tools.max.y;
-            ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+            ui.painter().rect_filled(list, look::corners(), tone().sunk);
             return self.unconnected(ui, list, "The chats of Twitch, YouTube and Kick together, once your accounts are connected.");
         }
         let troubles: Vec<(Platform, String)> = connected.iter().filter_map(|p| Some((*p, self.chat.said().troubles.get(p)?.clone()))).collect();
@@ -141,7 +141,7 @@ impl Desk {
         if kick || !troubles.is_empty() {
             list.max.y = (top.inner - 4.0).max(list.min.y);
         }
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         if self.chat.said().messages.is_empty() {
             hint(ui, list, "Nothing was written yet.");
         }
@@ -206,7 +206,7 @@ impl Desk {
     pub(super) fn activity_dock(&mut self, ui: &mut Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         let list = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         let connected = self.connected();
         if connected.is_empty() {
             return self.unconnected(ui, list, "Who follows, subscribes, cheers or raids, once your accounts are connected.");
@@ -225,7 +225,7 @@ impl Desk {
                         let (mark, _) = ui.allocate_exact_size(vec2(15.0, 18.0), Sense::hover());
                         look::platform_mark(ui.painter(), mark, one.platform, 1.0);
                         let mut job = LayoutJob::default();
-                        for (text, font, color) in [(&one.time, look::numbers(11.0), tone().dim), (&one.name, look::strong(13.0), tone().text), (&one.what, egui::FontId::proportional(13.0), tone().text)] {
+                        for (text, font, color) in [(&one.time, look::numbers(11.0), tone().dim), (&one.name, look::strong(13.0), tone().text), (&one.what, look::plain(13.0), tone().text)] {
                             let space = if job.is_empty() { 0.0 } else { 5.0 };
                             job.append(text, space, TextFormat { font_id: font, color, ..Default::default() });
                         }

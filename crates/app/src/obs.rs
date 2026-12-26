@@ -15,7 +15,6 @@ use rusty_core::{Codec, Container, Effort, TRACKS};
 use rusty_win::secret;
 use serde_json::Value;
 
-use crate::look::TONES;
 use crate::settings::{By, Coding, Colors, Decay, Platform, Prefs, Settings, Split, Way, When};
 
 /// Something of OBS that can be brought along.
@@ -355,9 +354,7 @@ pub fn program(ini: &Ini, prefs: &mut Prefs) {
     prefs.on_top = window("AlwaysOnTop", false);
     prefs.hidden = window("HideOBSWindowsFromCapture", false);
     prefs.toolbar = window("ShowContextToolbars", true);
-    prefs.status_bar = window("ShowStatusBar", true);
     prefs.source_icons = window("ShowSourceIcons", true);
-    prefs.scene_grid = window("gridMode", false);
     prefs.mixer_upright = window("VerticalVolumeControl", window("VerticalVolControl", true));
     prefs.ask_start_stream = window("WarnBeforeStartingStream", false);
     prefs.ask_stop_stream = window("WarnBeforeStoppingStream", false);
@@ -378,19 +375,19 @@ pub fn program(ini: &Ini, prefs: &mut Prefs) {
     prefs.studio.stacked = window("StudioPortraitLayout", false);
     prefs.studio.names = window("StudioModeLabels", true);
     prefs.layout.locked = window("DocksLocked", false);
-    prefs.layout.tall = window("SideDocks", true);
     prefs.zoom = ini.whole("Appearance", "FontScale", 10) * 10;
     prefs.hotkeys = match ini.word("General", "HotkeyFocusType") {
         "DisableHotkeysInFocus" => When::Behind,
         "DisableHotkeysOutOfFocus" => When::InFront,
         _ => When::Always,
     };
-    if let Some(tone) = TONES.iter().find(|tone| ini.word("Appearance", "Theme").contains(tone.name)) {
-        prefs.theme = tone.name.into();
+    // How the window is arranged is Umbercast's own. Only who likes it light should not be left in the dark.
+    if ini.word("Appearance", "Theme").contains("Light") {
+        prefs.theme = "Light".into();
     }
     if ini.yes("Accessibility", "OverrideColors", false) {
         let color = |name: &str, usual: [u8; 3]| ini.get("Accessibility", name).and_then(|n| n.parse::<u32>().ok()).map_or(usual, |n| { let [r, g, b, _] = n.to_le_bytes(); [r, g, b] });
-        let usual = Colors::default();
+        let usual = Colors::CLASSIC;
         prefs.colors = Colors {
             chosen: color("SelectRed", usual.chosen),
             cropped: color("SelectGreen", usual.cropped),

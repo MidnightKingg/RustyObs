@@ -13,7 +13,7 @@ use super::dialogs::{answers, leaves, window};
 use super::pages::Typed;
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
-use crate::look::tone;
+use crate::look::{self, tone};
 use crate::sources::read;
 
 pub(super) struct Properties {
@@ -65,13 +65,18 @@ impl Desk {
             let tall = ui.ctx().content_rect().height();
             // In a low window, the settings are more important than the picture.
             let seen = !source.is_sound() && tall > 560.0;
+            let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), if seen { 200.0 } else { 18.0 }), Sense::hover());
             if seen {
-                let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
                 self.input_picture(ui, &input, room);
                 ui.add_space(4.0);
             }
+            // It comes and goes by itself, so it has room where nothing has to move for it: the user may be about to click.
             if let Some(why) = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()) {
-                ui.add(egui::Label::new(RichText::new(why).color(tone().warn)).wrap());
+                let words = ui.painter().layout(why.clone(), look::plain(13.0), tone().warn, room.width() - 16.0);
+                let ground = if seen { room.with_min_y((room.bottom() - words.size().y - 10.0).max(room.top())) } else { room };
+                ui.painter().rect_filled(ground, look::corners(), tone().panel);
+                let label = egui::Label::new(RichText::new(why).font(look::plain(13.0)).color(tone().warn));
+                ui.new_child(egui::UiBuilder::new().max_rect(if seen { ground.shrink2(vec2(8.0, 5.0)) } else { room })).add(if seen { label.wrap() } else { label.truncate() });
             }
             // As high as it can be at once: without `min_scrolled_height`, it would grow a little with every frame.
             let high = (tall - if seen { 420.0 } else { 216.0 }).max(80.0);

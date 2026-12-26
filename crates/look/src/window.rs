@@ -73,7 +73,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new<E: From<egui_winit::accesskit_winit::Event> + Send>(events: &ActiveEventLoop, proxy: &EventLoopProxy<E>, gpu: &Gpu, look: WindowAttributes, theme: &str) -> std::result::Result<Self, String> {
+    pub fn new<E: From<egui_winit::accesskit_winit::Event> + Send>(events: &ActiveEventLoop, proxy: &EventLoopProxy<E>, gpu: &Gpu, look: WindowAttributes, (theme, motion): (&crate::Theme, f32)) -> std::result::Result<Self, String> {
         let icon = Icon::from_resource(1, None).ok();
         let window = events.create_window(look.with_visible(false).with_window_icon(icon)).map_err(|e| format!("The window cannot be opened: {e}"))?;
         let handle = match window.window_handle().map(|h| h.as_raw()) {
@@ -83,8 +83,7 @@ impl Pane {
         let size = window.inner_size();
         let surface = Surface::new(gpu, handle, (size.width, size.height)).map_err(|e| no_card(&e))?;
         let ctx = egui::Context::default();
-        crate::letters(&ctx);
-        crate::dress(&ctx, theme);
+        crate::dress(&ctx, theme, motion);
         // The size is a setting, and Ctrl with plus and minus is not one.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let scale = window.scale_factor() as f32;

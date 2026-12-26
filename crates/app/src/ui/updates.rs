@@ -112,7 +112,7 @@ impl Desk {
             ui.label(format!("Umbercast {} is ready for you. You have {}.", new.version, env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
             super::settings::heading(ui, "What's New");
-            egui::Frame::NONE.fill(crate::look::tone().sunk).corner_radius(4).inner_margin(10).show(ui, |ui| {
+            egui::Frame::NONE.fill(crate::look::tone().sunk).corner_radius(crate::look::corners()).inner_margin(10).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for (version, notes) in &new.news {

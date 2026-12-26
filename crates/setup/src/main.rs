@@ -50,7 +50,7 @@ impl App {
     fn open(&self, events: &ActiveEventLoop) -> Result<(Pane, Gpu, Brush), String> {
         let gpu = Gpu::new().map_err(|e| no_card(&e))?;
         let look = Window::default_attributes().with_title("Umbercast Setup").with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)).with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
-        let pane = Pane::new(events, &self.proxy, &gpu, look, "Dark")?;
+        let pane = Pane::new(events, &self.proxy, &gpu, look, (&rusty_look::Theme::default(), if rusty_win::desk::animations() { 0.16 } else { 0.0 }))?;
         let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
         let later = self.proxy.clone();
         pane.ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));

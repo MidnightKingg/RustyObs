@@ -6,7 +6,7 @@ use rusty_core::project::{Input, LOUDEST, Monitor};
 
 use super::audio::Sounds;
 use super::canvas::ink;
-use super::docks::{hint, with_tools};
+use super::docks::hint;
 use super::{Desk, Named};
 use crate::look::{self, Icon, tone};
 use crate::settings::Colors;
@@ -61,8 +61,8 @@ impl Desk {
         for input in &sounds {
             self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed, self.prefs.decay.speed() * passed);
         }
-        let (list, tools) = with_tools(ui);
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        let (list, tools) = self.beside_title(ui, 2);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         if sounds.is_empty() {
             hint(ui, list, "Nothing is heard in this scene. Sounds for all scenes are in Settings under Audio.");
         }
@@ -76,7 +76,7 @@ impl Desk {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| sounds.iter().for_each(|input| self.lying(ui, input)));
             }
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        Self::tools(ui, tools, |ui| {
             if look::icon_button(ui, Icon::Settings, "Advanced Audio Properties").clicked() {
                 self.dialogs.sounds = Some(Sounds::default());
             }
@@ -84,8 +84,7 @@ impl Desk {
             Popup::menu(&more).show(|ui| {
                 ui.checkbox(&mut self.prefs.mixer_upright, "Vertical Layout");
                 if ui.button("Audio Settings").clicked() {
-                    self.open_settings();
-                    self.dialogs.sheet.iter_mut().for_each(|s| s.page = super::settings::Page::Audio);
+                    self.settings_at(super::settings::Page::Audio);
                 }
             });
         });
@@ -94,7 +93,7 @@ impl Desk {
     /// A channel as high as the dock: name, level, handle, and buttons, from above.
     fn upright(&mut self, ui: &mut Ui, input: &Input) {
         let (rect, _) = ui.allocate_exact_size(vec2(WIDE, ui.available_height().max(120.0)), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
+        ui.painter().rect_filled(rect, look::corners(), tone().panel);
         let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(input.id).max_rect(rect.shrink(5.0)).layout(egui::Layout::top_down(egui::Align::Center)));
         inside.spacing_mut().item_spacing.y = 2.0;
         self.sound_name(&mut inside, input, WIDE - 10.0);
@@ -118,7 +117,7 @@ impl Desk {
 
     fn lying(&mut self, ui: &mut Ui, input: &Input) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
+        ui.painter().rect_filled(rect, look::corners(), tone().panel);
         let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(input.id).max_rect(rect.shrink2(vec2(8.0, 3.0))));
         let room = inside.max_rect();
         inside.horizontal(|ui| {
@@ -144,7 +143,7 @@ impl Desk {
         let monitor = || self.studio.mixer.monitor_trouble().filter(|_| input.audio.monitor != Monitor::Off).map(|why| format!("It cannot be monitored: {why}"));
         let trouble = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()).cloned().or_else(monitor);
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
-        look::short_text(ui.painter(), rect.left_center(), rect.width(), &input.name, egui::FontId::proportional(13.0), if trouble.is_some() { tone().warn } else { tone().text });
+        look::short_text(ui.painter(), rect.left_center(), rect.width(), &input.name, look::plain(13.0), if trouble.is_some() { tone().warn } else { tone().text });
         if response.double_clicked() {
             self.rename(Named::Sound(input.id), &input.name);
         }
@@ -274,8 +273,8 @@ fn fader(ui: &mut Ui, room: Rect, db: &mut f32, muted: bool, name: &str, upright
     painter.rect_filled(below, CornerRadius::same(2), if muted { tone().dim } else { tone().select });
     let hot = response.hovered() || response.dragged() || response.has_focus();
     let handle = if upright { Rect::from_center_size(pos2(track.center().x, at), vec2(22.0, 11.0)) } else { Rect::from_center_size(pos2(at, track.center().y), vec2(11.0, 20.0)) };
-    painter.rect_filled(handle.expand(1.0), CornerRadius::same(4), tone().sunk);
-    painter.rect_filled(handle, CornerRadius::same(3), if hot { tone().text } else { tone().dim });
+    painter.rect_filled(handle.expand(1.0), look::corners(), tone().sunk);
+    painter.rect_filled(handle, look::corners(), if hot { tone().text } else { tone().dim });
     response.on_hover_cursor(if upright { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
     moved
 }

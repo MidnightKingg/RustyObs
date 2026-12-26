@@ -1,6 +1,6 @@
 # How Umbercast is made
 
-A streaming and recording studio for Windows, written from scratch in Rust: scenes, sources, a mixer, outputs, docks.
+A streaming and recording studio for Windows, written from scratch in Rust: scenes, sources, a mixer, outputs, panels.
 It shares no code with other studios.
 
 ## Rules
@@ -53,19 +53,32 @@ not drawn.
 
 ## Look
 
-The layout, the names and the places of things are the usual ones, so that nobody has to look for them. The name, the
-logo, the icons and the colours are Umbercast's own. Four themes are in `crates/look`: Dark, Black, Light, and
-Enamel, the green-grey paint of old studio equipment with iron that glows where something is running.
+The window is a deck: scenes as live pictures at one side, what is on air in the middle, and one bar with the buttons
+under it. All else is in panels around it. The names in the menus and settings are the usual ones, so that nobody has
+to learn them anew; how it looks and where things are is Umbercast's own: the dark green enamel of old studio
+equipment, cream letters, and the rust of the mark where something is chosen.
 
-| In Dark | Colour | Used for |
+| In Umbercast | Colour | Used for |
 |---|---|---|
-| Window | `#1A1C23` | between the docks, and around the canvas |
-| Panel | `#262932` | docks and dialogs |
-| Raised | `#3B3F4C` | buttons |
-| Sunk | `#17191F` | lists and fields |
-| Select | `#2C52C2` | what is chosen, and the main button |
-| Live | `#CB2A44` | live, recording, sound that is cut off |
-| Warn | `#F2B134` | what to look out for |
-| Good | `#2E9E55` | in order |
+| Window | `#141B1A` | between the panels, and around the canvas |
+| Panels | `#1F2A28` | panels and dialogs |
+| Buttons | `#2C3B38` | buttons |
+| Lists and Fields | `#172120` | lists and fields |
+| Accent | `#A9461F` | what is chosen, and the main button |
+| Outlines | `#E9814F` | around what is chosen or has the focus |
+| On Air | `#D02F49` | live, recording, sound that is cut off |
+| Warnings | `#F6AA44` | what to look out for |
+| All Is Well | `#4FA885` | in order |
+
+- **Themes** are in `crates/look`: twelve colours, a font, and how round, wide and large things are. Eight come with the
+  program. A change to one of them makes a copy, which is the user's. A test checks that all of them can be read.
+- **Layouts** are in `crates/app/src/ui/docks.rs`: where each panel is, and what the bar has. `Layout::split` works out the
+  room of each, and nothing else does. In an upright window, what is at the sides is below the picture.
+- **Motion** says where something went or that it changed, and nothing else moves. It takes 0.16 s and is quick at
+  first; the user makes it faster, slower, or turns it off. Until they choose, Windows is asked. All of it is `eased`,
+  `glide` and `arrived` in `crates/look`, and the way of the panels in `docks.rs`.
+- **Nothing moves by itself under the mouse.** What comes and goes, as why a source shows nothing, has its room before.
+- **Every display.** The window fits from 480 by 320 points on, comes back on the display where it was, and is never
+  larger than that. A test goes through ten kinds of them.
 
 Type is Segoe UI, as in the user's other programs; Barlow stands in where it is missing.

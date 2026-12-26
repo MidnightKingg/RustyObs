@@ -2218,6 +2218,8 @@ dependencies = [
  "egui-winit",
  "rusty-core",
  "rusty-win",
+ "serde",
+ "serde_json",
  "winit",
 ]
 
@@ -2243,23 +2245,6 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
-]
-
-[[package]]
-name = "umbercast"
-version = "1.0.0"
-dependencies = [
- "bytemuck",
- "egui",
- "egui-winit",
- "native-tls",
- "rusty-core",
- "rusty-look",
- "rusty-win",
- "serde",
- "serde_json",
- "winit",
- "winresource",
 ]
 
 [[package]]
@@ -2744,6 +2729,23 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "umbercast"
+version = "1.0.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-winit",
+ "native-tls",
+ "rusty-core",
+ "rusty-look",
+ "rusty-win",
+ "serde",
+ "serde_json",
+ "winit",
+ "winresource",
 ]
 
 [[package]]

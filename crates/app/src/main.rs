@@ -106,8 +106,8 @@ impl Open {
         let (begin, (w, h, maximized)) = (desk::begin(), saved.0.window);
         let gpu = Gpu::new().map_err(|e| no_card(&e))?;
         log.say(&gpu.name());
-        let look = Window::default_attributes().with_title(TITLE).with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(900, 600)).with_maximized(maximized).with_active(begin == Begin::InFront);
-        let main = Pane::new(events, proxy, &gpu, look, &saved.0.theme)?;
+        let look = Window::default_attributes().with_title(TITLE).with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::<u32>::from(settings::SMALLEST)).with_active(begin == Begin::InFront);
+        let main = Pane::new(events, proxy, &gpu, look, (&saved.0.look(), saved.0.motion().seconds()))?;
         let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
         let later = proxy.clone();
         main.ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
@@ -134,6 +134,11 @@ impl Open {
             _ = end.send_event(Event::End);
             power::go_on(Duration::from_secs(20), || OVER.load(Ordering::Relaxed));
         });
+        // On the display where it was, or on another one if that is gone.
+        desk::settle(main.handle, desk.prefs.place);
+        if maximized {
+            main.window.set_maximized(true);
+        }
         main.window.set_visible(true);
         if begin == Begin::Minimized {
             main.window.set_minimized(true);
@@ -174,7 +179,7 @@ impl Open {
                 Some(_) => {}
                 None => {
                     let look = Window::default_attributes().with_title(self.desk.projector_title(projector)).with_inner_size(LogicalSize::new(960, 540)).with_min_inner_size(LogicalSize::new(160, 90)).with_fullscreen(full);
-                    match Pane::new(events, proxy, &self.gpu, look, &self.desk.prefs.theme) {
+                    match Pane::new(events, proxy, &self.gpu, look, (&self.desk.prefs.look(), self.desk.prefs.motion().seconds())) {
                         Ok(pane) => {
                             desk::hide_from_capture(pane.handle, self.desk.prefs.hidden);
                             desk::dress(pane.handle, [0; 3], [255; 3], true);
@@ -224,6 +229,9 @@ impl Open {
         let main = &self.main.window;
         let size: LogicalSize<u32> = main.inner_size().to_logical(main.scale_factor());
         let (maximized, seen) = (main.is_maximized(), self.main.seen());
+        if let Some(at) = main.outer_position().ok().filter(|_| seen && !self.desk.full_screen) {
+            self.desk.prefs.place = Some((at.x, at.y));
+        }
         let window = &mut self.desk.prefs.window;
         window.2 = maximized;
         if !maximized && seen && !self.desk.full_screen {

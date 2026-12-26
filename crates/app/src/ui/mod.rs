@@ -6,6 +6,7 @@ mod bar;
 mod camera;
 mod canvas;
 mod chat;
+mod deck;
 mod dialogs;
 mod docks;
 mod filters;
@@ -13,6 +14,7 @@ mod hotkeys;
 mod import;
 mod menus;
 mod logs;
+mod looks;
 mod news;
 mod outputs;
 mod pages;
@@ -70,7 +72,10 @@ const TOUCHED: u64 = 1 << 34;
 /// Added to the numbers of the projectors for what they show.
 const FULL: u64 = 1 << 35;
 
+pub use deck::Tool;
 pub use docks::Layout;
+#[cfg(test)]
+pub use docks::{Area, Dock};
 pub use projectors::Projector;
 
 /// What a file is asked for.
@@ -90,6 +95,8 @@ enum Purpose {
     Ffmpeg,
     Import(Shelf),
     Export(Shelf),
+    ImportTheme,
+    ExportTheme(look::Theme),
     /// The settings of an OBS.
     Obs,
 }
@@ -148,7 +155,7 @@ pub struct Desk {
     unsized_yet: std::collections::HashSet<Id>,
     /// The web pages in docks, with the addresses they were opened with, and where they are now.
     docked: HashMap<u32, (String, rusty_win::page::Page)>,
-    page_rooms: Vec<(u32, egui::Rect)>,
+    page_rooms: Vec<(u32, egui::Rect, egui::LayerId)>,
     copied: Option<(Layer, Input)>,
     copied_filters: Vec<Filter>,
     /// What viewers see.
@@ -215,8 +222,11 @@ pub struct Desk {
     ending: Vec<std::thread::JoinHandle<acts::Said>>,
     view: View,
     closed: bool,
-    /// The theme that is on.
-    dressed: String,
+    /// The theme that is on, and how long things take to move.
+    dressed: Option<(look::Theme, f32)>,
+    slide: docks::Slide,
+    /// Beside the name of the panel that is drawn: the room for its buttons.
+    head: egui::Rect,
 }
 
 impl Desk {
@@ -303,7 +313,9 @@ impl Desk {
             ending: Vec::new(),
             view: View::default(),
             closed: false,
-            dressed: String::new(),
+            dressed: None,
+            slide: Default::default(),
+            head: egui::Rect::NOTHING,
         };
         this.open_projectors();
         this
@@ -359,13 +371,15 @@ impl Desk {
         }
         self.shortcuts(ui.ctx());
         (self.focused, self.pasting) = (false, false);
+        let gap = docks::gap() as i8;
         let bare = |x: i8, y: i8| Frame::new().fill(tone().window).inner_margin(Margin::symmetric(x, y));
-        Panel::top("menus").frame(bare(4, 2)).show_separator_line(false).show(ui, |ui| self.menu_bar(ui));
+        Panel::top("menus").frame(bare(gap, 0)).show_separator_line(false).exact_size(36.0).show(ui, |ui| self.header(ui));
         if self.prefs.status_bar {
-            Panel::bottom("status").frame(bare(8, 0)).show_separator_line(false).exact_size(24.0).show(ui, |ui| self.status_bar(ui));
+            Panel::bottom("status").frame(bare(gap, 0)).show_separator_line(false).exact_size(24.0).show(ui, |ui| self.status_bar(ui));
         }
         self.notices(ui);
-        egui::CentralPanel::default().frame(bare(4, 0)).show(ui, |ui| self.docks(ui));
+        let below = if self.prefs.status_bar { 0 } else { gap };
+        egui::CentralPanel::default().frame(Frame::new().fill(tone().window).inner_margin(Margin { left: gap, right: gap, top: 0, bottom: below })).show(ui, |ui| self.docks(ui));
         self.show_dialogs(ui);
         self.place_pages(ui.ctx());
         if let Some(naming) = &mut self.naming
@@ -388,13 +402,16 @@ impl Desk {
         self.follow_projectors();
     }
 
-    /// Puts on the theme and the size that are chosen.
+    /// Puts on the theme and the size that are chosen. While the settings are open, what is chosen there.
     fn dress(&mut self, ctx: &egui::Context) {
-        if self.dressed != self.prefs.theme {
-            self.dressed.clone_from(&self.prefs.theme);
-            look::dress(ctx, &self.dressed);
+        let prefs = self.dialogs.sheet.as_ref().map_or(&self.prefs, |s| &s.prefs);
+        let wanted = Some((prefs.look(), prefs.motion().seconds()));
+        if self.dressed != wanted {
+            self.dressed = wanted;
+            let Some((theme, motion)) = &self.dressed else { return };
+            look::dress(ctx, theme, *motion);
             let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-            desk::dress(self.window, rgb(tone().window), rgb(tone().text), ctx.global_style().visuals.dark_mode);
+            desk::dress(self.window, rgb(tone().window), rgb(tone().text), look::is_dark(tone().window));
         }
         ctx.set_zoom_factor(self.prefs.zoom as f32 / 100.0);
     }
@@ -671,7 +688,8 @@ impl Desk {
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
             Purpose::PageOf(_) => ask::What::File("Web Pages", pages::PAGES),
             Purpose::Import(Shelf::Scenes) => ask::What::File("Scene Collections and Overlay Packs", "*.json;*.lua"),
-            Purpose::Import(Shelf::Profiles) => ask::What::File(JSON.0, JSON.1),
+            Purpose::Import(Shelf::Profiles) | Purpose::ImportTheme => ask::What::File(JSON.0, JSON.1),
+            Purpose::ExportTheme(theme) => ask::What::Save(JSON.0, "json", crate::library::clean(&theme.name).unwrap_or_else(|| "Theme".into())),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
         };
         if self.asking.is_none() {
@@ -709,6 +727,8 @@ impl Desk {
             (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
+            (Some(Purpose::ImportTheme), Some(path)) => self.import_theme(&path),
+            (Some(Purpose::ExportTheme(theme)), Some(path)) => self.saver.write(path, &theme),
             (Some(Purpose::Obs), Some(path)) => self.look_for_obs(path),
             _ => {}
         }
@@ -793,7 +813,7 @@ fn context_menu(ui: &Ui, response: &Response) -> Popup<'static> {
 
 /// A line that has to be seen.
 fn strip(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    let frame = Frame::new().fill(tone().panel).stroke(egui::Stroke::new(1.0, tone().warn)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 5));
+    let frame = Frame::new().fill(tone().panel).stroke(egui::Stroke::new(1.0, tone().warn)).corner_radius(look::corners()).inner_margin(Margin::symmetric(10, 5));
     frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
@@ -807,14 +827,15 @@ fn quiet(text: impl Into<String>) -> RichText {
     RichText::new(text).text_style(egui::TextStyle::Small).color(tone().dim)
 }
 
-/// Where a picture of the window is drawn while there is none.
+/// One of the pictures of the window, or what is there while there is none.
 fn show_picture(ui: &Ui, rect: egui::Rect, id: u64, there: bool) {
-    if there {
-        let all = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter().image(TextureId::User(id), rect, all, egui::Color32::WHITE);
-    } else {
-        ui.painter().rect_filled(rect, 0, tone().sunk);
-    }
+    round_picture(ui, rect, id, there, CornerRadius::ZERO);
+}
+
+fn round_picture(ui: &Ui, rect: egui::Rect, id: u64, there: bool, corners: CornerRadius) {
+    let all = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let shape = egui::epaint::RectShape::filled(rect, corners, if there { egui::Color32::WHITE } else { tone().sunk });
+    ui.painter().add(if there { shape.with_texture(TextureId::User(id), all) } else { shape });
 }
 
 /// What there is to choose from. Looked up in the background: some devices take their time to answer.

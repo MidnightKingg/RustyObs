@@ -12,7 +12,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SPI_GETCLIENTAREAANIMATION, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -273,6 +273,47 @@ pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3], dark: bool) {
     }
 }
 
+/// Puts a window where it was the last time, `at` its corner. All of it is then on one of the displays that are
+/// there now, so on a smaller one it becomes smaller.
+pub fn settle(handle: isize, at: Option<(i32, i32)>) {
+    let window = HWND(handle as _);
+    let quietly = SWP_NOZORDER | SWP_NOACTIVATE;
+    if let Some((x, y)) = at {
+        // At first only there: with another display, it can get another scale, and with that another size.
+        _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | quietly) };
+    }
+    let mut now = RECT::default();
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetWindowRect(window, &mut now) }.is_err() || !unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool() {
+        return;
+    }
+    let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    let to = within(sides(now), sides(info.rcWork));
+    if to != sides(now) {
+        _ = unsafe { SetWindowPos(window, None, to[0], to[1], to[2] - to[0], to[3] - to[1], quietly) };
+    }
+}
+
+/// Moves something until it is in `room`, and makes it smaller if it has to be. Both are left, top, right and bottom.
+fn within(it: [i32; 4], room: [i32; 4]) -> [i32; 4] {
+    // Windows draws nothing in the outermost pixels of a window, except at the top.
+    const EDGE: i32 = 12;
+    let along = |n: usize, least: i32, most: i32| {
+        let size = (it[n + 2] - it[n]).min(most - least);
+        let from = it[n].clamp(least, most - size);
+        (from, from + size)
+    };
+    let ((left, right), (top, bottom)) = (along(0, room[0] - EDGE, room[2] + EDGE), along(1, room[1], room[3] + EDGE));
+    [left, top, right, bottom]
+}
+
+/// Whether the user wants things to move in windows: Windows' settings, Accessibility, Visual effects.
+pub fn animations() -> bool {
+    let mut on = BOOL::from(true);
+    _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    on.as_bool()
+}
+
 /// Leaves a window of Umbercast out of what is captured, or no longer does.
 pub fn hide_from_capture(handle: isize, hide: bool) {
     // Before Windows 10 2004 it stays in: nothing to be done about it.
@@ -354,6 +395,16 @@ pub fn bring_up(title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_comes_back_on_a_display_that_is_there() {
+        let (first, tall) = ([0, 0, 1920, 1032], [1920, -1393, 3020, 2375]);
+        assert_eq!(within([100, 100, 1380, 900], first), [100, 100, 1380, 900], "where it was");
+        assert_eq!(within([-8, 0, 960, 1040], first), [-8, 0, 960, 1040], "at the edge, as Windows puts it");
+        assert_eq!(within([2200, 500, 3480, 1300], first), [652, 244, 1932, 1044], "its display is gone");
+        assert_eq!(within([2000, -900, 3920, 300], tall), [1908, -900, 3032, 300], "it is not as wide");
+        assert_eq!(within([-5000, -5000, 5000, 5000], tall), [1908, -1393, 3032, 2387]);
+    }
 
     #[test]
     fn a_window_is_found_again_by_title_and_then_by_program() {

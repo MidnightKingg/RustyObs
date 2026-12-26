@@ -207,8 +207,8 @@ impl Setup {
             let button = if self.update { 0.0 } else { 96.0 };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - button, 26.0), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &folder));
-            ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
-            look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 16.0, &folder, egui::FontId::proportional(13.0), tone().text);
+            ui.painter().rect_filled(rect, look::corners(), tone().panel);
+            look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 16.0, &folder, look::plain(13.0), tone().text);
             response.on_hover_text(&folder);
             // One that is there already stays where it is: moved, the old one would be left over.
             if !self.update && ui.add_enabled_ui(self.picked.is_none(), |ui| look::wide_button(ui, ui.available_width(), "Change…", None)).inner.clicked() {
@@ -270,8 +270,7 @@ mod tests {
     impl Stand {
         fn new(places: &Places, job: Job) -> Self {
             let ctx = egui::Context::default();
-            look::letters(&ctx);
-            look::dress(&ctx, "Dark");
+            look::dress(&ctx, &look::Theme::default(), 0.0);
             ctx.enable_accesskit();
             let mut setup = Setup::new(places.clone(), job);
             setup.start = |program| {

@@ -1,16 +1,14 @@
-//! Streaming, recording and replays: the buttons, the platforms, and how it all is doing.
+//! Streaming, recording and replays: the platforms, and how it all is doing.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{CornerRadius, Popup, Rect, RichText, Sense, Ui, pos2, vec2};
-use rusty_core::keys::Act;
 use rusty_core::project::Size;
 use rusty_win::clock;
 use rusty_win::encode::Backend;
 
-use super::dialogs::Sure;
-use super::docks::{Dock, hint, with_tools};
+use super::docks::{Dock, hint};
 use super::logs::how;
 use super::settings::Page;
 use super::{Desk, quiet};
@@ -110,6 +108,18 @@ impl Line {
     }
 }
 
+/// All connections of a stream together.
+struct Connections {
+    worst: Line,
+    /// In kilobits a second.
+    rate: f32,
+    /// How many pictures were left out, and of how many.
+    lost: u64,
+    whole: u64,
+    /// How each of them is.
+    each: Vec<String>,
+}
+
 /// What the program takes, looked at once a second.
 #[derive(Default)]
 pub(super) struct Numbers {
@@ -143,138 +153,13 @@ fn goal(settings: &Settings, accounts: &Arc<Accounts>, to: &Destination, canvas:
 }
 
 impl Desk {
-    pub(super) fn controls(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let wide = ui.available_width();
-            let live = self.broadcast.is_some();
-            // How long viewers still have something to see.
-            let left = self.broadcast.as_ref().and_then(|b| Some(b.delay().saturating_sub(b.leaving?.elapsed())));
-            let text = match left {
-                Some(left) => format!("End Now ({} s left)", left.as_secs() + 1),
-                None => if live { "Stop Streaming" } else { "Start Streaming" }.into(),
-            };
-            if look::wide_button(ui, wide, &text, live.then_some(tone().live)).clicked() && self.once(1) {
-                match (live, self.prefs.ask_start_stream, self.prefs.ask_stop_stream && left.is_none()) {
-                    (false, true, _) => self.dialogs.sure = Some(Sure::StartStream),
-                    (true, _, true) => self.dialogs.sure = Some(Sure::StopStream),
-                    (false, ..) => self.go_live(),
-                    (true, ..) => self.leave_stream(),
-                }
-                self.done(1);
-            }
-            if self.prefs.live_delay.on {
-                self.delay_button(ui, wide);
-            }
-            let state = self.recording.as_ref().map(|r| (r.phase(), r.paused(), r.chapters));
-            let phase = state.map(|(phase, ..)| phase);
-            let (text, can) = match phase {
-                None => ("Start Recording", true),
-                Some(Phase::Starting) => ("Starting…", false),
-                Some(Phase::Stopping) => ("Stopping…", false),
-                Some(_) => ("Stop Recording", true),
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let more = match state {
-                    Some((Phase::On, _, chapters)) => 52.0 + if chapters { 26.0 } else { 0.0 },
-                    _ => 0.0,
-                };
-                // The words come first: without room beside them, the rest is below.
-                let beside = wide - more >= 104.0;
-                if ui.add_enabled_ui(can, |ui| look::wide_button(ui, if beside { wide - more } else { wide }, text, phase.map(|_| tone().live))).inner.clicked() && self.once(0) {
-                    match &self.recording {
-                        Some(_) if self.prefs.ask_stop_record => self.dialogs.sure = Some(Sure::StopRecording),
-                        Some(recording) => recording.stop(),
-                        None => self.record(),
-                    }
-                    self.done(0);
-                }
-                if more > 0.0 && !beside {
-                    ui.end_row();
-                    ui.add_space((wide - more) / 2.0);
-                }
-                let (Some(recording), Some((Phase::On, paused, chapters))) = (&self.recording, state) else { return };
-                let (icon, tip) = if paused { (Icon::Play, "Unpause Recording") } else { (Icon::Pause, "Pause Recording") };
-                if look::icon_toggle(ui, icon, tip, if paused { tone().warn } else { tone().dim }).clicked() {
-                    recording.pause(!paused);
-                }
-                let button = |ui: &mut Ui, icon, tip| ui.add_enabled_ui(!paused, |ui| look::icon_button(ui, icon, tip)).inner.clicked();
-                if button(ui, Icon::Split, "Split Recording File") {
-                    recording.split();
-                }
-                if chapters && button(ui, Icon::Mark, "Add Chapter Marker") {
-                    recording.mark();
-                }
-            });
-            if self.settings.replay.on || self.replay.is_some() {
-                self.replay_buttons(ui, wide);
-            }
-            let on = self.camera_on();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let text = if on { "Stop Virtual Camera" } else { "Start Virtual Camera" };
-                if look::wide_button(ui, wide - 26.0, text, on.then_some(tone().live)).clicked() && self.once(3) {
-                    if on { self.stop_camera() } else { self.start_camera() }
-                    self.done(3);
-                }
-                if look::icon_button(ui, Icon::Settings, "Configure Virtual Camera").clicked() {
-                    self.dialogs.camera = true;
-                }
-            });
-            let studio = self.prefs.studio.on;
-            if look::wide_button(ui, wide, "Studio Mode", studio.then_some(tone().select)).clicked() {
-                self.set_studio(!studio);
-            }
-            if look::wide_button(ui, wide, "Settings", None).clicked() {
-                self.open_settings();
-            }
-            if look::wide_button(ui, wide, "Exit", None).clicked() {
-                self.close();
-            }
-        });
-    }
-
-    /// Adds the delay of the plugin, or drops the one there is.
-    fn delay_button(&mut self, ui: &mut Ui, wide: f32) {
-        let (long, live) = (self.prefs.live_delay.long(), self.broadcast.as_ref().filter(|b| b.leaving.is_none()));
-        let act = if live.is_some_and(|b| !b.delay().is_zero()) { Act::DropDelay } else { Act::AddDelay };
-        let text = match live.map(|b| long.saturating_sub(b.kept())) {
-            Some(_) if act == Act::DropDelay => act.name().into(),
-            Some(left) if !left.is_zero() => format!("Delay ready in {} s", left.as_secs() + 1),
-            _ => format!("Add {} s Delay", long.as_secs()),
-        };
-        let lit = (act == Act::DropDelay).then_some(tone().select);
-        if ui.add_enabled_ui(self.can(act), |ui| look::wide_button(ui, wide, &text, lit)).inner.clicked() && self.once(4) {
-            self.act(act);
-            self.done(4);
-        }
-    }
-
-    fn replay_buttons(&mut self, ui: &mut Ui, wide: f32) {
-        let on = self.replay.is_some();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let text = if on { "Stop Replay Buffer" } else { "Start Replay Buffer" };
-            if look::wide_button(ui, if on { wide - 26.0 } else { wide }, text, on.then_some(tone().live)).clicked() && self.once(2) {
-                if on { self.stop_replay() } else { self.start_replay() }
-                self.done(2);
-            }
-            if let Some(replay) = self.replay.as_ref().filter(|_| on)
-                && look::icon_button(ui, Icon::Save, "Save Replay").clicked()
-            {
-                replay.save();
-            }
-        });
-    }
-
     /// It may have taken a moment until it was done: what was clicked meanwhile does not count either.
-    fn done(&mut self, button: usize) {
+    pub(super) fn done(&mut self, button: usize) {
         self.pressed[button] = Some(Instant::now());
     }
 
     /// Whether a press of one of these buttons counts.
-    fn once(&mut self, button: usize) -> bool {
+    pub(super) fn once(&mut self, button: usize) -> bool {
         let counts = self.pressed[button].is_none_or(|at| at.elapsed() > TWICE);
         if counts {
             self.pressed[button] = Some(Instant::now());
@@ -283,10 +168,10 @@ impl Desk {
     }
 
     pub(super) fn platforms(&mut self, ui: &mut Ui) {
-        let (list, tools) = with_tools(ui);
-        ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+        let (list, tools) = self.beside_title(ui, 2);
+        ui.painter().rect_filled(list, look::corners(), tone().sunk);
         if self.settings.destinations.is_empty() {
-            hint(ui, list, "Add the platforms you stream to with the + button below. All that are switched on go live at the same time.");
+            hint(ui, list, "Add the platforms you stream to with the + button. All that are switched on go live at the same time.");
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(3.0)), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -294,8 +179,7 @@ impl Desk {
                 (0..self.settings.destinations.len()).for_each(|at| self.destination(ui, at));
             });
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(tools).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        Self::tools(ui, tools, |ui| {
             let add = look::icon_button(ui, Icon::Add, "Add Platform");
             Popup::menu(&add).show(|ui| {
                 for platform in Platform::ALL {
@@ -312,15 +196,14 @@ impl Desk {
     }
 
     fn stream_settings(&mut self) {
-        self.open_settings();
-        self.dialogs.sheet.iter_mut().for_each(|s| s.page = Page::Stream);
+        self.settings_at(Page::Stream);
     }
 
     /// One platform: whether it is streamed to, and how that goes.
     fn destination(&mut self, ui: &mut Ui, at: usize) {
         let mut destination = self.settings.destinations[at].clone();
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(3), tone().panel);
+        ui.painter().rect_filled(rect, look::corners(), tone().panel);
         let title = destination.title().to_owned();
         let place = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(32.0, 18.0));
         // A child: what is drawn in it does not move what comes after.
@@ -348,7 +231,7 @@ impl Desk {
         painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
         let ink = if destination.on { tone().text } else { tone().dim };
         look::platform_mark(painter, Rect::from_center_size(pos2(rect.left() + 52.0, rect.center().y), vec2(16.0, 16.0)), destination.platform, if destination.on { 1.0 } else { 0.5 });
-        look::short_text(painter, pos2(rect.left() + 65.0, rect.center().y), right - rect.left() - 71.0, &title, egui::FontId::proportional(13.0), ink);
+        look::short_text(painter, pos2(rect.left() + 65.0, rect.center().y), right - rect.left() - 71.0, &title, look::plain(13.0), ink);
         if let Some(why) = why {
             response.on_hover_text(why);
         }
@@ -397,7 +280,65 @@ impl Desk {
         self.settings.destinations.iter().find(|d| d.id == id).map_or("Stream", |d| d.title())
     }
 
-    /// The line at the bottom of the window.
+    /// How the stream is on all platforms together; nothing while there is none.
+    fn connections(&self) -> Option<Connections> {
+        let broadcast = self.broadcast.as_ref()?;
+        let mut all = Connections { worst: Line::None, rate: self.paces.values().map(|p| p.rate).sum::<f32>() * 1000.0, lost: 0, whole: 0, each: Vec::new() };
+        for channel in &broadcast.channels {
+            let status = channel.status.lock().unwrap().clone();
+            let pace = self.paces.get(&channel.id);
+            let line = Line::of(&status, pace);
+            let how = if status.phase == Phase::Again { "reconnecting" } else if status.phase == Phase::On { line.says() } else { "not live" };
+            all.worst = all.worst.max(line);
+            (all.lost, all.whole) = (all.lost + status.lost, all.whole + status.lost + status.sent);
+            all.each.push(format!("{}: {how}, {:.0} kbps, {} dropped", self.name_of(channel.id), pace.map_or(0.0, |p| p.rate) * 1000.0, share(status.lost, status.lost + status.sent)));
+        }
+        Some(all)
+    }
+
+    /// The numbers in the bar with the buttons, and whether each is as it should be.
+    fn health_numbers(&self) -> Vec<(String, bool)> {
+        let slow = self.numbers.fps > 0.0 && self.numbers.fps < self.settings.fps as f32 * 0.95;
+        let mut all = vec![(format!("{:.0} FPS", self.numbers.fps), !slow), (format!("CPU {:.0}%", self.numbers.cpu), self.numbers.cpu < 90.0)];
+        all.extend(self.connections().map(|c| (format!("{:.0} kbps", c.rate), c.lost == 0)));
+        all
+    }
+
+    pub(super) fn health_width(&self, ui: &Ui) -> f32 {
+        // As wide as they get, so that nothing beside them moves with each second.
+        let widest = if self.broadcast.is_some() { "000 FPS  CPU 000%  000000 kbps" } else { "000 FPS  CPU 000%" };
+        ui.painter().layout_no_wrap(widest.into(), look::numbers(12.0), egui::Color32::WHITE).size().x + 28.0
+    }
+
+    /// How the computer and the connections manage, in the bar with the buttons. All of it is in words beside the mouse.
+    pub(super) fn health(&self, ui: &mut Ui, size: egui::Vec2, numbers: bool) {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let connections = self.connections();
+        let line = connections.as_ref().map_or(Line::None, |c| c.worst);
+        line.bars(&mut ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), vec2(17.0, 14.0)))));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, self.health_numbers().iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ")));
+        if numbers {
+            let mut left = rect.left() + 28.0;
+            for (text, well) in self.health_numbers() {
+                let words = ui.painter().layout_no_wrap(format!("{text}  "), look::numbers(12.0), if well { tone().dim } else { tone().warn });
+                let size = words.size();
+                ui.painter().galley(pos2(left, rect.center().y - size.y / 2.0), words, tone().dim);
+                left += size.x;
+            }
+        }
+        response.on_hover_ui(|ui| {
+            ui.label(format!("{:.2} of {} FPS, CPU {:.1}%", self.numbers.fps, self.settings.fps, self.numbers.cpu));
+            match &connections {
+                Some(all) => {
+                    ui.label(format!("Dropped frames: {}", share(all.lost, all.whole)));
+                    all.each.iter().for_each(|one| _ = ui.label(one));
+                }
+                None => _ = ui.label("The connection is measured while you stream"),
+            }
+        });
+    }
+
+    /// The line at the bottom of the window, for those who want every number.
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let record = self.recording.as_ref().map(|r| r.status.lock().unwrap().clone());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -414,21 +355,11 @@ impl Desk {
             let (long, delay) = self.broadcast.as_ref().map_or_else(Default::default, |b| (b.since.elapsed(), b.delay()));
             let later = if delay.is_zero() { String::new() } else { format!(" (Delay {} s)", delay.as_secs()) };
             part(ui, format!("LIVE: {}{later}", time(long)), lamp(self.broadcast.is_some()));
-            if let Some(broadcast) = &self.broadcast {
-                let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
-                let (lost, sent) = all.iter().fold((0, 0), |(lost, sent), (_, s)| (lost + s.lost, sent + s.sent));
-                part(ui, format!("Dropped Frames: {}", share(lost, lost + sent)), if lost > 0 { tone().warn } else { tone().text });
-                let each: Vec<(Line, String)> = all.iter().map(|(id, status)| {
-                    let pace = self.paces.get(id);
-                    let line = Line::of(status, pace);
-                    let how = if status.phase == Phase::Again { "reconnecting" } else if status.phase == Phase::On { line.says() } else { "not live" };
-                    (line, format!("{}: {how}, {:.0} kbps, {} dropped", self.name_of(*id), pace.map_or(0.0, |p| p.rate) * 1000.0, share(status.lost, status.lost + status.sent)))
-                }).collect();
-                let worst = each.iter().map(|(line, _)| *line).max().unwrap_or(Line::None);
-                let rate = ui.label(RichText::new(format!("{:.0} kbps", self.paces.values().map(|p| p.rate).sum::<f32>() * 1000.0)).font(look::numbers(12.0)).color(tone().text));
-                let bars = worst.bars(ui);
+            if let Some(all) = self.connections() {
+                part(ui, format!("Dropped Frames: {}", share(all.lost, all.whole)), if all.lost > 0 { tone().warn } else { tone().text });
+                let rate = ui.label(RichText::new(format!("{:.0} kbps", all.rate)).font(look::numbers(12.0)).color(tone().text));
                 // With several platforms: which of them it is.
-                (rate | bars).on_hover_text(each.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n"));
+                (rate | all.worst.bars(ui)).on_hover_text(all.each.join("\n"));
             } else {
                 Line::None.bars(ui).on_hover_text("The connection is measured while you stream");
             }
@@ -528,7 +459,7 @@ impl Desk {
         let backend = self.devices.backend_now();
         let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| goal(&self.settings, &self.accounts, d, self.project.canvas, &backend)).collect();
         if on.is_empty() {
-            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform, with your account or your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
+            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform, with your account or your stream key." } else { "Switch on where to stream to first, in the panel Platforms." });
             if self.settings.destinations.is_empty() {
                 self.stream_settings();
             }

@@ -4,6 +4,15 @@
 
 - A new name and a new logo: Umbercast. Your scenes, settings and log-ins come along, and the setup replaces the version
   before. In programs that use the virtual camera, choose "Umbercast Virtual Camera" once.
+- A new look that is Umbercast's own: scenes as live pictures, one bar with the buttons under the picture, and panels around
+  it. How your window was arranged before is kept: **Settings, Layout, "Before the new look"**.
+- Make it yours: eight themes, or your own colours, font, roundness, spacing and text size, which you can give to others.
+  Three layouts, or your own: panels go to any side, float, or stand behind each other as tabs, and you choose the
+  buttons of the bar.
+- Panels, buttons and pages move smoothly. In **Settings, Appearance, Motion** you make it faster, slower, or turn it off.
+- New settings: pages with icons, a search, and ready-made choices for quality, size and colours.
+- It fits every display: small, ultrawide and upright ones, with any scale, and it opens on the display where it was.
+- The window with the properties of a source no longer jumps when it says why nothing is seen.
 - Plugin Manager, in the menu Tools: extras that come with Umbercast, each off until you turn it on.
 - Live Delay, the first plugin: add a delay while you are live, against stream snipers, and drop it again to talk with
   your chat. The stream never stops. With a button, hotkeys and from a Stream Deck.

@@ -9,11 +9,11 @@
   <a href="https://streamelements.com/midnightkingg/tip"><img src="assets/tip.svg" alt="Leave a tip"></a>
 </p>
 
-![The Umbercast window: menus and the preview above; below it the docks for scenes, sources, the audio mixer, the platforms, scene transitions and controls](docs/window.png)
+![The Umbercast window: scenes as live pictures on the left, the preview in the middle with one bar of buttons and the sound under it, sources and platforms on the right](docs/window.png)
 
-Umbercast has scenes, sources, an audio mixer and docks, as you know them from streaming programs. It streams to
-Twitch, YouTube, Kick and others **at the same time** while it records, logs in to them so that you need no stream
-key, and shows their chats together in one dock.
+Umbercast has scenes, sources and an audio mixer, as you know them from streaming programs, in a window that you make
+your own. It streams to Twitch, YouTube, Kick and others **at the same time** while it records, logs in to them so that
+you need no stream key, and shows their chats together in one panel.
 
 > Umbercast is a program of its own, and every line of its code is new. It is not made by, connected to, or endorsed by
 > the OBS Project, whose name is only used here to say which files and programs Umbercast works with.
@@ -53,8 +53,8 @@ matters, and please [tell what does not work](https://github.com/MidnightKingg/U
 ## Use it
 
 1. Open **Settings, Stream**, add your platforms, and choose **Connect Account** or **Use Stream Key**.
-2. Add what you want to show with the plus in the **Sources** dock.
-3. Press **Start Streaming** or **Start Recording** in **Controls**. Recordings are kept in `Videos\Umbercast`.
+2. Add what you want to show with the plus in the panel **Sources**.
+3. Press **Go Live** or **Record** in the bar under the picture. Recordings are kept in `Videos\Umbercast`.
 
 To bring your OBS along: **File, Import from OBS…**
 
@@ -109,9 +109,16 @@ With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackTo
 - Six audio tracks, replay buffer, pause, chapters, splitting, stream delay.
 - Live Delay: add a delay while you are live, against stream snipers, and drop it again to talk with your chat. The stream
   never stops. Turn it on in **Tools, Plugin Manager**.
-- The status bar shows how your connection takes the stream: bars, bitrate, and dropped frames with their share. Hover over
-  it to see each platform.
+- The bar with the buttons shows how your connection takes the stream: bars, frames, and bitrate. Hover over it to see
+  each platform and its dropped frames.
 - A virtual camera for video calls, projectors in windows or on whole displays, a multiview.
+
+**Make it yours**
+- Eight themes, and your own: every colour, the font, how round, wide and large things are. Give them to others as files.
+- Three layouts, and your own: panels go to any side, float over the picture, or stand behind each other as tabs. You
+  choose which buttons the bar has.
+- It fits every display: small and large ones, ultrawide and upright ones, and comes back on the one where it was.
+- Things move smoothly, faster, slower, or not at all.
 
 **Coming from OBS**
 - Import the OBS on your computer, or any folder of one: profiles, scene collections, hotkeys, browser docks
