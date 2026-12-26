@@ -102,6 +102,12 @@ impl Ffmpeg {
         Some(Self { file: file.to_owned(), version, tools, lasting })
     }
 
+    /// Another program in its place.
+    #[cfg(all(test, unix))]
+    pub fn pretend(file: &Path) -> Self {
+        Self { file: file.to_owned(), version: String::new(), tools: HashSet::new(), lasting: true }
+    }
+
     pub fn has(&self, tool: &Tool) -> bool {
         self.tools.contains(tool.name)
     }
@@ -177,6 +183,11 @@ pub struct Run {
 }
 
 impl Run {
+    /// Ends it now.
+    pub fn stop(&mut self) {
+        _ = self.child.kill();
+    }
+
     /// Waits until it is done with what it was given, or says why it is not.
     pub fn finish(mut self, patience: Duration) -> Result<(), String> {
         self.input = None;

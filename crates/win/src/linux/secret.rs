@@ -5,6 +5,9 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
 
 use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
 use zbus::blocking::{Connection, Proxy};
@@ -58,15 +61,33 @@ pub fn open(sealed: &str) -> Option<String> {
     Some(text)
 }
 
-/// The key, from the keyring or, if it has none yet, a new one. `wanted`: the user has just asked for something that needs
-/// it. If they did not let RustyObs have it before, they are only asked again then.
+/// Whether the keyring did not give the key when it was asked: what is sealed may be good and only cannot be read now.
+pub fn locked() -> bool {
+    matches!(*KEY.lock().unwrap(), Some(None))
+}
+
+/// The user has just asked for something that needs the key: if the keyring did not give it before, it is asked again.
+pub fn ask_again() {
+    key(true);
+}
+
+/// Nothing before it was asked for the first time, and then what it said.
+static KEY: Mutex<Option<Option<Key>>> = Mutex::new(None);
+
+/// How long the user has to open their keyring. RustyObs waits for that, and not for ever for one that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The key, from the keyring or, if it has none yet, a new one. `wanted`: as in `ask_again`.
 fn key(wanted: bool) -> Option<Key> {
-    static KEY: Mutex<Option<Option<Key>>> = Mutex::new(None);
     let mut known = KEY.lock().unwrap();
     match *known {
         Some(Some(key)) => Some(key),
         Some(None) if !wanted => None,
-        _ => *known.insert(ring().ok().flatten()),
+        _ => {
+            let (tell, told) = channel();
+            thread::spawn(move || tell.send(ring().ok().flatten()));
+            *known.insert(told.recv_timeout(PATIENCE).ok().flatten())
+        }
     }
 }
 

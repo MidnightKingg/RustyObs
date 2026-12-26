@@ -12,6 +12,7 @@
   virtual camera are not in it yet.
 - Fixed: in the properties of a source, the field you typed in could lose the keyboard when a message above it came or went.
 - Fixed: a recording with an encoder of FFmpeg could lose the first pictures.
+- Fixed: an FFmpeg that no longer answers is stopped after 30 seconds. Before, a recording with it never came to its end.
 
 ## 1.0.0 (26 December 2026)
 

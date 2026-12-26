@@ -573,6 +573,9 @@ impl Desk {
         self.remote = Remote { replay: self.remote.replay.take(), ..Remote::default() };
         let (true, Some(wake)) = (self.prefs.remote.on, self.wake.clone()) else { return };
         let Some(password) = secret::open(&self.prefs.remote.sealed) else {
+            if secret::locked() {
+                return self.notice("The WebSocket server does not run, as your keyring is locked or missing: its password is in there.");
+            }
             self.prefs.remote.on = false;
             return self.notice(format!("The WebSocket server was turned off: {KEEPER} does not open its password. Choose another one under Tools."));
         };

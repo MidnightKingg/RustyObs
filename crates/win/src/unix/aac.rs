@@ -1,7 +1,7 @@
 //! AAC, by the encoder of FFmpeg.
 
 use std::io::{Read, Write};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::thread;
 
 use rusty_core::mix::Frame;
@@ -13,8 +13,13 @@ use crate::{Result, wrong};
 /// How many samples a packet holds.
 pub const PACKET: i64 = 1024;
 
+/// How many blocks may wait for FFmpeg before it is given up: three seconds of those that the mixer makes.
+const WAITING: usize = 300;
+
 pub struct Aac {
-    run: Run,
+    /// Dropped, it is stopped.
+    _run: Run,
+    todo: SyncSender<Vec<Frame>>,
     format: AudioFormat,
     made: Receiver<Packet>,
 }
@@ -28,6 +33,9 @@ impl Aac {
         let args = format!("-probesize 32 -analyzeduration 0 -f f32le -ar {RATE} -ac 2 -blocksize 3840 -i pipe:0 -c:a aac -profile:a aac_low -b:a {bitrate} -flush_packets 1 -f adts pipe:1");
         let mut run = ffmpeg.run(&args.split(' ').map(str::to_owned).collect::<Vec<_>>(), true)?;
         let mut from = run.output.take().ok_or_else(|| wrong("FFmpeg gives no sound"))?;
+        let mut to = run.input.take().ok_or_else(|| wrong("FFmpeg takes no sound"))?;
+        let (todo, blocks) = sync_channel::<Vec<Frame>>(WAITING);
+        thread::spawn(move || blocks.iter().all(|block| to.write_all(bytemuck::cast_slice(&block)).is_ok()));
         let (tell, made) = channel();
         thread::spawn(move || {
             // The first is what the encoder needs to begin with: the sound itself starts with the second.
@@ -39,7 +47,7 @@ impl Aac {
             }
         });
         // 48 kHz stereo AAC-LC, which is all that is asked for: always the same two bytes.
-        Ok(Self { run, format: AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate }, made })
+        Ok(Self { _run: run, todo, format: AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate }, made })
     }
 
     pub fn format(&self) -> AudioFormat {
@@ -49,8 +57,7 @@ impl Aac {
     /// Takes `block`, and gives the packets that are done: those of the last moment come with one of the next calls. Their
     /// times count from the first sample ever given.
     pub fn encode(&mut self, block: &[Frame]) -> Result<Vec<Packet>> {
-        let to = self.run.input.as_mut().ok_or_else(|| wrong("FFmpeg takes no sound"))?;
-        to.write_all(bytemuck::cast_slice(block)).map_err(|e| wrong(format!("FFmpeg: {e}")))?;
+        self.todo.try_send(block.to_vec()).map_err(|_| wrong("FFmpeg takes no more sound"))?;
         Ok(self.made.try_iter().collect())
     }
 }

@@ -134,7 +134,8 @@ impl fmt::Display for Trouble {
     }
 }
 
-/// What is in the file of the logins; nothing if it says nothing to this user of this computer.
+/// What is in the file of the logins; nothing if it says nothing to this user of this computer. An error if that may be
+/// different later.
 fn kept_in(file: &Path) -> std::io::Result<Option<Kept>> {
     // Another program can have it for a moment, as while it is backed up.
     let mut tries = if cfg!(test) { 1 } else { 40 };
@@ -145,7 +146,10 @@ fn kept_in(file: &Path) -> std::io::Result<Option<Kept>> {
         }
     };
     match found {
-        Ok(sealed) => Ok(String::from_utf8(sealed).ok().and_then(|sealed| secret::open(sealed.trim())).and_then(|text| serde_json::from_str(&text).ok())),
+        Ok(sealed) => match String::from_utf8(sealed).ok().and_then(|sealed| secret::open(sealed.trim())) {
+            None if secret::locked() => Err(std::io::Error::other("your keyring is locked or missing")),
+            text => Ok(text.and_then(|text| serde_json::from_str(&text).ok())),
+        },
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(Kept::default())),
         Err(e) => Err(e),
     }
@@ -206,6 +210,7 @@ impl Accounts {
     fn change(&self, how: impl FnOnce(&mut Kept)) -> Result<(), String> {
         let mut kept = self.kept.lock().unwrap();
         if self.unread.load(Ordering::Relaxed) {
+            secret::ask_again();
             *kept = kept_in(&self.file).map_err(|why| format!("Your login could not be saved: {why}"))?.unwrap_or_default();
             self.unread.store(false, Ordering::Relaxed);
         }

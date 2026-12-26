@@ -59,6 +59,13 @@ pub fn open(sealed: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// Windows opens them whenever the user is there.
+pub fn locked() -> bool {
+    false
+}
+
+pub fn ask_again() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

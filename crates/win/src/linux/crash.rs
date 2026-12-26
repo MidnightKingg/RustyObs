@@ -77,9 +77,13 @@ unsafe extern "C" fn last(signal: c_int, info: *mut libc::siginfo_t, context: *m
             }
         }
     }
-    // It comes again as soon as this returns, and then as if nobody had looked.
+    // It comes again as soon as this returns, and then as if nobody had looked. The system keeps no copy of the memory:
+    // stream keys and log-ins are in it.
     SIGNALS.iter().for_each(|signal| _ = unsafe { libc::signal(*signal, libc::SIG_DFL) });
-    unsafe { libc::raise(signal) };
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+        libc::raise(signal);
+    }
 }
 
 /// Where a thread was, and the top of its stack.
@@ -133,6 +137,7 @@ mod tests {
 
     #[test]
     fn an_error_outside_of_rust_is_heard_of() {
+        use std::os::unix::process::ExitStatusExt;
         const CHILD: &str = "RUSTYOBS_TEST_FAULT";
         if let Ok(how) = std::env::var(CHILD) {
             watch(|what, place, from| eprintln!("{what} at {place}, {}", from.len()));
@@ -150,6 +155,7 @@ mod tests {
             let ended = std::process::Command::new(&me).args(["--exact", "--nocapture", "crash::tests::an_error_outside_of_rust_is_heard_of"]).env(CHILD, how).output().unwrap();
             let said = String::from_utf8_lossy(&ended.stderr);
             assert!(!ended.status.success() && said.matches(&place).count() == 1, "{said}");
+            assert!(!ended.status.core_dumped(), "the memory has the keys in it");
         }
     }
 }

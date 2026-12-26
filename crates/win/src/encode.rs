@@ -3,10 +3,10 @@
 use std::collections::VecDeque;
 use std::io::{BufReader, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusty_core::project::Size;
 use rusty_core::back::Back;
@@ -27,6 +27,8 @@ const WAITING: usize = 6;
 const STARTING: usize = MEMORY / 4;
 /// How long it may say nothing at the end.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
+/// How long FFmpeg may be busy without taking or giving anything. A slow encoder can need seconds for a group of pictures.
+const HANGS: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 30 });
 /// How much memory pictures may take on their way to whoever encodes them elsewhere, if they are more than a few.
 const MEMORY: usize = 1 << 30;
 
@@ -277,7 +279,7 @@ impl<F: FnMut(Out)> Telling<'_, F> {
 
     fn packet(&mut self, data: Arc<[u8]>, time: i64, key: bool) {
         // Rounded: times that Windows cut off would be uneven otherwise.
-        let time = (time * i64::from(PICTURE_CLOCK) + SECOND / 2) / SECOND;
+        let time = (time * i64::from(PICTURE_CLOCK) + SECOND / 2).div_euclid(SECOND);
         (self.out)(Out::Packet(Packet { data, time, key }));
     }
 }
@@ -363,9 +365,24 @@ impl Program {
         let (Some(mut to), Some(from)) = (run.input.take(), run.output.take()) else { return Err("FFmpeg cannot be talked with".into()) };
         // It counts its pictures and not their times, of which some may be missing.
         let times = Mutex::new(VecDeque::new());
-        let (gpu, given, size) = (&self.gpu, &times, telling.settings.size);
-        let read_back = thread::scope(|s| {
+        // Since when it has something to do and gives no sign of life.
+        let busy = Mutex::new(None);
+        let (gpu, given, size, since) = (&self.gpu, &times, telling.settings.size, &busy);
+        let (done, over) = channel::<()>();
+        let writes = done.clone();
+        let (read_back, hangs) = thread::scope(|s| {
+            let run = &mut run;
+            let watch = s.spawn(move || {
+                while over.recv_timeout(Duration::from_millis(200)) == Err(RecvTimeoutError::Timeout) {
+                    if since.lock().unwrap().is_some_and(|since: Instant| since.elapsed() > HANGS) {
+                        run.stop();
+                        return true;
+                    }
+                }
+                false
+            });
             s.spawn(move || {
+                let _writes = writes;
                 let (mut bytes, mut count) = (vec![0; long(size)], 0);
                 for job in todo.iter() {
                     let (picture, time) = match job {
@@ -384,24 +401,39 @@ impl Program {
                     drop(times);
                     count += 1;
                     // If it is gone, it says why when it is asked.
+                    *since.lock().unwrap() = Some(Instant::now());
                     if done.is_err() || to.write_all(&bytes).is_err() {
                         break;
                     }
+                    // Now it may wait for more before it gives something.
+                    *since.lock().unwrap() = None;
                 }
+                *since.lock().unwrap() = Some(Instant::now());
                 // Dropped here, `to` says that there are no more.
             });
-            for made in Back::new(BufReader::new(from), self.codec) {
-                let made = made?;
-                let mut time = if made.data.is_empty() { 0 } else { times.lock().unwrap().pop_front().unwrap_or(0) };
-                if self.codec == Codec::Vvc {
-                    // It sends pictures before those that need them, so FFmpeg shows all of them later: by five
-                    // pictures, for a group of 32. That is taken back here, or the sound would be early.
-                    time -= 5 * SECOND / i64::from(self.fps);
+            let read = || {
+                for made in Back::new(BufReader::new(from), self.codec) {
+                    let made = made?;
+                    if let Some(since) = &mut *busy.lock().unwrap() {
+                        *since = Instant::now();
+                    }
+                    let mut time = if made.data.is_empty() { 0 } else { times.lock().unwrap().pop_front().unwrap_or(0) };
+                    if self.codec == Codec::Vvc {
+                        // It sends pictures before those that need them, so FFmpeg shows all of them later: by five
+                        // pictures, for a group of 32. That is taken back here, or the sound would be early.
+                        time -= 5 * SECOND / i64::from(self.fps);
+                    }
+                    telling.tell(made, time);
                 }
-                telling.tell(made, time);
-            }
-            Ok::<(), std::io::Error>(())
+                Ok::<(), std::io::Error>(())
+            };
+            let read_back = read();
+            drop(done);
+            (read_back, watch.join().unwrap_or(false))
         });
+        if hangs {
+            return Err("FFmpeg does not answer, so it was stopped".into());
+        }
         run.finish(PATIENCE)?;
         read_back.map_err(|e| format!("FFmpeg: {e}"))
     }
@@ -482,6 +514,27 @@ pub(crate) mod tests {
         assert_eq!((taken, made), (60, 60));
     }
 
+    /// One that takes nothing and says nothing, as if its graphics card were stuck.
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_hangs_is_given_up() {
+        let file = std::env::temp_dir().join(format!("rustyobs-hangs-{}", std::process::id()));
+        let made = std::process::Command::new("sh").args(["-c", "printf '#!/bin/sh\nexec sleep 100\n' > \"$0\" && chmod 700 \"$0\""]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let ffmpeg = Arc::new(Ffmpeg::pretend(&file));
+        let (gpu, size) = (Gpu::new().unwrap(), (640, 360));
+        let tool = STREAMED[0].tools.last().unwrap();
+        let (tell, told) = channel();
+        let encoder = Encoder::with(&gpu, Settings { codec: Codec::H264, size, fps: 30, ..Settings::default() }, vec![One::Program(tool, ffmpeg)], move |out| tell.send(out).unwrap()).unwrap();
+        let picture = Arc::new(Nv12::new(&gpu, size).unwrap());
+        (0..3).for_each(|n| _ = encoder.give(picture.clone(), n * SECOND / 30));
+        let begun = std::time::Instant::now();
+        drop(encoder);
+        let why = told.iter().find_map(|out| if let Out::Failed(why) = out { Some(why) } else { None }).unwrap();
+        assert!(why.contains("does not answer") && begun.elapsed() < HANGS * 2, "{why}");
+        std::fs::remove_file(file).unwrap();
+    }
+
     /// Every codec for streams that this FFmpeg has, one after the other as they come back.
     #[test]
     #[ignore = "needs FFmpeg"]
@@ -494,8 +547,10 @@ pub(crate) mod tests {
                 for quality in [Quality::Steady(2_000_000), Quality::Picture(60)] {
                     let packets = noise(one.codec, vec![One::Program(tool, ffmpeg.clone())], quality).unwrap();
                     assert_eq!(packets.len(), 90, "{}", tool.name);
-                    assert!(packets.iter().map(|p| p.time).eq((0..90).map(|n| n * 3000)), "{}: the times are those of the pictures", tool.name);
-                    let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000).collect();
+                    // H.266 is sent so much before it is shown.
+                    let early = if one.codec == Codec::Vvc { 5 } else { 0 };
+                    assert!(packets.iter().map(|p| p.time).eq((0..90).map(|n| (n - early) * 3000)), "{}: the times are those of the pictures", tool.name);
+                    let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000 + early).collect();
                     let bits = packets.iter().map(|p| p.data.len() * 8).sum::<usize>() / 3;
                     println!("{} {quality:?}: keys {keys:?}, {bits} bits a second", tool.name);
                     // H.266 has them only where 32 divides.

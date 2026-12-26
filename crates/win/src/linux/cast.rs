@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::{env, thread};
 
@@ -60,11 +60,13 @@ impl Cast {
                 let mut closed = Proxy::new(&to, portal::SERVICE, session, "org.freedesktop.portal.Session")?.receive_signal("Closed")?;
                 // The user has ended it in their desktop, or this is over and the connection with it.
                 thread::spawn(move || closed.next().map(|_| quit.send(())));
+                let mut shown = Ok(());
                 if !shared.stop.load(Ordering::Relaxed) {
                     shared.without("Your desktop has not sent a picture yet.");
-                    show(&gpu, node, remote, &shared, over)?;
+                    shown = show(&gpu, node, remote, &shared, over);
                 }
-                Ok(to.close()?)
+                to.close()?;
+                shown
             };
             match all() {
                 Ok(()) => shared.without("Your desktop does not show this, as it was not allowed or has been ended. Choose Again in the properties asks you once more."),
@@ -137,6 +139,9 @@ fn allowed(list: &Path, key: &str) -> Option<String> {
 }
 
 fn allow(list: &Path, key: &str, name: Option<&str>) -> std::io::Result<()> {
+    // Two captures can be allowed at the same time.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
     let before = fs::read_to_string(list).unwrap_or_default();
     let others = before.lines().filter(|line| line.split('\t').next() != Some(key)).map(str::to_owned);
     let all: String = others.chain(name.map(|n| format!("{key}\t{n}"))).map(|line| line + "\n").collect();
@@ -166,10 +171,13 @@ fn show(gpu: &Gpu, node: u32, remote: OwnedFd, shared: &Arc<Shared>, over: pw::c
     let _listens = stream
         .add_local_listener_with_user_data(VideoInfoRaw::default())
         .state_changed(move |_, _, _, now| {
-            if let pw::stream::StreamState::Error(what) = now {
-                *why.borrow_mut() = Some(what);
-                breaks.quit();
-            }
+            let what = match now {
+                pw::stream::StreamState::Error(what) => what,
+                pw::stream::StreamState::Unconnected => "PipeWire has ended".into(),
+                _ => return,
+            };
+            *why.borrow_mut() = Some(what);
+            breaks.quit();
         })
         .param_changed(|stream, format, id, param| {
             if let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) && format.parse(param).is_ok() {

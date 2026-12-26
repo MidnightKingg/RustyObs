@@ -130,6 +130,29 @@ fn logins_that_cannot_be_read_for_a_moment_are_not_lost() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// This test starts itself where there is no keyring, as there is none while it is locked.
+#[cfg(unix)]
+#[test]
+fn logins_are_not_lost_while_the_keyring_is_locked() {
+    const CHILD: &str = "RUSTYOBS_TEST_LOCKED";
+    let web = Arc::new(Pretend::default());
+    if let Some(file) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let (before, mut trouble) = (std::fs::read(&file).unwrap(), Vec::new());
+        let accounts = Accounts::open(file.clone(), web, &mut trouble);
+        assert!(trouble.len() == 1 && trouble[0].contains("still there"), "{trouble:?}");
+        assert!(accounts.change(|kept| kept.accounts.clear()).unwrap_err().contains("keyring"));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        return;
+    }
+    let file = file("locked");
+    Pretend::log_in(&Accounts::open(file.clone(), web, &mut Vec::new()), Platform::Kick, "7", "Ann");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", "accounts::tests::logins_are_not_lost_while_the_keyring_is_locked"]);
+    let ended = child.env(CHILD, &file).env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere").output().unwrap();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stdout));
+    std::fs::remove_file(file).unwrap();
+}
+
 fn file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rustyobs-accounts-{name}-{}.dat", std::process::id()))
 }

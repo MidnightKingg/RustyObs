@@ -249,7 +249,13 @@ impl Destination {
         let key = match () {
             () if self.account => String::new(),
             () if self.sealed.is_empty() => return Err(format!("{title}: the stream key is missing.")),
-            () => secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?,
+            () => {
+                secret::ask_again();
+                secret::open(&self.sealed).ok_or_else(|| match secret::locked() {
+                    true => format!("{title}: the stream key cannot be read, as your keyring is locked or missing."),
+                    false => format!("{title}: the stream key was saved by another user or on another computer. Enter it again."),
+                })?
+            }
         };
         Ok(Goal { id: self.id, encoding, address, key, door: None, track: 0, delay: Duration::ZERO })
     }
