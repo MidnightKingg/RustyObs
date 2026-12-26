@@ -51,7 +51,8 @@ icons are RustyObs' own.
 
 ## 6. Sources
 
-- [ ] Browser (alerts, overlays, chat), also as docks
+- [x] Browser (alerts, overlays, chat), also as docks. A page gets no camera, saves nothing, opens nothing, and
+      its address is encrypted
 - [x] Media with video, sound and see-through WebM; image slide show
 - [x] Groups, scenes in scenes, text with outline and from a file, colour with opacity
 - [ ] Import of OBS scene collections and of overlay packs such as Cybernetik; scripts are read, never run

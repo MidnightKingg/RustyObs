@@ -129,7 +129,7 @@ impl Open {
                 _ = new.send_event(Event::Drawn);
             }
         };
-        let studio = Studio::start(&gpu, &saved.1, saved.2.fps, drawn).map_err(graphics)?;
+        let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(graphics)?;
         let mut desk = Desk::new(studio, saved, home, handle, notices);
         let pressed = proxy.clone();
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));

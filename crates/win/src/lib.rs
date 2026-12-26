@@ -14,6 +14,7 @@ pub mod ffmpeg;
 pub mod filter;
 pub mod keys;
 mod media;
+pub mod page;
 pub mod player;
 pub mod secret;
 pub mod show;

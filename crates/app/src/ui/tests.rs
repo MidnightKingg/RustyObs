@@ -52,10 +52,10 @@ struct Stand {
 impl Stand {
     fn new(project: Project, settings: Settings) -> Self {
         let gpu = Gpu::new().unwrap();
-        let studio = Studio::start(&gpu, &project, 60, || {}).unwrap();
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id()));
+        let studio = Studio::start(&gpu, &project, 60, home.join("Browser"), || {}).unwrap();
         let ctx = egui::Context::default();
         look::letters(&ctx);
         look::dress(&ctx, "Dark");
@@ -1431,6 +1431,23 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("slides-properties.ppm")));
     s.click("Cancel");
+    let page = written("shot", "<body style='background:#1b2340;color:#fff;font:64px Segoe UI;padding:60px'>A web page<p style='font-size:32px'>with a button <button style='font-size:32px'>Press</button>");
+    s.desk.dropped(page.0.clone());
+    s.wait(120);
+    s.click("Interact");
+    s.wait(10);
+    s.frame(Some(&to.join("page-interact.ppm")));
+    s.key(Key::Escape, Modifiers::NONE);
+    s.click("Properties");
+    s.click("Local file");
+    s.wait(10);
+    s.frame(Some(&to.join("page-properties.ppm")));
+    s.click("Cancel");
+    s.click("Docks");
+    s.click("Custom Browser Docks");
+    s.wait(10);
+    s.frame(Some(&to.join("page-docks.ppm")));
+    s.click("Cancel");
     s.desk.project = before;
     s.desk.choose(layers.last().copied());
     s.wait(3);
@@ -1773,4 +1790,110 @@ fn a_stinger_plays_over_the_change_of_scenes() {
         assert!(seen.iter().filter(|(at, ..)| (850..1400).contains(at)).all(|(_, left, _)| near(*left, new)), "{seen:?}");
         s.sees_at(1500, 500, new);
     }
+}
+
+/// A page in a file, for as long as this is kept.
+fn written(name: &str, page: &str) -> Made {
+    let file = std::env::temp_dir().join(format!("rustyobs-page-{}-{name}.html", std::process::id()));
+    std::fs::write(&file, format!("<!doctype html><meta charset=utf-8>{page}")).unwrap();
+    Made(file)
+}
+
+/// The engine refuses what these begin with before it starts: nothing here reaches the internet.
+#[test]
+fn the_address_of_a_page_is_hidden_and_encrypted() {
+    let secret = "x-alerts://token-1234";
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Add Source");
+    s.click("Browser");
+    s.click("Add");
+    s.wait(3);
+    let input = s.desk.project.inputs[0].id;
+    let place = s.desk.project.scene().layers[0].place;
+    assert_eq!((place.w, place.h), (800.0, 600.0));
+    s.press(s.at("URL") + vec2(200.0, 0.0));
+    s.write(secret);
+    assert!(!s.there.values().any(|(name, _)| name.contains("token")), "it is not to be seen");
+    let sealed = |d: &Desk| if let Source::Browser(page) = &d.project.input(input).unwrap().source { page.sealed.clone() } else { panic!() };
+    assert_eq!(sealed(&s.desk), "", "not opened with every letter");
+    s.until("it is kept", |d| !sealed(d).is_empty());
+    assert_eq!(rusty_win::secret::open(&sealed(&s.desk)).as_deref(), Some(secret));
+    assert!(!serde_json::to_string(&s.desk.project).unwrap().contains("token"));
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("https://") && !why.contains("token")));
+    s.click("Show");
+    assert!(s.find(secret).is_some());
+    s.click("Hide");
+    assert!(s.find(secret).is_none());
+    // Larger: a pixel of it stays as large as it was.
+    let Source::Browser(page) = &s.desk.project.input(input).unwrap().source else { panic!() };
+    let mut larger = page.clone();
+    larger.size = (1600, 300);
+    let old = s.desk.project.input(input).unwrap().clone();
+    s.desk.change_source(&old, Source::Browser(larger));
+    let now = s.desk.project.scene().layers[0].place;
+    assert_eq!((now.x, now.y, now.w, now.h), (place.x, place.y, 1600.0, 300.0));
+    s.click("Cancel");
+    assert!(s.desk.project.inputs.is_empty(), "it was new");
+}
+
+#[test]
+fn a_page_gets_a_dock_with_a_name() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Docks");
+    s.click("Custom Browser Docks");
+    s.wait(3);
+    s.press(s.at("Dock Name") + vec2(200.0, 0.0));
+    s.write("My chat");
+    s.press(s.at("URL") + vec2(200.0, 0.0));
+    s.write("http://chat.example/popout?key=token-1234");
+    s.wait(2);
+    assert!(s.there.values().any(|(name, _)| name.contains("Others in between can read")));
+    s.click("OK");
+    s.wait(2);
+    assert_eq!(s.desk.page_rooms.len(), 1, "it has room in the window");
+    let layout = &s.desk.prefs.layout;
+    assert_eq!((layout.pages.len(), rusty_win::secret::open(&layout.pages[0].sealed).as_deref()), (1, Some("http://chat.example/popout?key=token-1234")));
+    let sealed = layout.pages[0].sealed.clone();
+    assert!(!serde_json::to_string(&s.desk.prefs).unwrap().contains("token"));
+    assert!(s.desk.docked.is_empty(), "there is no window here that it could be in");
+    // Only its name is changed.
+    s.click("Docks");
+    s.click("Custom Browser Docks");
+    s.wait(3);
+    s.press(s.at("Dock Name") + vec2(330.0, 0.0));
+    s.write("!");
+    s.click("OK");
+    s.wait(2);
+    assert_eq!((s.desk.prefs.layout.pages[0].name.as_str(), &s.desk.prefs.layout.pages[0].sealed), ("My chat!", &sealed));
+    s.click("Docks");
+    s.click("Custom Browser Docks");
+    s.wait(3);
+    s.click("Remove Dock");
+    s.click("OK");
+    s.wait(2);
+    assert!(s.desk.page_rooms.is_empty() && s.desk.prefs.layout.pages.is_empty());
+}
+
+#[test]
+#[ignore = "starts the engine of Edge"]
+fn a_page_is_on_air_and_can_be_used() {
+    let page = written("use", "<style>*{margin:0}</style><div id=d style='width:800px;height:600px;background:rgb(200,0,0)' onclick='d.style.background=`rgb(0,0,200)`'></div>\
+        <input id=i style='position:fixed;left:0;top:0;width:300px;height:100px;opacity:0' onkeydown='if(event.key==`Enter`&&i.value==`hello`)d.style.background=`rgb(0,200,0)`'>");
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.dropped(page.0.clone());
+    s.sees_at(960, 540, [200, 0, 0]);
+    s.click("Interact");
+    s.wait(5);
+    let name = format!("Page {}", s.desk.project.inputs[0].name);
+    s.click(&name);
+    s.sees_at(960, 540, [0, 0, 200]);
+    let (_, room) = s.there.values().find(|(n, _)| *n == name).unwrap().clone();
+    s.press(room.min + room.size() * 0.05);
+    s.write("hello");
+    s.key(Key::Enter, Modifiers::NONE);
+    s.sees_at(960, 540, [0, 200, 0]);
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(s.desk.dialogs.interact.is_none());
+    s.click("Refresh");
+    s.sees_at(960, 540, [200, 0, 0]);
 }

@@ -9,6 +9,7 @@ use rusty_win::draw;
 use super::audio::Sounds;
 use super::docks::hint;
 use super::filters::Sieves;
+use super::pages::{PageDock, Typed};
 use super::properties::Properties;
 use super::settings::Sheet;
 use super::sources::{field, icon_of};
@@ -32,17 +33,23 @@ pub(super) struct Dialogs {
     pub transition: Option<Setting>,
     /// The advanced audio properties.
     pub sounds: Option<Sounds>,
+    /// The web page that is clicked and written in.
+    pub interact: Option<Id>,
+    /// The address in the properties of a web page, while they are open.
+    pub typed: Typed,
+    /// The web pages in docks, while they are edited.
+    pub page_docks: Option<Vec<PageDock>>,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
     pub fn leave_scenes(&mut self) {
-        (self.adding, self.properties, self.transform, self.filters, self.transition) = Default::default();
+        (self.adding, self.properties, self.transform, self.filters, self.transition, self.interact) = Default::default();
     }
 }
 
@@ -87,11 +94,12 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 13] {
+fn kinds() -> [Source; 14] {
     [
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
+        Source::Browser(Default::default()),
         Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Display { device: String::new(), cursor: true },
         Source::Picture { file: Default::default() },
@@ -144,7 +152,9 @@ impl Desk {
         self.show_filters(ui);
         self.show_transition(ui);
         self.show_sounds(ui);
+        self.show_interact(ui);
         self.show_adding(ui);
+        self.show_page_docks(ui);
         self.show_sheet(ui);
         self.show_question(ui);
         self.show_sure(ui);
@@ -250,7 +260,7 @@ impl Desk {
     }
 
     pub(super) fn add_source(&mut self) {
-        let kind = kinds()[4].clone();
+        let kind = kinds()[5].clone();
         self.dialogs.adding = Some(Adding { name: String::new(), kind, old: None, visible: true });
     }
 
@@ -428,6 +438,7 @@ impl Desk {
                 let place = draw::text_size(text).map_or(whole, |size| self.as_large(size));
                 (kind.clone(), place)
             }
+            Source::Browser(page) => (kind.clone(), self.as_large(page.size)),
             _ => (kind.clone(), whole),
         }
     }

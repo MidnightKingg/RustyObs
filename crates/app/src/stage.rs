@@ -17,6 +17,7 @@ use rusty_win::clock::{SECOND, now};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
 use rusty_win::filter::Slot;
+use rusty_win::page::Pages;
 use rusty_win::gpu::{Canvas, Gpu, Picture};
 use rusty_win::player::{Order, Tools};
 use rusty_win::{Result, say};
@@ -95,12 +96,13 @@ pub struct Studio {
     pub shared: Arc<Shared>,
     pub mixer: Mixer,
     pub sources: Sources,
+    pub pages: Pages,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Studio {
-    /// `drawn` is called after each frame.
-    pub fn start(gpu: &Gpu, project: &Project, fps: u32, drawn: impl Fn() + Send + 'static) -> Result<Self> {
+    /// Web pages keep what they save in `folder`. `drawn` is called after each frame.
+    pub fn start(gpu: &Gpu, project: &Project, fps: u32, folder: PathBuf, drawn: impl Fn() + Send + 'static) -> Result<Self> {
         let shared = Arc::new(Shared {
             shown: Mutex::new(Arc::new(Shown { project: project.clone(), program: whole(project), studio: false })),
             fps: fps.into(),
@@ -113,11 +115,11 @@ impl Studio {
             cost: 0.into(),
             stop: false.into(),
         });
-        let (tools, mixer) = (Tools::new(gpu)?, Mixer::start());
-        let sources = Sources::start(&tools, mixer.lines());
+        let (tools, mixer, pages) = (Tools::new(gpu)?, Mixer::start(), Pages::start(folder));
+        let sources = Sources::start(&tools, pages.clone(), mixer.lines());
         let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new(), film: None };
         let worker = thread::spawn(move || stage.run(&drawn));
-        let this = Self { gpu: gpu.clone(), shared, mixer, sources, worker: Some(worker) };
+        let this = Self { gpu: gpu.clone(), shared, mixer, sources, pages, worker: Some(worker) };
         this.follow(project, &whole(project), false);
         Ok(this)
     }
@@ -291,9 +293,10 @@ impl Stage {
         let mut seen: Vec<(&Scene, Within)> = vec![(&program.on.scene, program.on.within())];
         seen.extend(passing.iter().map(|(p, _)| (&p.from.scene, p.from.within())));
         seen.extend(studio.then(|| (project.scene(), project.within())));
-        for (id, player) in open.inputs.iter().filter_map(|(id, live)| Some((id, live.player()?))) {
+        let looked = self.shared.watched.load(Ordering::Relaxed) || !self.shared.outputs.lock().unwrap().is_empty();
+        for (id, live) in &open.inputs {
             let on = |(scene, within): &(&Scene, Within)| within.shows(&scene.layers, *id);
-            player.seen(seen.iter().any(on), seen.iter().take(1 + usize::from(passing.is_some())).any(on));
+            live.seen(seen.iter().any(on), seen.iter().take(1 + usize::from(passing.is_some())).any(on), looked);
         }
         self.dress(&now, &seen, small)?;
         self.roll(&open, passing.and_then(|(p, _)| if let Way::Stinger { file, .. } = &p.way { Some((file.clone(), p.pace.begun)) } else { None }));

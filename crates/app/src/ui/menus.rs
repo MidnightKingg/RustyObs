@@ -8,7 +8,7 @@ use rusty_core::project::{Crop, History, Id, Layer, Project};
 use rusty_win::ask;
 
 use super::dialogs::{Act, Question};
-use super::docks::{Dock, Layout};
+use super::docks::Dock;
 use super::settings::Sheet;
 use super::{Desk, Named, Purpose};
 use crate::library::{self, Shelf};
@@ -161,8 +161,9 @@ impl Desk {
     }
 
     fn dock_switch(&mut self, ui: &mut Ui, dock: Dock) {
+        let name = self.prefs.layout.name(dock);
         if let Some(place) = self.prefs.layout.place_mut(dock) {
-            ui.checkbox(&mut place.shown, dock.name());
+            ui.checkbox(&mut place.shown, name);
         }
     }
 
@@ -170,11 +171,15 @@ impl Desk {
         ui.checkbox(&mut self.prefs.layout.locked, "Lock Docks");
         ui.checkbox(&mut self.prefs.layout.tall, "Full-Height Docks").on_hover_text("Those at the sides reach down to the bottom");
         if ui.button("Reset Docks").clicked() {
-            self.prefs.layout = Layout::default();
+            self.prefs.layout.reset();
         }
         ui.separator();
-        for dock in Dock::ALL {
+        for dock in self.prefs.layout.all() {
             self.dock_switch(ui, dock);
+        }
+        ui.separator();
+        if ui.button("Custom Browser Docks").clicked() {
+            self.open_page_docks();
         }
     }
 

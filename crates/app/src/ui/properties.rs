@@ -1,14 +1,16 @@
 //! What a source shows, and from where.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use egui::{ComboBox, DragValue, Rect, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::geometry::Rect as Room;
-use rusty_core::project::{Align, Id, Input, Media, Slides, Source, Text};
+use rusty_core::project::{Align, Id, Input, Media, Page, Slides, Source, Text};
 use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
 use rusty_win::draw;
 
 use super::dialogs::{answers, leaves, window};
+use super::pages::Typed;
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
 use crate::look::{self, tone};
@@ -21,7 +23,11 @@ pub(super) struct Properties {
     places: Vec<(Id, Room)>,
     /// It was added just now, as this layer: cancelled, it is gone again.
     pub new: Option<Id>,
+    /// What was changed last of a web page. It is opened anew with each change, so not with every letter.
+    draft: Option<(Source, Instant)>,
 }
+
+const PAUSE: Duration = Duration::from_millis(700);
 
 /// The same kind of sound from another device.
 fn on_device(source: &Source, device: Option<String>) -> Source {
@@ -42,14 +48,18 @@ impl Desk {
             }
             _ => {}
         }
+        if let Source::Browser(page) = &input.source {
+            self.dialogs.typed = Typed::of(&page.sealed);
+        }
         let layers = self.project.all_layers().filter(|l| l.input == id);
-        self.dialogs.properties = Some(Properties { input: id, was: input, places: layers.map(|l| (l.id, l.place)).collect(), new: None });
+        self.dialogs.properties = Some(Properties { input: id, was: input, places: layers.map(|l| (l.id, l.place)).collect(), new: None, draft: None });
     }
 
     pub(super) fn show_properties(&mut self, ui: &mut Ui) {
-        let Some(properties) = self.dialogs.properties.take() else { return };
+        let Some(mut properties) = self.dialogs.properties.take() else { return };
         let Some(input) = self.project.input(properties.input).cloned() else { return };
-        let mut source = input.source.clone();
+        let mut source = properties.draft.as_ref().map_or(&input.source, |(draft, _)| draft).clone();
+        let before = source.clone();
         let (mut open, mut answer) = (true, None);
         window(ui, &format!("Properties for \"{}\"", input.name), "properties", 460.0).open(&mut open).show(ui.ctx(), |ui| {
             if !source.is_sound() {
@@ -70,8 +80,16 @@ impl Desk {
         if answer == Some(2) {
             source = usual(&source);
         }
-        self.change_source(&input, source);
         let cancelled = answer == Some(1) || !open || leaves(ui);
+        if matches!(source, Source::Browser(_)) && source != before {
+            properties.draft = Some((source.clone(), Instant::now()));
+        }
+        if properties.draft.as_ref().is_some_and(|(_, at)| at.elapsed() < PAUSE) && answer != Some(0) {
+            ui.ctx().request_repaint_after(PAUSE);
+        } else {
+            properties.draft = None;
+            self.change_source(&input, source);
+        }
         if cancelled {
             if let Some(layer) = properties.new {
                 self.remove_layer(layer);
@@ -88,13 +106,18 @@ impl Desk {
         }
     }
 
-    fn change_source(&mut self, input: &Input, mut new: Source) {
+    pub(super) fn change_source(&mut self, input: &Input, mut new: Source) {
         if new == input.source {
             return;
         }
         if let (Source::Text(old), Source::Text(new)) = (&input.source, &mut new) {
             self.keep_scale(input.id, &read(old), &read(new));
             new.sized = new.file.is_some().then(|| draw::text_size(&read(new)).ok()).flatten();
+        }
+        if let (Source::Browser(Page { size: old, .. }), Source::Browser(Page { size: new, .. })) = (&input.source, &new) {
+            for layer in self.project.all_layers_mut().filter(|l| l.input == input.id) {
+                *layer = layer.grown(*old, *new, (Align::Start, Align::Start));
+            }
         }
         self.project.input_mut(input.id).into_iter().for_each(|i| i.source = new.clone());
     }
@@ -198,7 +221,8 @@ impl Desk {
             Source::Color { rgb, seen } => _ = paint(ui, "Color", rgb, seen),
             Source::Media(media) => self.edit_media(ui, id, media),
             Source::Slides(slides) => self.edit_slides(ui, id, slides),
-            Source::Browser(_) | Source::Scene { .. } | Source::Group(_) => {}
+            Source::Browser(page) => self.edit_page(ui, id, page),
+            Source::Scene { .. } | Source::Group(_) => {}
             Source::Desktop { device } | Source::Microphone { device } => {
                 let list = if let Source::Desktop { .. } = before { &found.speakers } else { &found.microphones };
                 device_choice(ui, list, device);
@@ -326,7 +350,7 @@ fn usual(source: &Source) -> Source {
         Source::Webcam { .. } | Source::Picture { .. } | Source::Program { .. } | Source::Scene { .. } | Source::Group(_) => source.clone(),
         Source::Media(media) => Source::Media(Media { files: media.files.clone(), ..Media::default() }),
         Source::Slides(slides) => Source::Slides(Slides { files: slides.files.clone(), ..Slides::default() }),
-        Source::Browser(_) => source.clone(),
+        Source::Browser(page) => Source::Browser(Page { sealed: page.sealed.clone(), file: page.file.clone(), ..Page::default() }),
     }
 }
 
@@ -352,6 +376,14 @@ impl Desk {
         }
         if let Some(player) = self.played(input.id).as_ref().and_then(|live| live.player()) {
             self.deck(ui, player, matches!(input.source, Source::Media(_)));
+        }
+        if let Source::Browser(_) = input.source {
+            if ui.button("Interact").clicked() {
+                self.dialogs.interact = Some(input.id);
+            }
+            if ui.button("Refresh").clicked() {
+                self.refresh_page(input.id);
+            }
         }
     }
 }

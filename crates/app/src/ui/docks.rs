@@ -22,6 +22,8 @@ pub enum Dock {
     Transitions,
     Controls,
     Stats,
+    /// A web page of the user's, by its number.
+    Page(u32),
 }
 
 impl Dock {
@@ -36,6 +38,7 @@ impl Dock {
             Self::Transitions => "Scene Transitions",
             Self::Controls => "Controls",
             Self::Stats => "Stats",
+            Self::Page(_) => "Browser",
         }
     }
 
@@ -49,6 +52,7 @@ impl Dock {
             Self::Transitions => (Area::Bottom, 0.95, true),
             Self::Controls => (Area::Bottom, 0.95, true),
             Self::Stats => (Area::Right, 1.0, false),
+            Self::Page(_) => (Area::Right, 1.0, true),
         };
         Place { dock: self, area, share, shown }
     }
@@ -71,6 +75,14 @@ pub struct Place {
     pub shown: bool,
 }
 
+/// A web page in a dock. Its address is encrypted, as that of a source is.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Web {
+    pub id: u32,
+    pub name: String,
+    pub sealed: String,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
@@ -83,6 +95,7 @@ pub struct Layout {
     pub locked: bool,
     /// Those at the sides reach down to the bottom.
     pub tall: bool,
+    pub pages: Vec<Web>,
 }
 
 /// Leaves out docks that this version does not know.
@@ -93,7 +106,7 @@ fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::Err
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { places: Dock::ALL.map(Dock::usual).to_vec(), left: 260.0, right: 280.0, bottom: 236.0, locked: false, tall: false }
+        Self { places: Dock::ALL.map(Dock::usual).to_vec(), left: 260.0, right: 280.0, bottom: 236.0, locked: false, tall: false, pages: Vec::new() }
     }
 }
 
@@ -116,8 +129,11 @@ impl Layout {
     /// Makes what was edited by hand, or comes from another version, right.
     pub fn mended(mut self) -> Self {
         let mut seen = std::collections::HashSet::new();
-        self.places.retain(|p| seen.insert(p.dock));
-        self.places.extend(Dock::ALL.into_iter().filter(|d| !seen.contains(d)).map(Dock::usual));
+        self.pages.retain(|p| seen.insert(Dock::Page(p.id)));
+        let all = self.all();
+        seen.clear();
+        self.places.retain(|p| all.contains(&p.dock) && seen.insert(p.dock));
+        self.places.extend(all.into_iter().filter(|d| !seen.contains(d)).map(Dock::usual));
         for place in &mut self.places {
             place.share = if place.share.is_finite() { place.share.clamp(0.05, 20.0) } else { 1.0 };
         }
@@ -125,6 +141,21 @@ impl Layout {
             *size = if size.is_finite() { size.clamp(LEAST, 4000.0) } else { 240.0 };
         }
         self
+    }
+
+    /// Every dock there is, shown or not.
+    pub fn all(&self) -> Vec<Dock> {
+        Dock::ALL.into_iter().chain(self.pages.iter().map(|p| Dock::Page(p.id))).collect()
+    }
+
+    pub fn name(&self, dock: Dock) -> String {
+        let page = self.pages.iter().find(|p| dock == Dock::Page(p.id));
+        page.map_or(dock.name(), |p| &p.name).to_owned()
+    }
+
+    /// All where they were at first. The user's own pages stay.
+    pub fn reset(&mut self) {
+        *self = Self { pages: std::mem::take(&mut self.pages), ..Self::default() }.mended();
     }
 
     pub fn place_mut(&mut self, dock: Dock) -> Option<&mut Place> {
@@ -262,6 +293,7 @@ impl Desk {
     pub(super) fn docks(&mut self, ui: &mut Ui) {
         let whole = ui.available_rect_before_wrap();
         let split = self.prefs.layout.split(whole);
+        self.page_rooms.clear();
         ui.scope_builder(egui::UiBuilder::new().id_salt("preview").max_rect(split.middle), |ui| self.preview(ui));
         let mut moving = None;
         for (dock, _, rect) in &split.docks {
@@ -282,13 +314,17 @@ impl Desk {
                 }
             }
         }
+        if moving.is_some() {
+            // They would be over what shows where it goes.
+            self.page_rooms.clear();
+        }
         if let (Some(dock), Some(at)) = (moving, ui.input(|i| i.pointer.latest_pos())) {
             let to = split.drop_at(dock, at);
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("moving")));
             if let Some((_, _, rect)) = to {
                 painter.rect(rect, CornerRadius::same(4), tone().select.gamma_multiply(0.35), Stroke::new(2.0, tone().line), StrokeKind::Inside);
             }
-            let words = painter.layout_no_wrap(dock.name().into(), look::strong(13.0), tone().text);
+            let words = painter.layout_no_wrap(self.prefs.layout.name(dock), look::strong(13.0), tone().text);
             let label = Rect::from_min_size(at + vec2(12.0, 12.0), words.size() + vec2(16.0, 8.0));
             painter.rect_filled(label, CornerRadius::same(4), tone().raised);
             painter.galley(label.min + vec2(8.0, 4.0), words, tone().text);
@@ -302,15 +338,15 @@ impl Desk {
 
     /// Draws one, and says whether it is being moved.
     fn dock(&mut self, ui: &mut Ui, dock: Dock, rect: Rect) -> bool {
-        let locked = self.prefs.layout.locked;
+        let (locked, name) = (self.prefs.layout.locked, self.prefs.layout.name(dock));
         ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
         let bar = rect.with_max_y(rect.top() + TITLE);
         let title = ui.interact(bar, Id::unique(("dock", dock)), if locked { Sense::hover() } else { Sense::drag() });
-        look::short_text(ui.painter(), pos2(bar.left() + 8.0, bar.center().y), bar.width() - 32.0, dock.name(), look::strong(13.0), tone().text);
+        look::short_text(ui.painter(), pos2(bar.left() + 8.0, bar.center().y), bar.width() - 32.0, &name, look::strong(13.0), tone().text);
         if !locked && title.contains_pointer() | ui.rect_contains_pointer(bar) {
             let close = Rect::from_center_size(pos2(bar.right() - 13.0, bar.center().y), vec2(18.0, 18.0));
             let hide = ui.interact(close, Id::unique(("hide", dock)), Sense::click());
-            hide.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Hide {}", dock.name())));
+            hide.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Hide {name}")));
             look::icon(ui.painter(), close, Icon::Close, if hide.hovered() { tone().text } else { tone().dim });
             if hide.on_hover_text("Hide. It comes back with the menu Docks.").clicked() {
                 self.prefs.layout.place_mut(dock).into_iter().for_each(|p| p.shown = false);
@@ -327,6 +363,7 @@ impl Desk {
                 Dock::Transitions => self.transitions(ui),
                 Dock::Controls => self.controls(ui),
                 Dock::Stats => self.stats(ui),
+                Dock::Page(id) => self.page_dock(ui, id),
             }
         });
         title.dragged() || title.drag_stopped()
@@ -409,5 +446,17 @@ mod tests {
         let layout = serde_json::from_str::<Layout>(json).unwrap().mended();
         assert_eq!((layout.places.len(), layout.places[0].dock, layout.places[0].area, layout.left), (Dock::ALL.len(), Dock::Mixer, Area::Left, LEAST));
         assert!(layout.places[0].share > 0.0);
+    }
+
+    #[test]
+    fn a_page_has_a_dock_for_as_long_as_there_is_one() {
+        let json = r#"{"places": [{"dock": {"page": 7}, "area": "left", "share": 1, "shown": true}, {"dock": {"page": 3}, "area": "left", "share": 2, "shown": false}], "pages": [{"id": 3, "name": "Chat", "sealed": ""}, {"id": 3, "name": "Twice", "sealed": ""}, {"id": 4, "name": "New", "sealed": ""}]}"#;
+        let mut layout = serde_json::from_str::<Layout>(json).unwrap().mended();
+        assert_eq!((layout.places.len(), layout.pages.len(), layout.places[0].dock, layout.places[0].area), (Dock::ALL.len() + 2, 2, Dock::Page(3), Area::Left));
+        assert_eq!((layout.name(Dock::Page(3)), layout.name(Dock::Mixer)), ("Chat".into(), "Audio Mixer".into()));
+        layout.reset();
+        let place = layout.places.iter().find(|p| p.dock == Dock::Page(3)).unwrap();
+        assert_eq!((layout.pages.len(), place.area, place.shown), (2, Area::Right, true));
+        assert_eq!(serde_json::from_str::<Layout>(&serde_json::to_string(&layout).unwrap()).unwrap(), layout);
     }
 }

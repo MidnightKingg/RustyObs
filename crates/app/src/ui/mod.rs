@@ -9,6 +9,7 @@ mod filters;
 mod hotkeys;
 mod menus;
 mod outputs;
+mod pages;
 mod played;
 mod properties;
 mod scenes;
@@ -29,7 +30,7 @@ use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::filter::{Filter, Kind};
 use rusty_core::keys::{Act, Combo};
-use rusty_core::project::{History, Id, Input, Layer, Media, Project, Size, Source};
+use rusty_core::project::{History, Id, Input, Layer, Media, Page, Project, Size, Source};
 use rusty_core::transition::Program;
 use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
@@ -50,6 +51,8 @@ const PROGRAM: u64 = 0;
 const INPUTS: u64 = 1 << 32;
 /// The picture of the scene that is made ready, in the Studio Mode.
 const PREVIEW: u64 = 1 << 33;
+/// The web page that is clicked in.
+const TOUCHED: u64 = 1 << 34;
 
 pub use docks::Layout;
 
@@ -57,6 +60,8 @@ pub use docks::Layout;
 enum Purpose {
     PictureOf(Id),
     TextOf(Id),
+    /// A page in a file.
+    PageOf(Id),
     /// Files to be played by an input, or a folder with pictures.
     FilesOf(Id),
     FolderOf(Id),
@@ -115,6 +120,9 @@ pub struct Desk {
     folded: std::collections::HashSet<Id>,
     /// What is played got its first files, and its size is not known yet.
     unsized_yet: std::collections::HashSet<Id>,
+    /// The web pages in docks, with the addresses they were opened with, and where they are now.
+    docked: HashMap<u32, (String, rusty_win::page::Page)>,
+    page_rooms: Vec<(u32, egui::Rect)>,
     copied: Option<(Layer, Input)>,
     copied_filters: Vec<Filter>,
     /// What viewers see.
@@ -197,6 +205,8 @@ impl Desk {
             also: Vec::new(),
             folded: Default::default(),
             unsized_yet: Default::default(),
+            docked: HashMap::new(),
+            page_rooms: Vec::new(),
             copied: None,
             copied_place: None,
             sight: Default::default(),
@@ -288,12 +298,13 @@ impl Desk {
         self.notices(ui);
         egui::CentralPanel::default().frame(bare(4, 0)).show(ui, |ui| self.docks(ui));
         self.show_dialogs(ui);
+        self.place_pages(ui.ctx());
         if let Some(naming) = &mut self.naming
             && !std::mem::take(&mut naming.shown)
         {
             self.naming = None;
         }
-        self.typing = ui.ctx().text_edit_focused() || self.naming.is_some() || self.dialogs.sheet.as_ref().is_some_and(|s| s.choosing());
+        self.typing = ui.ctx().text_edit_focused() || self.naming.is_some() || self.dialogs.interact.is_some() || self.dialogs.sheet.as_ref().is_some_and(|s| s.choosing());
         self.settle(ui.ctx());
     }
 
@@ -577,6 +588,7 @@ impl Desk {
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
+            Purpose::PageOf(_) => ask::What::File("Web Pages", pages::PAGES),
             Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
         };
@@ -607,6 +619,11 @@ impl Desk {
                 }
             }),
             (Some(Purpose::TextOf(id)), Some(path)) => self.change_text(id, path),
+            (Some(Purpose::PageOf(id)), Some(path)) => {
+                if let Some(Source::Browser(page)) = self.project.input_mut(id).map(|i| &mut i.source) {
+                    page.file = Some(path);
+                }
+            }
             (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
@@ -621,6 +638,12 @@ impl Desk {
             self.choose(Some(id));
             let input = self.project.layer(id).map(|l| l.input);
             return input.into_iter().for_each(|input| self.add_files(input, vec![file.clone()]));
+        }
+        if played::is_one(pages::PAGES, &file) {
+            let page = Page { file: Some(file), ..Page::default() };
+            let place = self.as_large(page.size);
+            let id = self.project.add_input(Source::Browser(page), place);
+            return self.choose(Some(id));
         }
         match draw::picture_size(&file) {
             Ok(size) => {

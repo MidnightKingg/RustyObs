@@ -10,14 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use rusty_core::filter::Kind as Work;
-use rusty_core::project::{Id, Project, Source, Text};
+use rusty_core::project::{Id, Page, Project, Source, Text};
 use rusty_core::transition::Way;
 use rusty_win::capture::{Capture, Target};
 use rusty_win::filter::Extra;
 use rusty_win::gpu::{Gpu, Picture};
+use rusty_win::page::{self, At, Pages, Seen, Site};
 use rusty_win::player::{List, Player, Tools};
 use rusty_win::webcam::Webcam;
-use rusty_win::{desk, draw, say};
+use rusty_win::{desk, draw, say, secret};
 
 use crate::mixer::{By, Lines};
 
@@ -30,6 +31,7 @@ enum Kind {
     Screen(Mutex<Capture>),
     Camera(Webcam),
     Played(Player),
+    Web(page::Page),
     Missing(String),
 }
 
@@ -99,8 +101,19 @@ pub fn read(text: &Text) -> Text {
     Text { text: all.trim_end_matches(['\r', '\n']).chars().take(Text::LONGEST).collect(), ..text.clone() }
 }
 
+/// The page as the engine is told of it, or what it still needs.
+fn site(page: &Page) -> Result<Site, String> {
+    let at = match &page.file {
+        Some(file) if file.as_os_str().is_empty() => return Err("No file is chosen yet.".into()),
+        Some(file) => At::File(file.clone()),
+        None if page.sealed.is_empty() => return Err("No address is entered yet.".into()),
+        None => At::Web(secret::open(&page.sealed).ok_or("The address was saved by another user or on another computer. Enter it again.")?),
+    };
+    Ok(Site { at, size: page.size, fps: page.fps, css: page.css.clone(), mute: page.mute, close: page.close, refresh: page.refresh })
+}
+
 impl Live {
-    fn open(tools: &Tools, lines: &Lines, id: Id, source: &Source) -> Self {
+    fn open(tools: &Tools, pages: &Pages, lines: &Lines, id: Id, source: &Source) -> Self {
         let (gpu, mut at) = (&tools.gpu, None);
         let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
         let kind = match source {
@@ -126,6 +139,7 @@ impl Live {
                 None => Kind::Missing(format!("{program} is not running.")),
             },
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
+            Source::Browser(page) => site(page).map_or_else(Kind::Missing, |site| Kind::Web(pages.open(gpu, site))),
             source if source.is_played() => match List::of(source).filter(|list| !list.files.is_empty()) {
                 Some(list) => Kind::Played(Player::start(tools, list, lines.line(By::Input(id)))),
                 None => Kind::Missing(String::new()),
@@ -155,6 +169,7 @@ impl Live {
             Kind::Screen(capture) => capture.lock().unwrap().picture(),
             Kind::Camera(webcam) => webcam.picture(),
             Kind::Played(player) => player.picture(time),
+            Kind::Web(page) => page.picture(),
             Kind::Missing(_) => None,
         };
         picture.map_or(Look::Nothing, Look::Picture)
@@ -166,12 +181,26 @@ impl Live {
             Kind::Missing(why) => Some(why.clone()),
             Kind::Camera(webcam) => webcam.trouble(),
             Kind::Played(player) => player.trouble(),
+            Kind::Web(page) => page.trouble(),
             _ => None,
         }
     }
 
     pub fn player(&self) -> Option<&Player> {
         if let Kind::Played(player) = &self.kind { Some(player) } else { None }
+    }
+
+    pub fn page(&self) -> Option<&page::Page> {
+        if let Kind::Web(page) = &self.kind { Some(page) } else { None }
+    }
+
+    /// `looked`: there is anybody to see what is shown.
+    pub fn seen(&self, shown: bool, on_air: bool, looked: bool) {
+        match &self.kind {
+            Kind::Played(player) => player.seen(shown, on_air),
+            Kind::Web(page) => page.seen(Seen { shown, on_air, looked }),
+            _ => {}
+        }
     }
 }
 
@@ -190,11 +219,11 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn start(tools: &Tools, lines: Lines) -> Self {
+    pub fn start(tools: &Tools, pages: Pages, lines: Lines) -> Self {
         let (projects, told) = channel();
         let open: Arc<Mutex<Arc<Open>>> = Arc::default();
         let (tools, out) = (tools.clone(), open.clone());
-        thread::spawn(move || keep(&tools, &lines, &told, &out));
+        thread::spawn(move || keep(&tools, &pages, &lines, &told, &out));
         Self { projects, open }
     }
 
@@ -211,7 +240,7 @@ impl Sources {
     }
 }
 
-fn keep(tools: &Tools, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
+fn keep(tools: &Tools, pages: &Pages, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
     let Ok(mut project) = projects.recv() else { return };
     loop {
         // Only the latest counts.
@@ -226,7 +255,7 @@ fn keep(tools: &Tools, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &M
             let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
                 // It is another one with the same line from now on.
                 old.inputs.get(&input.id).and_then(|live| live.player()).into_iter().for_each(Player::hush);
-                let new = Arc::new(Live::open(tools, lines, input.id, &input.source));
+                let new = Arc::new(Live::open(tools, pages, lines, input.id, &input.source));
                 match had {
                     // Another program writes the picture just now. The old one is shown until it is done.
                     Some(had) if matches!((&had.kind, &new.kind), (Kind::Still(_), Kind::Missing(_))) => had.clone(),
@@ -298,7 +327,7 @@ mod tests {
         std::fs::write(&file, bmp(2)).unwrap();
         let mut project = Project::new((64, 36));
         project.add_input(Source::Picture { file: file.clone() }, project.whole());
-        let sources = Sources::start(&Tools::new(&Gpu::new().unwrap()).unwrap(), Lines::default());
+        let sources = Sources::start(&Tools::new(&Gpu::new().unwrap()).unwrap(), Pages::start(PathBuf::new()), Lines::default());
         sources.follow(Arc::new(project));
         let wide = || sources.open().inputs.values().next().and_then(|live| if let Look::Picture(p) = live.look(0) { Some(p.size.0) } else { None });
         let becomes = |what: u32| {

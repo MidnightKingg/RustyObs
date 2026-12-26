@@ -62,7 +62,7 @@ impl Signal {
     }
 
     fn of(project: Project, fps: u32) -> Self {
-        let studio = Studio::start(&Gpu::new().unwrap(), &project, fps, || {}).unwrap();
+        let studio = Studio::start(&Gpu::new().unwrap(), &project, fps, std::env::temp_dir().join("rustyobs-no-pages"), || {}).unwrap();
         let line = studio.mixer.fake(99);
         Self { studio, project, line, heard: sample(now()), light: [255; 3] }
     }
