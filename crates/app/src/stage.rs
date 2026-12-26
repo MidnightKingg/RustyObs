@@ -305,9 +305,10 @@ impl Stage {
             if wait > 0 {
                 rest(Duration::from_nanos(wait as u64 * 100));
             }
-            // A busy computer can wake it long after that. What is seen now must not get the time of a picture before.
+            // A busy computer can wake it after that. What is a little late is made up for, and nobody sees it. But what is
+            // seen now must not get a time that is long gone, or the picture comes before its sound.
             let late = now() - time(frame);
-            if late > long {
+            if late > long.max(SECOND / 30) {
                 // Too late for this one: goes on with the one that is due.
                 let missed = late / long;
                 frame += missed;
