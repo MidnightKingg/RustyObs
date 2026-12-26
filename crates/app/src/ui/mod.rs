@@ -60,6 +60,8 @@ enum Purpose {
     /// Files to be played by an input, or a folder with pictures.
     FilesOf(Id),
     FolderOf(Id),
+    /// For a stinger.
+    FilmOf(Id),
     /// Of what the filter is, and which one.
     FilterFile(Id, Id),
     Folder,
@@ -570,6 +572,7 @@ impl Desk {
             Purpose::Folder | Purpose::FolderOf(_) => ask::What::Folder,
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
+            Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
             Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
@@ -598,6 +601,11 @@ impl Desk {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
+            (Some(Purpose::FilmOf(id)), Some(path)) => self.project.transitions.iter_mut().filter(|t| t.id == id).for_each(|t| {
+                if let rusty_core::transition::Way::Stinger { file, .. } = &mut t.way {
+                    file.clone_from(&path);
+                }
+            }),
             (Some(Purpose::TextOf(id)), Some(path)) => self.change_text(id, path),
             (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),

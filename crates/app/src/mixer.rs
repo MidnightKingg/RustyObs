@@ -1,6 +1,7 @@
 //! Hears the sounds of the project, mixes them, and gives the mix to whoever records or streams.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,7 +11,7 @@ use rusty_core::effects::Chain;
 use rusty_core::filter::Filter;
 use rusty_core::mix::{Frame, Gain, Line, add, set_sides};
 use rusty_core::project::{Audio, Id, Monitor, Project, Push, Source};
-use rusty_core::transition::{Pace, Program};
+use rusty_core::transition::{Pace, Program, Way};
 use rusty_core::{AudioFormat, RATE, TRACKS};
 use rusty_win::aac::Aac;
 use rusty_win::clock::{moment, now, sample};
@@ -29,11 +30,18 @@ type Block = [Frame; BLOCK];
 /// The sounds that are not listened to but made here, by players and pages: whoever makes one and the mixer
 /// each ask for its line.
 #[derive(Clone, Default)]
-pub struct Lines(Arc<Mutex<HashMap<Id, Arc<Mutex<Line>>>>>);
+pub struct Lines(Arc<Mutex<HashMap<By, Arc<Mutex<Line>>>>>);
+
+/// Who makes a sound: an input, or the film of a stinger.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum By {
+    Input(Id),
+    Film(PathBuf),
+}
 
 impl Lines {
-    pub fn line(&self, id: Id) -> Arc<Mutex<Line>> {
-        self.0.lock().unwrap().entry(id).or_default().clone()
+    pub fn line(&self, by: By) -> Arc<Mutex<Line>> {
+        self.0.lock().unwrap().entry(by).or_default().clone()
     }
 }
 
@@ -68,6 +76,7 @@ enum Key {
 
 #[derive(Default)]
 struct Shared {
+    lines: Lines,
     sounds: Mutex<Vec<Sound>>,
     tuning: Mutex<Tuning>,
     /// Plays what the user monitors, if that is anything, and on which device it should.
@@ -85,7 +94,6 @@ struct Shared {
 }
 
 pub struct Mixer {
-    pub lines: Lines,
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -99,7 +107,11 @@ impl Mixer {
     pub fn start() -> Self {
         let shared = Arc::new(Shared::default());
         let mine = shared.clone();
-        Self { lines: Lines::default(), shared, worker: Some(thread::spawn(move || mine.run())) }
+        Self { shared, worker: Some(thread::spawn(move || mine.run())) }
+    }
+
+    pub fn lines(&self) -> Lines {
+        self.shared.lines.clone()
     }
 
     /// Takes over which sounds there are, how loud they are, and which are heard.
@@ -115,12 +127,15 @@ impl Mixer {
                 continue;
             }
             let listens = input.source.is_sound();
-            let line = if listens { Arc::default() } else { self.lines.line(input.id) };
+            let line = if listens { Arc::default() } else { self.shared.lines.line(By::Input(input.id)) };
             let into = line.clone();
             let listener = listens.then(|| Listener::start(input.source.clone(), move |piece, at| into.lock().unwrap().feed(piece, at)));
             sounds.push(Sound { id: input.id, source: input.source.clone(), line, gain: Gain::default(), volume, heard, filters, audio, chain: Chain::default(), listener });
         }
-        self.lines.0.lock().unwrap().retain(|id, _| project.input(*id).is_some());
+        self.shared.lines.0.lock().unwrap().retain(|by, _| match by {
+            By::Input(id) => project.input(*id).is_some(),
+            By::Film(film) => project.transitions.iter().any(|t| matches!(&t.way, Way::Stinger { file, .. } if file == film)),
+        });
         let first = sounds.iter().map(|s| s.audio.offset).min().unwrap_or(0).min(0);
         self.shared.more.store(samples(-first), Ordering::Relaxed);
         let monitored = sounds.iter().any(|s| s.audio.monitor != Monitor::Off);
@@ -257,7 +272,7 @@ impl Shared {
             (sound.id, block)
         }).collect();
         // Until the end of this piece.
-        let along = self.pace.lock().unwrap().map_or(1.0, |p| p.along(moment(at + BLOCK as i64)));
+        let (pace, time) = (*self.pace.lock().unwrap(), moment(at + BLOCK as i64));
         let playing = self.player.lock().unwrap().as_ref().and_then(|(_, p)| p.device());
         // What is played for the user comes back with all that this device plays.
         let comes_back = |s: &Sound| playing.is_some() && matches!(s.source, Source::Desktop { .. }) && s.listener.as_ref().and_then(Listener::device) == playing;
@@ -267,7 +282,7 @@ impl Shared {
             let (mut block, audio) = (*block, &sound.audio);
             sound.chain.run(&sound.filters, &mut block, |id| raw.iter().find(|(i, _)| *i == id).map(|(_, b)| &b[..]));
             set_sides(&mut block, audio.balance, audio.mono);
-            let heard = sound.heard.0 + (sound.heard.1 - sound.heard.0) * along;
+            let heard = pace.map_or(sound.heard.1, |p| p.heard(sound.heard, time));
             let peak = sound.gain.apply(&mut block, if self.is_open(sound.id, audio, at) { sound.volume * heard } else { 0.0 });
             let level = levels.entry(sound.id).or_default();
             *level = [level[0].max(peak[0]), level[1].max(peak[1])];
@@ -279,6 +294,11 @@ impl Shared {
             if audio.monitor != Monitor::Only {
                 (0..TRACKS).filter(|t| tracks >> t & 1 == 1).for_each(|t| add(&mut mixes[t], &block));
             }
+        }
+        for line in self.lines.0.lock().unwrap().iter().filter_map(|(by, line)| matches!(by, By::Film(_)).then_some(line)) {
+            let mut block = [[0.0; 2]; BLOCK];
+            line.lock().unwrap().take(at, &mut block);
+            (0..TRACKS).filter(|t| wanted >> t & 1 == 1).for_each(|t| add(&mut mixes[t], &block));
         }
         (mixes, own)
     }
@@ -336,8 +356,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_film_of_a_stinger_is_heard_on_all_tracks() {
+        let mixer = Mixer { shared: Arc::default(), worker: None };
+        mixer.lines().line(By::Film("a.webm".into())).lock().unwrap().feed(&[[0.25; 2]; 480], 0);
+        // That of an input only if the input is mixed.
+        mixer.lines().line(By::Input(3)).lock().unwrap().feed(&[[0.5; 2]; 480], 0);
+        let (mixes, own) = mixer.shared.mix(0, 0b101);
+        assert_eq!([0, 1, 2].map(|t| mixes[t][200]), [[0.25; 2], [0.0; 2], [0.25; 2]]);
+        assert!(own.is_none());
+    }
+
+    #[test]
     fn a_sound_fades_along_with_the_scenes_after_its_filters() {
-        let mixer = Mixer { lines: Lines::default(), shared: Arc::default(), worker: None };
+        let mixer = Mixer { shared: Arc::default(), worker: None };
         let lines = [mixer.fake(1), mixer.fake(2)];
         let begun = 10 * SECOND;
         {
@@ -345,7 +376,7 @@ mod tests {
             // The first one goes and the second one comes, which is made half as loud. Of a third there is nothing.
             (sounds[0].heard, sounds[1].heard) = ((1.0, 0.0), (0.0, 1.0));
             sounds[1].filters = vec![Filter { id: 3, name: String::new(), on: true, kind: Work::Gain { db: -6.0206 } }];
-            *mixer.shared.pace.lock().unwrap() = Some(Pace { begun, long: SECOND, hand: None });
+            *mixer.shared.pace.lock().unwrap() = Some(Pace { begun, long: SECOND, ..Pace::default() });
         }
         let start = sample(begun) - 480;
         for (line, side) in lines.iter().zip([[0.4, 0.0], [0.0, 0.4]]) {
@@ -361,7 +392,7 @@ mod tests {
 
     #[test]
     fn each_sound_goes_where_it_should_and_when() {
-        let mixer = Mixer { lines: Lines::default(), shared: Arc::default(), worker: None };
+        let mixer = Mixer { shared: Arc::default(), worker: None };
         let (voice, music) = (mixer.fake(1), mixer.fake(2));
         mixer.change(1, |a| (a.tracks, a.offset, a.talk) = (0b11, 100, Push { on: true, delay: 50 }));
         mixer.change(2, |a| (a.tracks, a.balance, a.hush) = (0b10, 0.0, Push { on: true, delay: 0 }));

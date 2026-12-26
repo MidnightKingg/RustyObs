@@ -1731,3 +1731,46 @@ fn films_that_are_dropped_play_and_missing_ones_say_so() {
     media.files = vec![std::env::temp_dir().join("rustyobs-not-there.mp4")];
     s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("rustyobs-not-there.mp4")));
 }
+
+#[test]
+fn a_stinger_plays_over_the_change_of_scenes() {
+    // Its left half can be seen through.
+    let film = Made::new("stinger.webm", "-f lavfi -i color=c=0x00C800:s=320x180:r=30:d=1.5 -vf scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,W/2),0,255)' -c:v libvpx -auto-alt-ref 0 -pix_fmt yuva420p -b:v 1M");
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [200, 0, 0], seen: 1.0 }, project.whole());
+    let (first, second) = (project.current, project.add_scene());
+    project.add_input(Source::Color { rgb: [0, 0, 200], seen: 1.0 }, project.whole());
+    project.current = first;
+    let mut s = Stand::new(project, folder());
+    s.click("Add Transition");
+    s.click("Stinger");
+    s.wait(2);
+    assert!(s.find("No video is chosen yet.").is_some());
+    let id = s.desk.project.transitions.last().unwrap().id;
+    s.desk.project.transitions.last_mut().unwrap().way = rusty_core::transition::Way::Stinger { file: film.0.clone(), point: 700, dip: true };
+    s.until("its length is known", |d| d.studio.sources.open().films.values().any(|f| f.status().long > 0));
+    s.wait(3);
+    assert!(s.find("The video takes 1500 ms.").is_some(), "{:?}", s.there.values().map(|t| &t.0).collect::<Vec<_>>());
+    s.click("OK");
+    assert_eq!(s.desk.project.transition.transition, id, "a new one is used at once");
+    for scene in [second, first] {
+        let (old, new) = if scene == second { ([200, 0, 0], [0, 0, 200]) } else { ([0, 0, 200], [200, 0, 0]) };
+        s.desk.show_scene(scene);
+        s.wait(1);
+        let begun = Instant::now();
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6);
+        let mut seen = Vec::new();
+        while s.desk.program.passing.is_some() {
+            assert!(begun.elapsed() < Duration::from_secs(5));
+            seen.push((begun.elapsed().as_millis(), s.at_point(400, 500), s.at_point(1500, 500)));
+            s.wait(1);
+        }
+        let long = begun.elapsed().as_millis();
+        assert!((1400..1800).contains(&long), "it takes as long as the video: {long}");
+        let film: Vec<_> = seen.iter().filter(|(at, ..)| (150..1400).contains(at)).collect();
+        assert!(film.iter().all(|(_, _, right)| near(*right, [0, 200, 0])), "{film:?}");
+        assert!(seen.iter().filter(|(at, ..)| *at < 600).all(|(_, left, _)| near(*left, old)), "{seen:?}");
+        assert!(seen.iter().filter(|(at, ..)| (850..1400).contains(at)).all(|(_, left, _)| near(*left, new)), "{seen:?}");
+        s.sees_at(1500, 500, new);
+    }
+}

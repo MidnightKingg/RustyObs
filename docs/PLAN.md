@@ -11,7 +11,7 @@ icons are RustyObs' own.
 - [ ] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
 - [x] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
 - [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
-- [ ] Toolbar for the chosen source: Properties, Filters, and play and pause for media
+- [x] Toolbar for the chosen source: Properties, Filters, and play and pause for media
 - [x] Status bar: each platform, lost pictures, LIVE and REC time, CPU, FPS
 - [x] Stats, full screen, always on top, scenes as a grid
 - [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
@@ -38,7 +38,7 @@ icons are RustyObs' own.
 
 - [x] Studio Mode with quick transitions, a T-bar and swapping
 - [x] Cut, Fade, Slide, Swipe, Fade to Color, Luma Wipe; one of its own for a scene
-- [ ] Stinger: a video over the change of scenes
+- [x] Stinger: a video over the change of scenes, with its sound
 - [x] Filters for pictures: crop, colour correction, chroma, colour and luma key, sharpen, scroll, mask, LUT,
       delay, scaling
 - [x] Filters for sound: gain, noise suppression, noise gate, expander, compressor, limiter, equalizer, invert
@@ -52,8 +52,8 @@ icons are RustyObs' own.
 ## 6. Sources
 
 - [ ] Browser (alerts, overlays, chat), also as docks
-- [ ] Media with video, sound and see-through WebM; image slide show
-- [ ] Groups, scenes in scenes, text with outline and from a file, colour with opacity
+- [x] Media with video, sound and see-through WebM; image slide show
+- [x] Groups, scenes in scenes, text with outline and from a file, colour with opacity
 - [ ] Import of OBS scene collections and of overlay packs such as Cybernetik; scripts are read, never run
 
 ## 7. Platforms

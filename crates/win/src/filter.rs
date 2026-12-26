@@ -288,7 +288,7 @@ impl Composer {
     pub fn cross(&self, way: &Way, along: f32, from: &Picture, to: &Picture, on: &Canvas) -> Result<()> {
         let mut set = Set { a: [along, 0.0, 0.0, 0.0], ..Set::default() };
         match way {
-            Way::Cut | Way::Fade => {}
+            Way::Cut | Way::Fade | Way::Stinger { .. } => {}
             Way::Slide { to } | Way::Swipe { to, .. } => {
                 (set.b[0], set.b[1]) = to.direction();
                 set.kind = if let Way::Slide { .. } = way { 1 } else { 2 };

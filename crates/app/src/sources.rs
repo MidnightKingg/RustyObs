@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rusty_core::filter::Kind as Work;
 use rusty_core::project::{Id, Project, Source, Text};
+use rusty_core::transition::Way;
 use rusty_win::capture::{Capture, Target};
 use rusty_win::filter::Extra;
 use rusty_win::gpu::{Gpu, Picture};
@@ -18,7 +19,7 @@ use rusty_win::player::{List, Player, Tools};
 use rusty_win::webcam::Webcam;
 use rusty_win::{desk, draw, say};
 
-use crate::mixer::Lines;
+use crate::mixer::{By, Lines};
 
 /// How long until something that was not there is looked for again.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -126,7 +127,7 @@ impl Live {
             },
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
             source if source.is_played() => match List::of(source).filter(|list| !list.files.is_empty()) {
-                Some(list) => Kind::Played(Player::start(tools, list, lines.line(id))),
+                Some(list) => Kind::Played(Player::start(tools, list, lines.line(By::Input(id)))),
                 None => Kind::Missing(String::new()),
             },
             // Not opened here: what has layers is drawn from them, and sounds are for the mixer.
@@ -178,6 +179,8 @@ impl Live {
 pub struct Open {
     pub inputs: HashMap<Id, Arc<Live>>,
     pub files: HashMap<Which, Arc<Loaded>>,
+    /// The films of stingers. They wait at their beginnings.
+    pub films: HashMap<PathBuf, Arc<Player>>,
 }
 
 /// Keeps the inputs of the project open until it is dropped.
@@ -244,7 +247,19 @@ fn keep(tools: &Tools, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &M
             });
             open.files.extend(loaded.map(|loaded| (which, loaded)));
         }
-        if changed || (open.inputs.len(), open.files.len()) != (old.inputs.len(), old.files.len()) {
+        for way in project.transitions.iter().map(|t| &t.way) {
+            let Way::Stinger { file, .. } = way else { continue };
+            if file.as_os_str().is_empty() || open.films.contains_key(file) {
+                continue;
+            }
+            let film = old.films.get(file).cloned().unwrap_or_else(|| {
+                changed = true;
+                let list = List { files: vec![file.clone()], looped: false, shuffled: false, restart: true, vanish: true, speed: 100, slides: None };
+                Arc::new(Player::start(tools, list, lines.line(By::Film(file.clone()))))
+            });
+            open.films.insert(file.clone(), film);
+        }
+        if changed || (open.inputs.len(), open.files.len(), open.films.len()) != (old.inputs.len(), old.files.len(), old.films.len()) {
             *out.lock().unwrap() = Arc::new(open);
         }
         match projects.recv_timeout(Duration::from_millis(250)) {

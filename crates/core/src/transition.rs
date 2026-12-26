@@ -1,5 +1,7 @@
 //! From one scene to the next: what viewers see meanwhile, and what they hear.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::group::Within;
@@ -76,6 +78,9 @@ pub enum Way {
     /// Through a colour, which is all there is when this part of it has passed.
     Color { rgb: [u8; 3], at: f32 },
     Luma { shape: Shape, soft: f32, invert: bool },
+    /// A film is played over it, which decides how long it takes. After `point` milliseconds of it the new
+    /// scene is below it. `dip`: the old scene is silent by then, and only then the new one is heard.
+    Stinger { file: PathBuf, point: u32, dip: bool },
 }
 
 impl Way {
@@ -87,19 +92,29 @@ impl Way {
             Self::Swipe { .. } => "Swipe",
             Self::Color { .. } => "Fade to Color",
             Self::Luma { .. } => "Luma Wipe",
+            Self::Stinger { .. } => "Stinger",
         }
     }
 
     /// Those that can be added: the others are always there, and have nothing to set.
-    pub fn others() -> [Self; 4] {
-        [Self::Color { rgb: [0; 3], at: 0.5 }, Self::Luma { shape: Shape::Across, soft: 0.03, invert: false }, Self::Slide { to: Side::Left }, Self::Swipe { to: Side::Left, inwards: false }]
+    pub fn others() -> [Self; 5] {
+        let stinger = Self::Stinger { file: PathBuf::new(), point: 500, dip: true };
+        [Self::Color { rgb: [0; 3], at: 0.5 }, Self::Luma { shape: Shape::Across, soft: 0.03, invert: false }, Self::Slide { to: Side::Left }, Self::Swipe { to: Side::Left, inwards: false }, stinger]
     }
 
     pub fn usual(&self) -> Self {
         Self::others().into_iter().find(|w| w.label() == self.label()).unwrap_or_else(|| self.clone())
     }
 
+    /// Whether it takes as long as the user sets.
+    pub fn is_timed(&self) -> bool {
+        !matches!(self, Self::Cut | Self::Stinger { .. })
+    }
+
     pub(crate) fn mend(&mut self) {
+        if let Self::Stinger { point, .. } = self {
+            *point = (*point).min(LONGEST);
+        }
         if let Self::Color { at: part, .. } | Self::Luma { soft: part, .. } = self {
             *part = if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.5 };
         }
@@ -171,18 +186,31 @@ impl Shot {
 }
 
 /// How far a transition is. Times are in whatever unit they are given in.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pace {
     pub begun: i64,
     pub long: i64,
     /// Not the time decides, but the hand on the T-bar.
     pub hand: Option<f32>,
+    /// How far it is when the old scene is silent and the new one begins to be heard. If not set, one gets
+    /// louder as the other gets quieter.
+    pub dip: Option<f32>,
 }
 
 impl Pace {
     /// From 0 to 1.
     pub fn along(&self, time: i64) -> f32 {
         self.hand.unwrap_or_else(|| ((time - self.begun) as f64 / self.long.max(1) as f64) as f32).clamp(0.0, 1.0)
+    }
+
+    /// How much is heard at this time of something that is heard this much before and after it.
+    pub fn heard(&self, (before, after): (f32, f32), time: i64) -> f32 {
+        let along = self.along(time);
+        match self.dip {
+            Some(dip) if before != after && along < dip => before * (1.0 - along / dip),
+            Some(dip) if before != after => after * (along - dip) / (1.0 - dip).max(f32::EPSILON),
+            _ => before + (after - before) * along,
+        }
     }
 }
 
@@ -206,11 +234,7 @@ impl Program {
     }
 
     /// Goes to another shot. One that is still on its way to somewhere jumps there first.
-    pub fn go(&mut self, to: Shot, way: Way, begun: i64, long: i64) {
-        self.pass(to, way, Pace { begun, long, hand: None });
-    }
-
-    fn pass(&mut self, to: Shot, way: Way, pace: Pace) {
+    pub fn go(&mut self, to: Shot, way: Way, pace: Pace) {
         let from = std::mem::replace(&mut self.on, to);
         self.passing = (way != Way::Cut).then_some(Passing { from, way, pace });
     }
@@ -220,8 +244,8 @@ impl Program {
     pub fn pull(&mut self, along: f32, to: impl FnOnce() -> (Shot, Way)) -> bool {
         if self.passing.as_ref().is_none_or(|p| p.pace.hand.is_none()) {
             let (to, way) = to();
-            // There is nothing to see of a cut before it is done.
-            self.pass(to, if way == Way::Cut { Way::Fade } else { way }, Pace { begun: 0, long: 0, hand: Some(0.0) });
+            // There is nothing to see of a cut before it is done, and a film plays by itself.
+            self.go(to, if way.is_timed() { way } else { Way::Fade }, Pace { hand: Some(0.0), ..Pace::default() });
         }
         if let Some(passing) = self.passing.as_mut().filter(|_| along < 1.0) {
             passing.pace.hand = Some(along);
@@ -292,7 +316,7 @@ mod tests {
     fn a_transition_has_a_beginning_and_an_end() {
         let (p, first, second) = two();
         let mut program = Program::new(Shot::of(&p, first));
-        program.go(Shot::of(&p, second), Way::Fade, 1000, 200);
+        program.go(Shot::of(&p, second), Way::Fade, Pace { begun: 1000, long: 200, ..Pace::default() });
         let along = |program: &Program, time| program.passing.as_ref().map(|p| p.pace.along(time));
         assert_eq!([900, 1000, 1050, 1200, 5000].map(|t| along(&program, t)), [Some(0.0), Some(0.0), Some(0.25), Some(1.0), Some(1.0)]);
         assert_eq!(p.inputs.iter().map(|i| program.heard(i)).collect::<Vec<_>>(), [(1.0, 1.0), (1.0, 0.0), (0.0, 1.0)]);
@@ -300,8 +324,22 @@ mod tests {
         assert!(program.passing.is_some());
         program.arrive(1200);
         assert_eq!((program.passing.is_none(), program.on.scene.id), (true, second));
-        program.go(Shot::black(), Way::Cut, 2000, 200);
+        program.go(Shot::black(), Way::Cut, Pace { begun: 2000, long: 200, ..Pace::default() });
         assert!(program.passing.is_none() && program.on.scene.layers.is_empty());
+    }
+
+    #[test]
+    fn a_film_over_it_can_have_a_moment_of_silence() {
+        let heard = |dip, sides, time| Pace { long: 100, dip, ..Pace::default() }.heard(sides, time);
+        assert_eq!([0, 25, 50, 100].map(|t| heard(None, (1.0, 0.0), t)), [1.0, 0.75, 0.5, 0.0]);
+        assert_eq!([0, 20, 40, 70, 100].map(|t| heard(Some(0.4), (1.0, 0.0), t)), [1.0, 0.5, 0.0, 0.0, 0.0]);
+        let new = [0, 20, 40, 70, 100].map(|t| heard(Some(0.4), (0.0, 1.0), t));
+        assert!(new[..3] == [0.0; 3] && (new[3] - 0.5).abs() < 0.001 && new[4] == 1.0, "{new:?}");
+        assert_eq!([0, 40, 100].map(|t| heard(Some(0.4), (1.0, 1.0), t)), [1.0; 3], "what is in both scenes goes on");
+        assert_eq!([heard(Some(0.0), (1.0, 0.0), 0), heard(Some(1.0), (0.0, 1.0), 100)], [0.0, 0.0]);
+        let mut way = Way::Stinger { file: "a.webm".into(), point: u32::MAX, dip: true };
+        way.mend();
+        assert_eq!(way, Way::Stinger { file: "a.webm".into(), point: LONGEST, dip: true });
     }
 
     #[test]

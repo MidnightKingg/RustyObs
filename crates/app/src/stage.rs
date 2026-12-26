@@ -2,6 +2,7 @@
 //! to the encoders and the window.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -11,13 +12,13 @@ use rusty_core::filter::{Filter, Kind};
 use rusty_core::geometry::{Point, Rect, Turned};
 use rusty_core::group::{Inner, Lens, Within};
 use rusty_core::project::{Id, Layer, Project, Scene, Size, Source};
-use rusty_core::transition::{Program, Shot};
+use rusty_core::transition::{Program, Shot, Way};
 use rusty_win::clock::{SECOND, now};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
 use rusty_win::filter::Slot;
 use rusty_win::gpu::{Canvas, Gpu, Picture};
-use rusty_win::player::Tools;
+use rusty_win::player::{Order, Tools};
 use rusty_win::{Result, say};
 
 use crate::mixer::Mixer;
@@ -113,8 +114,8 @@ impl Studio {
             stop: false.into(),
         });
         let (tools, mixer) = (Tools::new(gpu)?, Mixer::start());
-        let sources = Sources::start(&tools, mixer.lines.clone());
-        let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new() };
+        let sources = Sources::start(&tools, mixer.lines());
+        let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new(), film: None };
         let worker = thread::spawn(move || stage.run(&drawn));
         let this = Self { gpu: gpu.clone(), shared, mixer, sources, worker: Some(worker) };
         this.follow(project, &whole(project), false);
@@ -209,6 +210,8 @@ struct Stage {
     /// Those that have layers of their own, and when they were drawn.
     inner: HashMap<What, (i64, Picture)>,
     pools: HashMap<Size, Pool>,
+    /// The film that is played over a transition, and when that began.
+    film: Option<(PathBuf, i64)>,
 }
 
 /// One time the stage is drawn.
@@ -293,12 +296,30 @@ impl Stage {
             player.seen(seen.iter().any(on), seen.iter().take(1 + usize::from(passing.is_some())).any(on));
         }
         self.dress(&now, &seen, small)?;
+        self.roll(&open, passing.and_then(|(p, _)| if let Way::Stinger { file, .. } = &p.way { Some((file.clone(), p.pace.begun)) } else { None }));
 
+        // The window may still show the canvas of the program. When a transition begins, it becomes the one for
+        // the transition: otherwise the window would show the new scene for a moment.
+        let [on, between] = [For::Program, For::Between].map(|what| ((what, 0), false));
+        if passing.is_none() {
+            self.canvases.remove(&between);
+        } else if !self.canvases.contains_key(&between)
+            && let Some(canvas) = self.canvases.remove(&on)
+        {
+            self.canvases.insert(between, canvas);
+        }
         let mut picture = self.scene(&now, For::Program, seen[0], project.canvas)?;
         if let Some((passing, along)) = passing {
             let before = self.scene(&now, For::Before, seen[1], project.canvas)?;
-            let between = self.canvas(((For::Between, 0), false), time, project.canvas, true)?;
-            self.composer.cross(&passing.way, along, &before.picture, &picture.picture, &between)?;
+            let between = self.canvas(between, time, project.canvas, true)?;
+            if let Way::Stinger { file, point, .. } = &passing.way {
+                let below = if time - passing.pace.begun < i64::from(*point) * (SECOND / 1000) { before } else { picture };
+                let film = open.films.get(file).and_then(|film| film.picture(time));
+                let all = std::iter::once(&below.picture).chain(&film).map(|p| (Fill::Picture(p, WHOLE.rect), WHOLE, 1.0));
+                self.composer.paint(&between, (1, 1), all)?;
+            } else {
+                self.composer.cross(&passing.way, along, &before.picture, &picture.picture, &between)?;
+            }
             picture = between;
         }
         let preview = if *studio { Some(self.scene(&now, For::Preview, (project.scene(), project.within()), project.canvas)?.picture) } else { None };
@@ -330,6 +351,19 @@ impl Stage {
             view.thumbs = thumbs;
         }
         Ok(())
+    }
+
+    /// Plays this film from its beginning. One that was played before waits there again.
+    fn roll(&mut self, open: &Open, film: Option<(PathBuf, i64)>) {
+        if film == self.film {
+            return;
+        }
+        let order = |film: &Option<(PathBuf, i64)>, order| film.iter().filter_map(|(file, _)| open.films.get(file)).for_each(|p| p.order(order));
+        if self.film.as_ref().map(|f| &f.0) != film.as_ref().map(|f| &f.0) {
+            order(&self.film, Order::Rewind);
+        }
+        order(&film, Order::Restart);
+        self.film = film;
     }
 
     /// Finds out what each input looks like after its filters. Unless `all` are wanted, those that are not in

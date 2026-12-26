@@ -208,7 +208,7 @@ impl Desk {
 }
 
 /// A file, and a button to choose another one. Returns whether that was pressed.
-fn browse(ui: &mut Ui, name: &str, file: &std::path::Path) -> bool {
+pub(super) fn browse(ui: &mut Ui, name: &str, file: &std::path::Path) -> bool {
     let button = field(ui, name, |ui| {
         let browse = 82.0;
         let mut shown = file.display().to_string();

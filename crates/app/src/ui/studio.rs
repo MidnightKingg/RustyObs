@@ -3,12 +3,13 @@
 
 use egui::{Button, CornerRadius, DragValue, Popup, Rect, ScrollArea, Slider, TextEdit, Ui, pos2, vec2};
 use rusty_core::project::{Id, Project};
-use rusty_core::transition::{LONGEST, Quick, SHORTEST, Shape, Shot, Side, Timed, Transition, Way};
+use rusty_core::transition::{LONGEST, Pace, Quick, SHORTEST, Shape, Shot, Side, Timed, Transition, Way};
 use rusty_win::clock::{SECOND, now};
 
 use super::dialogs::{answers, leaves, window};
+use super::properties::browse;
 use super::sources::field;
-use super::{Desk, PROGRAM, quiet, show_picture};
+use super::{Desk, PROGRAM, Purpose, quiet, show_picture};
 use crate::look::{self, Icon, tone};
 
 /// How wide the part between the preview and the program is.
@@ -66,8 +67,17 @@ impl Desk {
     /// Shows viewers this scene, or nothing at all.
     fn go(&mut self, to: Option<Id>, way: Way, millis: u32) {
         self.left = Some(self.program.on.scene.id);
+        let usual = i64::from(millis) * (SECOND / 1000);
+        let film = |file| self.studio.sources.open().films.get(file).map(|film| film.status().long).filter(|long| *long > 0);
+        let (way, long, dip) = match way {
+            Way::Stinger { ref file, point, dip } => match film(file) {
+                Some(long) => (way, long, dip.then(|| ((i64::from(point) * (SECOND / 1000)) as f32 / long as f32).min(1.0))),
+                None => (Way::Fade, usual, None),
+            },
+            way => (way, usual, None),
+        };
         let shot = to.map_or_else(Shot::black, |id| Shot::of(&self.project, id));
-        self.program.go(shot, way, now(), i64::from(millis) * (SECOND / 1000));
+        self.program.go(shot, way, Pace { begun: now(), long, hand: None, dip });
         self.arrive();
     }
 
@@ -190,7 +200,7 @@ impl Desk {
         });
         for quick in self.project.quick.clone() {
             let Some(name) = self.project.transitions.iter().find(|t| t.id == quick.timed.transition).map(|t| t.name.clone()) else { continue };
-            let cut = self.project.way(quick.timed.transition) == Some(&Way::Cut);
+            let cut = !self.project.way(quick.timed.transition).is_some_and(Way::is_timed);
             let to = if quick.black { " to Black" } else { "" };
             let text = if cut { format!("{name}{to}") } else { format!("{name}{to} ({} ms)", quick.timed.millis) };
             ui.push_id(quick.id, |ui| {
@@ -289,9 +299,22 @@ impl Desk {
                 self.set_transition(mine, false);
             }
         });
-        if way != Way::Cut {
+        if let Way::Stinger { file, .. } = &way
+            && let Some(why) = self.film_trouble(file)
+        {
+            ui.add(egui::Label::new(egui::RichText::new(format!("{why} Fade is used instead.")).color(tone().warn)).wrap());
+        }
+        if way.is_timed() {
             field(ui, "Duration", |ui| duration(ui, &mut self.project.transition.millis));
         }
+    }
+
+    /// Why the film of a stinger cannot be played.
+    fn film_trouble(&self, file: &std::path::Path) -> Option<String> {
+        if file.as_os_str().is_empty() {
+            return Some("No video is chosen yet.".into());
+        }
+        self.studio.sources.open().films.get(file)?.trouble()
     }
 
     fn set_transition(&mut self, id: Id, new: bool) {
@@ -306,6 +329,27 @@ impl Desk {
         window(ui, way.label(), "transition settings", 400.0).open(&mut open).show(ui.ctx(), |ui| {
             field(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut setting.name).desired_width(f32::INFINITY).char_limit(60)));
             edit_way(ui, &mut way);
+            if let Way::Stinger { file, point, dip } = &mut way {
+                if browse(ui, "Video File", file) {
+                    self.ask(Purpose::FilmOf(setting.id));
+                }
+                field(ui, "Transition Point", |ui| ui.add(DragValue::new(point).range(0..=LONGEST).speed(5.0).suffix(" ms")).on_hover_text("When the new scene takes the place of the old one below the video"));
+                let long = self.studio.sources.open().films.get(file).map_or(0, |film| film.status().long);
+                if long > 0 {
+                    field(ui, "", |ui| ui.label(quiet(format!("The video takes {} ms.", long / (SECOND / 1000)))));
+                }
+                let name = |dip: bool| if dip { "Fade out to transition point then fade in" } else { "Crossfade" };
+                field(ui, "Audio Fade Style", |ui| {
+                    egui::ComboBox::from_id_salt("audio fade").width(ui.available_width()).selected_text(name(*dip)).truncate().show_ui(ui, |ui| {
+                        for one in [true, false] {
+                            ui.selectable_value(dip, one, name(one));
+                        }
+                    }).response
+                });
+                if let Some(why) = self.film_trouble(file) {
+                    ui.add(egui::Label::new(egui::RichText::new(why).color(tone().warn)).wrap());
+                }
+            }
             answer = answers(ui, true, &["OK", "Cancel", "Defaults"]);
         });
         let cancelled = answer == Some(1) || !open || leaves(ui);
@@ -361,6 +405,8 @@ fn edit_way(ui: &mut Ui, way: &mut Way) {
     };
     match way {
         Way::Cut | Way::Fade => _ = ui.label(quiet("There is nothing to set.")),
+        // Its film is asked for, which only the window can do.
+        Way::Stinger { .. } => {}
         Way::Slide { to } => side(ui, to),
         Way::Swipe { to, inwards } => {
             side(ui, to);
