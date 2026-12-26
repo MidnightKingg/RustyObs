@@ -192,6 +192,36 @@ mod tests {
         unsafe { DestroyWindow(window).unwrap() };
     }
 
+    /// Games draw with the graphics card, and what they leave in the fourth byte means nothing.
+    #[test]
+    #[ignore = "opens a window for a moment, beside all displays"]
+    fn nothing_shows_through_a_game() {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory2};
+        let (gpu, window) = (Gpu::new().unwrap(), window());
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, AlphaMode: DXGI_ALPHA_MODE_IGNORE, ..Default::default()
+        };
+        let chain = unsafe {
+            let factory: IDXGIFactory2 = gpu.device().cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap().GetParent().unwrap();
+            let chain = factory.CreateSwapChainForHwnd(gpu.device(), window, &desc, None, None).unwrap();
+            for _ in 0..3 {
+                let (back, mut target) = (chain.GetBuffer::<ID3D11Texture2D>(0).unwrap(), None);
+                gpu.device().CreateRenderTargetView(&back, None, Some(&mut target)).unwrap();
+                gpu.context().ClearRenderTargetView(target.as_ref().unwrap(), &[0.8, 0.4, 0.2, 0.0]);
+                chain.Present(1, DXGI_PRESENT(0)).ok().unwrap();
+            }
+            chain
+        };
+        let capture = Capture::start(&gpu, Target::Window(window.0 as isize), false).unwrap();
+        let picture = capture.picture().unwrap();
+        let pixel = gpu.read_texture(&picture.texture, |data, _, _| data[..4].to_vec()).unwrap();
+        assert_eq!(pixel, [51, 102, 204, 255]);
+        drop(chain);
+        unsafe { DestroyWindow(window).unwrap() };
+    }
+
     /// Looks at the size only.
     #[test]
     #[ignore = "opens a window for a moment, beside all displays"]
