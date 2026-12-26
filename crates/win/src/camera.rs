@@ -14,7 +14,7 @@ use windows::Win32::Media::MediaFoundation::CLSID_VideoInputDeviceCategory;
 use windows::core::{GUID, Result};
 
 use crate::compose::Nv12;
-use crate::encode::{long, read};
+use crate::encode::long;
 use crate::gpu::Gpu;
 use crate::registry::{self, get, set};
 use crate::say;
@@ -61,6 +61,11 @@ fn library() -> Option<PathBuf> {
 /// Whether other programs can find the camera.
 pub fn installed() -> bool {
     library().is_some_and(|file| is_told(CLASSES, &file))
+}
+
+/// What has to be done before the camera can start, and takes a while: nothing, on Windows.
+pub fn prepare() -> Option<JoinHandle<std::result::Result<(), String>>> {
+    None
 }
 
 /// Takes the camera out of Windows again.
@@ -110,12 +115,22 @@ impl Camera {
             let mut bytes = Vec::new();
             for (picture, size, fps) in todo {
                 bytes.resize(long(size), 0);
-                if read(&gpu, &picture, size.0, &mut bytes).is_ok() {
+                if picture.read(&gpu, &mut bytes).is_ok() {
                     writer.give(size, fps, &bytes);
                 }
             }
         });
         Ok(Self { pictures: Some(pictures), worker: Some(worker) })
+    }
+
+    /// What other programs call it.
+    pub fn name(&self) -> &str {
+        NAME
+    }
+
+    /// Why it shows nothing any more: it is only memory, which cannot fail.
+    pub fn trouble(&self) -> Option<String> {
+        None
     }
 
     /// Hands on a picture of this size, unless there are still others to do.

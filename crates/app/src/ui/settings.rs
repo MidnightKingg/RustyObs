@@ -10,7 +10,8 @@ use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Maker};
 use rusty_win::sound::Device;
-use rusty_win::{ask, desk, ffmpeg, secret};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{ask, desk, ffmpeg};
 
 use super::audio::tracks;
 use super::dialogs::bare_modal;
@@ -257,7 +258,7 @@ impl Desk {
             let Some(key) = sheet.keys.get(&destination.id).map(|k| k.trim()).filter(|k| !k.is_empty()) else { continue };
             match secret::seal(key) {
                 Some(sealed) => destination.sealed = sealed,
-                None => self.notice(format!("{}: Windows could not encrypt the stream key, so it was not saved.", destination.title())),
+                None => self.notice(format!("{}: {KEEPER} could not encrypt the stream key, so it was not saved.", destination.title())),
             }
         }
         if !self.busy() && sheet.canvas != self.project.canvas {
@@ -322,7 +323,7 @@ impl Desk {
                 });
             });
         });
-        ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts your keys and your logins so that only you can use them, on this computer."));
+        ui.label(quiet(format!("All that are switched on get the stream at the same time. {KEEPER} encrypts your keys and your logins so that only you can use them, on this computer.")));
         let backend = self.devices.backend();
         let mut gone = None;
         // To look sizes up in while they are changed.
@@ -553,7 +554,7 @@ impl Desk {
         heading(ui, "Global Audio Devices");
         ui.label(quiet("They are heard in every scene. A sound that belongs to one scene only is added there as a source."));
         for (at, slot) in sheet.slots.iter_mut().enumerate() {
-            let list: &[Device] = if at < DESKTOPS { &found.speakers } else { &found.microphones };
+            let list = found.heard(at < DESKTOPS);
             let mine = match slot {
                 None => "Disabled",
                 Some(None) => "Default",
@@ -730,7 +731,13 @@ impl Desk {
         ui.label(quiet(match (&backend, there) {
             _ if sheet.prefs.ffmpeg != self.prefs.ffmpeg => "It is looked at when you press Apply.".to_owned(),
             (None, _) => "Looking for it".to_owned(),
-            (_, Some(ffmpeg)) => format!("Version {}. It encodes what Windows cannot, and writes MOV, WebM and AVI. It gets the picture and the sound, and never a stream key.", ffmpeg.version),
+            (_, Some(ffmpeg)) => {
+                let does = if cfg!(windows) { "It encodes what Windows cannot, and writes MOV, WebM and AVI" } else { "It encodes, and it writes MOV, WebM and AVI" };
+                format!("Version {}. {does}. It gets the picture and the sound, and never a stream key.", ffmpeg.version)
+            }
+            #[cfg(unix)]
+            (_, None) => format!("Not found. Umbercast needs this free program to record and to stream. {}.", rusty_win::ffmpeg::HELP),
+            #[cfg(windows)]
             (_, None) => "Not found. Umbercast records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));
     }
@@ -1158,5 +1165,8 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
     toggle(ui, &mut prefs.projectors.keep, "Save projectors on exit");
     heading(ui, "Window");
     toggle(ui, &mut prefs.hidden, "Hide Umbercast windows from screen capture");
+    if cfg!(target_os = "macos") {
+        ui.label(quiet("From macOS 15.4 on, only Umbercast leaves them out. Other programs that capture this display still see them."));
+    }
     toggle(ui, &mut prefs.on_top, "Always On Top");
 }

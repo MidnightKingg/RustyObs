@@ -13,7 +13,7 @@ if errorlevel 1 (
 
 for /f "tokens=3" %%v in ('findstr /b /c:"version = " Cargo.toml') do set "version=%%~v"
 echo Building Umbercast %version%. The first time takes some minutes.
-cargo build --release --locked
+cargo build --release --locked --workspace
 if errorlevel 1 goto failed
 
 rem The setup carries the program and the virtual camera behind itself.

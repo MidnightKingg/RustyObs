@@ -212,7 +212,7 @@ impl Desk {
         let pixel = ui.ctx().pixels_per_point();
         let mut scale = self.sight.zoom.map_or(fits, |z| z / pixel);
         let wheel = ui.input(|i| i.smooth_scroll_delta().y + i.zoom_delta().ln() * 400.0);
-        if wheel != 0.0 && response.contains_pointer() && (self.sight.zoom.is_some() || ui.input(|i| i.modifiers.ctrl)) {
+        if wheel != 0.0 && response.contains_pointer() && (self.sight.zoom.is_some() || ui.input(|i| i.modifiers.command)) {
             let new = (scale * (wheel / 400.0).exp()).clamp(fits.min(0.05), 16.0);
             // What is under the mouse stays there.
             let at = response.hover_pos().unwrap_or(inner.center()) - inner.center();
@@ -387,7 +387,7 @@ impl Desk {
         }
         let (Some(drag), Some(at)) = (&self.drag, mouse) else { return };
         let sight = self.on(sight, drag.layer);
-        let held = ui.input(|i| Held { free: i.modifiers.shift, cut: i.modifiers.alt, loose: i.modifiers.ctrl || !self.prefs.snap.on });
+        let held = ui.input(|i| Held { free: i.modifiers.shift, cut: i.modifiers.alt, loose: i.modifiers.command || !self.prefs.snap.on });
         let (across, down) = lines(&self.project, &self.all_chosen(), self.prefs.snap, |l| self.size_of(l));
         let (new, hits) = dragged(drag, sight.from(at), self.size_of(&drag.start), (&across, &down), self.prefs.snap.reach / sight.grain(), held);
         ui.set_cursor_icon(match drag.grip {

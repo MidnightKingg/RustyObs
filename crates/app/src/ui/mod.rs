@@ -145,7 +145,7 @@ pub struct Desk {
     chat: Room,
     /// What is written for the chat, and not sent yet.
     writing: String,
-    window: isize,
+    pub window: isize,
     chosen: Option<Id>,
     /// Others that are chosen with it.
     also: Vec<Id>,
@@ -184,6 +184,8 @@ pub struct Desk {
     /// Asks which keys are pressed, when hotkeys are chosen.
     any_key: fn() -> Option<Combo>,
     open_camera: camera::OpenCamera,
+    prepare_camera: fn() -> Option<camera::Coming>,
+    camera_comes: Option<camera::Coming>,
     /// The newest version, while it is looked for without being asked.
     newer: Option<updates::Found>,
     /// Whether the setup can replace this program, and how it is started. Tests start none.
@@ -285,6 +287,8 @@ impl Desk {
             holding: Vec::new(),
             any_key: keys::any,
             open_camera: rusty_win::camera::Camera::start,
+            prepare_camera: rusty_win::camera::prepare,
+            camera_comes: None,
             newer: None,
             installed: crate::update::installed,
             start_update: crate::update::begin,
@@ -454,9 +458,9 @@ impl Desk {
             return;
         }
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)));
-        if pressed(Modifiers::CTRL, Key::Y) || pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) {
+        if pressed(Modifiers::COMMAND, Key::Y) || pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
             self.travel(History::redo);
-        } else if pressed(Modifiers::CTRL, Key::Z) {
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.travel(History::undo);
         }
         if pressed(Modifiers::NONE, Key::F11) {
@@ -494,11 +498,11 @@ impl Desk {
             return;
         }
         for (key, change) in menus::CHANGE_KEYS {
-            if pressed(Modifiers::CTRL, key) {
+            if pressed(Modifiers::COMMAND, key) {
                 self.change_all(change);
             }
         }
-        if pressed(Modifiers::CTRL, Key::E) {
+        if pressed(Modifiers::COMMAND, Key::E) {
             self.edit_transform(id);
         }
         if self.sight.locked {
@@ -671,7 +675,7 @@ impl Desk {
         for one in self.ending.drain(..) {
             _ = one.join();
         }
-        // Windows may end the program as soon as this is done.
+        // The system may end the program as soon as this is done.
         self.saver.wait();
     }
 
@@ -682,7 +686,7 @@ impl Desk {
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
-            Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
+            Purpose::Ffmpeg => ask::What::File("FFmpeg", rusty_win::ffmpeg::NAME),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
@@ -754,7 +758,7 @@ impl Desk {
                 let id = self.project.add_input(Source::Picture { file }, place);
                 self.choose(Some(id));
             }
-            Err(_) => self.notice(format!("{} is not something that Windows can show or play.", file.display())),
+            Err(_) => self.notice(format!("{} is not something that Umbercast can show or play.", file.display())),
         }
     }
 
@@ -852,10 +856,20 @@ struct Devices {
 struct Found {
     displays: Vec<desk::Display>,
     windows: Vec<desk::Window>,
+    /// Those whose sound can be heard.
+    programs: Vec<desk::Window>,
     webcams: Vec<webcam::Device>,
     speakers: Vec<devices::Device>,
     microphones: Vec<devices::Device>,
     fonts: Vec<String>,
+}
+
+impl Found {
+    /// What there is to listen to: devices that play, or those that record.
+    fn heard(&self, plays: bool) -> &[devices::Device] {
+        // macOS gives the sound of all programs, whichever device they play on.
+        if !plays { &self.microphones } else if cfg!(target_os = "macos") { &[] } else { &self.speakers }
+    }
 }
 
 impl Devices {
@@ -894,6 +908,7 @@ impl Devices {
                 let found = Found {
                     displays: desk::displays(),
                     windows: desk::windows(),
+                    programs: devices::programs(),
                     webcams: webcam::devices(),
                     speakers: devices::devices(devices::Kind::Desktop),
                     microphones: devices::devices(devices::Kind::Microphone),

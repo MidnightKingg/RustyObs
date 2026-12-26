@@ -212,12 +212,17 @@ impl Live {
             Kind::Camera(webcam) => webcam.trouble(),
             Kind::Played(player) => player.trouble(),
             Kind::Web(page) => page.trouble(),
+            Kind::Screen(capture) => capture.lock().unwrap().trouble(),
             _ => None,
         }
     }
 
     pub fn player(&self) -> Option<&Player> {
         if let Kind::Played(player) = &self.kind { Some(player) } else { None }
+    }
+
+    pub fn screen(&self) -> Option<&Mutex<Capture>> {
+        if let Kind::Screen(capture) = &self.kind { Some(capture) } else { None }
     }
 
     pub fn page(&self) -> Option<&page::Page> {

@@ -1,35 +1,34 @@
-//! Encoders: those of the graphics cards, that of Windows on the processor, and those of FFmpeg.
+//! Encoders: those that the system has, and those of FFmpeg.
 
 use std::collections::VecDeque;
 use std::io::{BufReader, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusty_core::project::Size;
 use rusty_core::back::Back;
 use rusty_core::codec::{RECORDED, STREAMED, Tool, Wish, tools};
-use rusty_core::video::{self, Unpacked};
+use rusty_core::video::Unpacked;
 use rusty_core::{Codec, Effort, PICTURE_CLOCK, Packet, Quality, VideoFormat};
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL};
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Variant::VARIANT;
-use windows::core::{Error, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
 use crate::clock::SECOND;
 use crate::compose::Nv12;
+use crate::engine::{self, Engine, Found};
 use crate::ffmpeg::{self, Ffmpeg, Run};
 use crate::gpu::Gpu;
-use crate::{media, say};
+use crate::{Error, Result, say, wrong};
 
 /// How many pictures may wait for the encoder before one is left out.
 const WAITING: usize = 6;
+/// How much memory they may take while FFmpeg starts, which takes a moment and begins with the first picture.
+const STARTING: usize = MEMORY / 4;
 /// How long it may say nothing at the end.
-const PATIENCE: Duration = Duration::from_secs(3);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
+/// How long FFmpeg may be busy without taking or giving anything. A slow encoder can need seconds for a group of pictures.
+const HANGS: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 30 });
 /// How much memory pictures may take on their way to whoever encodes them elsewhere, if they are more than a few.
 const MEMORY: usize = 1 << 30;
 
@@ -58,7 +57,7 @@ pub enum Out {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Maker {
     pub codec: Codec,
-    /// What Windows or FFmpeg calls it. It stays the same.
+    /// What the system or FFmpeg calls it. It stays the same.
     pub name: String,
     pub hardware: bool,
     /// The entry of FFmpeg, if it is one of these.
@@ -98,7 +97,7 @@ pub struct Backend {
 impl Backend {
     /// Takes a moment.
     pub fn look() -> Self {
-        let ffmpeg = media::start().ok().and_then(|()| ffmpeg::get());
+        let ffmpeg = engine::start().ok().and_then(|()| ffmpeg::get());
         Self { makers: makers(ffmpeg.as_ref()), ffmpeg }
     }
 
@@ -112,11 +111,11 @@ fn makers(ffmpeg: Option<&Arc<Ffmpeg>>) -> Vec<Maker> {
     for codec in STREAMED.iter().map(|s| s.codec).chain(RECORDED.iter().map(|r| r.codec)) {
         for one in ways(codec, "", ffmpeg) {
             let (name, tool) = match &one {
-                One::Windows(activate, _) => (media::text(activate, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default(), None),
+                One::System(found) => (found.name(), None),
                 One::Program(tool, _) => (tool.name.to_owned(), Some(*tool)),
                 One::Memory => continue,
             };
-            let new = Maker { codec, name, hardware: matches!(one, One::Windows(_, Way::Card | Way::OtherCard)) || tool.is_some_and(|t| t.hardware), tool };
+            let new = Maker { codec, name, hardware: matches!(&one, One::System(found) if found.hardware()) || tool.is_some_and(|t| t.hardware), tool };
             // One for each display that a graphics card has, and codecs that are in both lists.
             if !all.contains(&new) {
                 all.push(new);
@@ -127,8 +126,8 @@ fn makers(ffmpeg: Option<&Arc<Ffmpeg>>) -> Vec<Maker> {
 }
 
 /// One way to encode.
-enum One {
-    Windows(IMFActivate, Way),
+pub(crate) enum One {
+    System(Found),
     Program(&'static Tool, Arc<Ffmpeg>),
     /// Not at all: the pictures are handed on as they are.
     Memory,
@@ -139,14 +138,11 @@ fn ways(codec: Codec, by: &str, ffmpeg: Option<&Arc<Ffmpeg>>) -> Vec<One> {
     if codec == Codec::Raw {
         return vec![One::Memory];
     }
-    let (mut cards, windows): (Vec<_>, Vec<_>) = encoders(codec).unwrap_or_default().into_iter().partition(|(_, hardware)| *hardware);
-    // A card of its own encodes better than one within the processor, even if the pictures have to be copied.
-    cards.sort_by_cached_key(|(activate, _)| std::cmp::Reverse(Gpu::memory(vendor(activate))));
-    let cards = cards.into_iter().flat_map(|(activate, _)| [Way::Card, Way::OtherCard].map(|way| One::Windows(activate.clone(), way)));
+    let (cards, others): (Vec<_>, Vec<_>) = engine::find(codec).into_iter().partition(Found::hardware);
     let programs = ffmpeg.into_iter().flat_map(|f| tools(codec).iter().filter(|t| f.has(t)).map(|t| One::Program(t, f.clone())));
-    let mut all: Vec<One> = cards.chain(programs).chain(windows.into_iter().map(|(activate, _)| One::Windows(activate, Way::Processor))).collect();
+    let mut all: Vec<One> = cards.into_iter().map(One::System).chain(programs).chain(others.into_iter().map(One::System)).collect();
     let named = |one: &One| match one {
-        One::Windows(activate, _) => media::text(activate, &MFT_FRIENDLY_NAME_Attribute).is_some_and(|name| name == by),
+        One::System(found) => found.name() == by,
         One::Program(tool, _) => tool.name == by,
         One::Memory => false,
     };
@@ -157,7 +153,9 @@ fn ways(codec: Codec, by: &str, ffmpeg: Option<&Arc<Ffmpeg>>) -> Vec<One> {
     all
 }
 
-enum Job {
+/// What an encoder has to do. Those of a graphics card also say here what they want and have.
+#[cfg_attr(unix, expect(dead_code, reason = "only Windows' own say so"))]
+pub(crate) enum Job {
     Picture(Arc<Nv12>, i64),
     Key,
     Wants,
@@ -171,13 +169,15 @@ enum Job {
 pub struct Encoder {
     jobs: Sender<Job>,
     waiting: Arc<AtomicUsize>,
+    /// How many may wait now.
+    room: Arc<AtomicUsize>,
     worker: Option<JoinHandle<()>>,
     pub name: String,
 }
 
 impl Encoder {
     pub fn start(gpu: &Gpu, settings: Settings, out: impl FnMut(Out) + Send + 'static) -> Result<Self> {
-        media::start()?;
+        engine::start()?;
         let ffmpeg = if tools(settings.codec).is_empty() || settings.codec == Codec::Raw { None } else { ffmpeg::get() };
         let ways = ways(settings.codec, &settings.by, ffmpeg.as_ref());
         Self::with(gpu, settings, ways, out)
@@ -187,37 +187,39 @@ impl Encoder {
     fn with(gpu: &Gpu, settings: Settings, ways: Vec<One>, mut out: impl FnMut(Out) + Send + 'static) -> Result<Self> {
         let (jobs, mut todo) = channel();
         let more = if tools(settings.codec).is_empty() || ffmpeg::get().is_some() { "" } else { ". FFmpeg has one: see Settings, Advanced" };
-        let mut last = Error::new(E_FAIL, format!("this computer has no encoder for {}{more}", settings.codec.name()));
+        let mut last = wrong(format!("this computer has no encoder for {}{more}", settings.codec.name()));
         for one in ways {
             match Work::open(gpu, &one, &settings, &jobs) {
                 Ok(mut work) => {
                     let name = match &one {
-                        One::Windows(activate, _) => media::text(activate, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default(),
+                        One::System(found) => found.name(),
                         One::Program(tool, _) => tool.name.to_owned(),
                         One::Memory => String::new(),
                     };
                     let waiting = Arc::new(AtomicUsize::new(0));
                     let left = waiting.clone();
+                    let room = Arc::new(AtomicUsize::new(if let One::Program(..) = &one { (settings.fps as usize).min(STARTING / long(settings.size).max(1)).max(WAITING) } else { WAITING }));
+                    let less = room.clone();
                     let worker = thread::spawn(move || {
-                        crate::com();
+                        engine::enter();
                         let mut telling = Telling { settings, told: false, out: &mut out };
                         let done = match &mut work {
-                            Work::Windows(engine) => engine.run(&todo, &left, &mut telling).map_err(|e| say(&e)),
-                            Work::Program(program) => program.run(&mut todo, &left, &mut telling),
+                            Work::System(engine) => engine.run(&todo, &left, &mut telling).map_err(|e| say(&e)),
+                            Work::Program(program) => program.run(&mut todo, (&left, &less), &mut telling),
                             Work::Memory(gpu) => in_memory(gpu, &todo, &left, &mut telling).map_err(|e| say(&e)),
                         };
                         if let Err(why) = done {
                             // From now on nobody takes pictures: all are left out.
-                            left.store(WAITING, Ordering::Release);
+                            less.store(0, Ordering::Release);
                             out(Out::Failed(why));
                         }
                     });
-                    return Ok(Self { jobs, waiting, worker: Some(worker), name });
+                    return Ok(Self { jobs, waiting, room, worker: Some(worker), name });
                 }
                 Err(e) => last = e,
             }
-            if let One::Windows(activate, _) = &one {
-                _ = unsafe { activate.ShutdownObject() };
+            if let One::System(found) = &one {
+                found.close();
             }
             // What the failed one had to say does not concern the next.
             while todo.try_recv().is_ok() {}
@@ -225,9 +227,14 @@ impl Encoder {
         Err(last)
     }
 
+    /// How many pictures may wait for it. More than usual while it starts.
+    pub fn room(&self) -> usize {
+        self.room.load(Ordering::Acquire)
+    }
+
     /// Returns whether it is taken: the encoder may be too slow. `time`: in Windows' units from the start.
     pub fn give(&self, picture: Arc<Nv12>, time: i64) -> bool {
-        if self.waiting.load(Ordering::Acquire) >= WAITING {
+        if self.waiting.load(Ordering::Acquire) >= self.room() {
             return false;
         }
         self.waiting.fetch_add(1, Ordering::AcqRel);
@@ -250,7 +257,7 @@ impl Drop for Encoder {
 }
 
 /// Tells what was made: the format once, before the first packet.
-struct Telling<'a, F> {
+pub(crate) struct Telling<'a, F> {
     settings: Settings,
     told: bool,
     out: &'a mut F,
@@ -258,7 +265,7 @@ struct Telling<'a, F> {
 
 impl<F: FnMut(Out)> Telling<'_, F> {
     /// `time`: in Windows' units.
-    fn tell(&mut self, made: Unpacked, time: i64) {
+    pub fn tell(&mut self, made: Unpacked, time: i64) {
         if let (false, Some(config)) = (self.told, made.config) {
             self.told = true;
             let Settings { codec, size: (width, height), fps, quality, .. } = self.settings;
@@ -272,14 +279,14 @@ impl<F: FnMut(Out)> Telling<'_, F> {
 
     fn packet(&mut self, data: Arc<[u8]>, time: i64, key: bool) {
         // Rounded: times that Windows cut off would be uneven otherwise.
-        let time = (time * i64::from(PICTURE_CLOCK) + SECOND / 2) / SECOND;
+        let time = (time * i64::from(PICTURE_CLOCK) + SECOND / 2).div_euclid(SECOND);
         (self.out)(Out::Packet(Packet { data, time, key }));
     }
 }
 
 /// An encoder that is ready.
 enum Work {
-    Windows(Engine),
+    System(Engine),
     Program(Program),
     Memory(Gpu),
 }
@@ -287,17 +294,11 @@ enum Work {
 impl Work {
     fn open(gpu: &Gpu, one: &One, settings: &Settings, tell: &Sender<Job>) -> Result<Self> {
         Ok(match one {
-            One::Windows(activate, way) => Self::Windows(Engine::open(gpu, activate, *way, settings, tell)?),
+            One::System(found) => Self::System(Engine::open(gpu, found, settings, tell)?),
             One::Program(tool, ffmpeg) => Self::Program(Program::open(gpu, tool, ffmpeg, settings)?),
             One::Memory => Self::Memory(gpu.clone()),
         })
     }
-}
-
-/// Writes a picture out, its rows without gaps.
-pub(crate) fn read(gpu: &Gpu, picture: &Nv12, wide: u32, into: &mut [u8]) -> Result<()> {
-    let wide = wide as usize;
-    gpu.read_texture(&picture.texture, |data, pitch, _| data.chunks(pitch).zip(into.chunks_exact_mut(wide)).for_each(|(from, to)| to.copy_from_slice(&from[..wide])))
 }
 
 pub(crate) fn long((width, height): Size) -> usize {
@@ -332,7 +333,7 @@ fn in_memory<F: FnMut(Out)>(gpu: &Gpu, todo: &Receiver<Job>, waiting: &AtomicUsi
             }
         };
         if let Some(bytes) = Arc::get_mut(&mut pool[at]) {
-            read(gpu, &picture, size.0, bytes)?;
+            picture.read(gpu, bytes)?;
         }
         waiting.fetch_sub(1, Ordering::AcqRel);
         telling.packet(pool[at].clone(), time, true);
@@ -355,345 +356,97 @@ impl Program {
         args.extend([format!("{}x{}", size.0, size.1), "-framerate".into(), fps.to_string(), "-i".into(), "pipe:0".into()]);
         args.extend(tool.arguments(&Wish { size, fps, quality, key, effort, profile: "" }, &[]));
         args.extend(["-flush_packets", "1", "-f", Back::<BufReader<std::process::ChildStdout>>::format(codec), "pipe:1"].map(str::to_owned));
-        let run = ffmpeg.run(&args, true).map_err(|e| Error::new(E_FAIL, format!("FFmpeg: {e}")))?;
+        let run = ffmpeg.run(&args, true).map_err(|e| wrong(format!("FFmpeg: {e}")))?;
         Ok(Self { gpu: gpu.clone(), codec, fps, run: Some(run) })
     }
 
-    fn run<F: FnMut(Out)>(&mut self, todo: &mut Receiver<Job>, waiting: &AtomicUsize, telling: &mut Telling<F>) -> std::result::Result<(), String> {
+    fn run<F: FnMut(Out)>(&mut self, todo: &mut Receiver<Job>, (waiting, room): (&AtomicUsize, &AtomicUsize), telling: &mut Telling<F>) -> std::result::Result<(), String> {
         let Some(mut run) = self.run.take() else { return Ok(()) };
         let (Some(mut to), Some(from)) = (run.input.take(), run.output.take()) else { return Err("FFmpeg cannot be talked with".into()) };
         // It counts its pictures and not their times, of which some may be missing.
         let times = Mutex::new(VecDeque::new());
-        let (gpu, given, size) = (&self.gpu, &times, telling.settings.size);
-        let read_back = thread::scope(|s| {
+        // Since when it has something to do and gives no sign of life.
+        let busy = Mutex::new(None);
+        let (gpu, given, size, since) = (&self.gpu, &times, telling.settings.size, &busy);
+        let (done, over) = channel::<()>();
+        let writes = done.clone();
+        let (read_back, hangs) = thread::scope(|s| {
+            let run = &mut run;
+            let watch = s.spawn(move || {
+                while over.recv_timeout(Duration::from_millis(200)) == Err(RecvTimeoutError::Timeout) {
+                    if since.lock().unwrap().is_some_and(|since: Instant| since.elapsed() > HANGS) {
+                        run.stop();
+                        return true;
+                    }
+                }
+                false
+            });
             s.spawn(move || {
-                let mut bytes = vec![0; long(size)];
+                let _writes = writes;
+                let (mut bytes, mut count) = (vec![0; long(size)], 0);
                 for job in todo.iter() {
                     let (picture, time) = match job {
                         Job::Picture(picture, time) => (picture, time),
                         Job::End => break,
                         _ => continue,
                     };
-                    let done = read(gpu, &picture, size.0, &mut bytes);
-                    waiting.fetch_sub(1, Ordering::AcqRel);
-                    given.lock().unwrap().push_back(time);
+                    let done = picture.read(gpu, &mut bytes);
+                    let none = waiting.fetch_sub(1, Ordering::AcqRel) == 1;
+                    let mut times = given.lock().unwrap();
+                    if none && times.len() < count {
+                        // Some came back, and no others wait: it has started.
+                        room.store(WAITING, Ordering::Release);
+                    }
+                    times.push_back(time);
+                    drop(times);
+                    count += 1;
                     // If it is gone, it says why when it is asked.
+                    *since.lock().unwrap() = Some(Instant::now());
                     if done.is_err() || to.write_all(&bytes).is_err() {
                         break;
                     }
+                    // Now it may wait for more before it gives something.
+                    *since.lock().unwrap() = None;
                 }
+                *since.lock().unwrap() = Some(Instant::now());
                 // Dropped here, `to` says that there are no more.
             });
-            for made in Back::new(BufReader::new(from), self.codec) {
-                let made = made?;
-                let mut time = if made.data.is_empty() { 0 } else { times.lock().unwrap().pop_front().unwrap_or(0) };
-                if self.codec == Codec::Vvc {
-                    // It sends pictures before those that need them, so FFmpeg shows all of them later: by five
-                    // pictures, for a group of 32. That is taken back here, or the sound would be early.
-                    time -= 5 * SECOND / i64::from(self.fps);
+            let read = || {
+                for made in Back::new(BufReader::new(from), self.codec) {
+                    let made = made?;
+                    if let Some(since) = &mut *busy.lock().unwrap() {
+                        *since = Instant::now();
+                    }
+                    let mut time = if made.data.is_empty() { 0 } else { times.lock().unwrap().pop_front().unwrap_or(0) };
+                    if self.codec == Codec::Vvc {
+                        // It sends pictures before those that need them, so FFmpeg shows all of them later: by five
+                        // pictures, for a group of 32. That is taken back here, or the sound would be early.
+                        time -= 5 * SECOND / i64::from(self.fps);
+                    }
+                    telling.tell(made, time);
                 }
-                telling.tell(made, time);
-            }
-            Ok::<(), std::io::Error>(())
+                Ok::<(), std::io::Error>(())
+            };
+            let read_back = read();
+            drop(done);
+            (read_back, watch.join().unwrap_or(false))
         });
+        if hangs {
+            return Err("FFmpeg does not answer, so it was stopped".into());
+        }
         run.finish(PATIENCE)?;
         read_back.map_err(|e| format!("FFmpeg: {e}"))
     }
 }
 
-/// The number of who made its graphics card.
-fn vendor(activate: &IMFActivate) -> u32 {
-    // Such as VEN_1002.
-    let name = media::text(activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).unwrap_or_default();
-    u32::from_str_radix(name.trim_start_matches("VEN_"), 16).unwrap_or(0)
-}
-
-/// Those of the graphics cards, and that of Windows. None for a codec that Windows does not know.
-fn encoders(codec: Codec) -> Result<Vec<(IMFActivate, bool)>> {
-    let Some((subtype, _)) = windows_name(codec) else { return Ok(Vec::new()) };
-    let from = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-    let to = MFT_REGISTER_TYPE_INFO { guidSubtype: subtype, ..from };
-    let mut all = Vec::new();
-    for (flags, hardware) in [(MFT_ENUM_FLAG_HARDWARE, true), (MFT_ENUM_FLAG_SYNCMFT, false)] {
-        let list = media::listed(|list, count| unsafe { MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags | MFT_ENUM_FLAG_SORTANDFILTER, Some(&from), Some(&to), list, count) })?;
-        all.extend(list.into_iter().map(|a| (a, hardware)));
-    }
-    Ok(all)
-}
-
-/// What Windows calls a codec, and its usual profile.
-fn windows_name(codec: Codec) -> Option<(GUID, i32)> {
-    Some(match codec {
-        Codec::H264 => (MFVideoFormat_H264, eAVEncH264VProfile_High.0),
-        Codec::Hevc => (MFVideoFormat_HEVC, eAVEncH265VProfile_Main_420_8.0),
-        Codec::Av1 => (MFVideoFormat_AV1, eAVEncAV1VProfile_Main_420_8.0),
-        _ => return None,
-    })
-}
-
-/// Hears from an encoder of a graphics card when it wants a picture or has a packet.
-#[implement(IMFAsyncCallback)]
-struct Hear {
-    events: IMFMediaEventGenerator,
-    tell: Mutex<Sender<Job>>,
-}
-
-impl IMFAsyncCallback_Impl for Hear_Impl {
-    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn Invoke(&self, result: Ref<IMFAsyncResult>) -> Result<()> {
-        let event = unsafe { self.events.EndGetEvent(result.as_ref())? };
-        let (kind, status) = unsafe { (MF_EVENT_TYPE(event.GetType()? as i32), event.GetStatus()?) };
-        #[expect(non_upper_case_globals, reason = "Windows' own names")]
-        let job = match kind {
-            METransformNeedInput => Some(Job::Wants),
-            METransformHaveOutput => Some(Job::Has),
-            METransformDrainComplete => Some(Job::Drained),
-            MEError => Some(Job::Failed(status.into())),
-            _ => None,
-        };
-        if let Some(job) = job {
-            _ = self.tell.lock().unwrap().send(job);
-        }
-        let again: IMFAsyncCallback = self.to_interface();
-        unsafe { self.events.BeginGetEvent(&again, None) }
-    }
-}
-
-/// Keeps a picture until the encoder has let go of the sample it was in.
-#[implement(IMFAsyncCallback)]
-struct Kept(#[expect(dead_code)] Arc<Nv12>);
-
-impl IMFAsyncCallback_Impl for Kept_Impl {
-    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn Invoke(&self, _: Ref<IMFAsyncResult>) -> Result<()> {
-        Ok(())
-    }
-}
-
-/// How an encoder gets its pictures.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Way {
-    /// As they are, on the same graphics card.
-    Card,
-    /// On another graphics card: they are copied there.
-    OtherCard,
-    /// From the memory, one after the other.
-    Processor,
-}
-
-struct Engine {
-    gpu: Gpu,
-    /// The other card, if it is on one.
-    other: Option<Gpu>,
-    transform: IMFTransform,
-    way: Way,
-    settings: Settings,
-    /// The device, for as long as the encoder uses it.
-    _manager: Option<IMFDXGIDeviceManager>,
-}
-
-unsafe impl Send for Engine {}
-
-impl Engine {
-    fn open(gpu: &Gpu, activate: &IMFActivate, way: Way, settings: &Settings, tell: &Sender<Job>) -> Result<Self> {
-        let (subtype, profile) = windows_name(settings.codec).ok_or_else(Error::empty)?;
-        unsafe {
-            let transform: IMFTransform = activate.ActivateObject()?;
-            let (mut manager, mut other) = (None, None);
-            if way != Way::Processor {
-                transform.GetAttributes()?.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-            }
-            if way == Way::OtherCard {
-                other = Some(Gpu::made_by(vendor(activate))?);
-            }
-            if way != Way::Processor {
-                let mut token = 0;
-                MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-                let manager = manager.as_ref().ok_or_else(Error::empty)?;
-                manager.ResetDevice(other.as_ref().unwrap_or(gpu).device(), token)?;
-                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
-            }
-            let rate = settle(&transform.cast()?, settings)?;
-            let kind = |what: &GUID| -> Result<IMFMediaType> {
-                let kind = MFCreateMediaType()?;
-                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                kind.SetGUID(&MF_MT_SUBTYPE, what)?;
-                kind.SetUINT64(&MF_MT_FRAME_SIZE, media::pair(settings.size.0, settings.size.1))?;
-                kind.SetUINT64(&MF_MT_FRAME_RATE, media::pair(settings.fps, 1))?;
-                kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, media::pair(1, 1))?;
-                kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-                kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
-                kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-                kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-                Ok(kind)
-            };
-            let out = kind(&subtype)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, rate)?;
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
-            transform.SetOutputType(0, &out, 0)?;
-            transform.SetInputType(0, &kind(&MFVideoFormat_NV12)?, 0)?;
-            if way != Way::Processor {
-                let events: IMFMediaEventGenerator = transform.cast()?;
-                let hear: IMFAsyncCallback = Hear { events: events.clone(), tell: Mutex::new(tell.clone()) }.into();
-                events.BeginGetEvent(&hear, None)?;
-            }
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self { gpu: gpu.clone(), other, transform, way, settings: settings.clone(), _manager: manager })
-        }
-    }
-
-    fn run<F: FnMut(Out)>(&mut self, todo: &Receiver<Job>, waiting: &AtomicUsize, out: &mut Telling<F>) -> Result<()> {
-        let (mut wanted, mut pictures, mut ending) = (0, VecDeque::new(), false);
-        while !ending || !pictures.is_empty() {
-            // An encoder that wants none of the last pictures is given up.
-            let job = if ending { todo.recv_timeout(PATIENCE).map_err(|_| Error::new(E_FAIL, "the encoder does not answer"))? } else { todo.recv().unwrap_or(Job::End) };
-            match job {
-                Job::Picture(picture, time) if self.way != Way::Processor => pictures.push_back((picture, time)),
-                Job::Picture(picture, time) => {
-                    unsafe { self.transform.ProcessInput(0, &self.in_memory(&picture, time)?, 0)? };
-                    waiting.fetch_sub(1, Ordering::AcqRel);
-                    self.hand_out(out)?;
-                }
-                Job::Key => _ = unsafe { self.transform.cast::<ICodecAPI>()?.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)) },
-                Job::Wants => wanted += 1,
-                Job::Has => self.hand_out(out)?,
-                Job::Failed(e) => return Err(e),
-                Job::Drained => {}
-                Job::End => ending = true,
-            }
-            while wanted > 0 && let Some((picture, time)) = pictures.pop_front() {
-                let sample = self.on_the_card(picture, time)?;
-                unsafe { self.transform.ProcessInput(0, &sample, 0)? };
-                waiting.fetch_sub(1, Ordering::AcqRel);
-                wanted -= 1;
-            }
-        }
-        unsafe {
-            self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
-            self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
-        }
-        if self.way == Way::Processor {
-            return self.hand_out(out);
-        }
-        while let Ok(job) = todo.recv_timeout(PATIENCE) {
-            match job {
-                Job::Has => self.hand_out(out)?,
-                Job::Failed(e) => return Err(e),
-                Job::Drained => break,
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn long(&self) -> i64 {
-        SECOND / i64::from(self.settings.fps)
-    }
-
-    fn on_the_card(&self, picture: Arc<Nv12>, time: i64) -> Result<IMFSample> {
-        let copy = match &self.other {
-            Some(other) => {
-                let bytes = self.bytes(&picture)?;
-                // Even numbers, and for the encoder alone.
-                Some(other.texture(self.settings.size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, Some((&bytes, self.settings.size.0)))?)
-            }
-            None => None,
-        };
-        unsafe {
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, copy.as_ref().unwrap_or(&picture.texture), 0, false)?;
-            buffer.SetCurrentLength(self.settings.size.0 * self.settings.size.1 * 3 / 2)?;
-            let tracked = MFCreateTrackedSample()?;
-            let kept: IMFAsyncCallback = Kept(picture).into();
-            tracked.SetAllocator(&kept, None::<&IUnknown>)?;
-            let sample: IMFSample = tracked.cast()?;
-            sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(time)?;
-            sample.SetSampleDuration(self.long())?;
-            Ok(sample)
-        }
-    }
-
-    fn in_memory(&self, picture: &Nv12, time: i64) -> Result<IMFSample> {
-        media::sample(&self.bytes(picture)?, time, self.long())
-    }
-
-    fn bytes(&self, picture: &Nv12) -> Result<Vec<u8>> {
-        let mut bytes = vec![0; long(self.settings.size)];
-        read(&self.gpu, picture, self.settings.size.0, &mut bytes)?;
-        Ok(bytes)
-    }
-
-    /// Hands out all packets there are.
-    fn hand_out<F: FnMut(Out)>(&mut self, out: &mut Telling<F>) -> Result<()> {
-        while let Some(sample) = media::output(&self.transform)? {
-            let time = unsafe { sample.GetSampleTime()? };
-            let made = media::with_bytes(&unsafe { sample.ConvertToContiguousBuffer()? }, |bytes| video::unpack(self.settings.codec, bytes))?;
-            out.tell(made, time);
-            // One for each time that an encoder of a graphics card says that it has one.
-            if self.way != Way::Processor {
-                break;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
-            _ = unsafe { shutdown.Shutdown() };
-        }
-    }
-}
-
-/// Tells the encoder how to work, and returns about how many bits a second to expect. What it does not
-/// know, it leaves out; whether it did as told is seen in what comes.
-fn settle(api: &ICodecAPI, settings: &Settings) -> Result<u32> {
-    let set = |what: &GUID, value: u32| unsafe { api.SetValue(what, &VARIANT::from(value)) };
-    _ = set(&CODECAPI_AVEncMPVGOPSize, settings.fps * settings.key.max(1));
-    _ = set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    match settings.effort {
-        Effort::Low => _ = set(&CODECAPI_AVEncCommonQualityVsSpeed, 0),
-        Effort::Normal => {}
-        Effort::High => _ = set(&CODECAPI_AVEncCommonQualityVsSpeed, 100),
-    }
-    let pixels = f64::from(settings.size.0) * f64::from(settings.size.1) * f64::from(settings.fps);
-    match settings.quality {
-        Quality::Steady(rate) => {
-            set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32)?;
-            set(&CODECAPI_AVEncCommonMeanBitRate, rate)?;
-            // No more than a second's worth at once.
-            _ = set(&CODECAPI_AVEncCommonBufferSize, rate);
-            Ok(rate)
-        }
-        Quality::Picture(quality) => {
-            let guess = (pixels * 0.16 * f64::from(quality) / 70.0) as u32;
-            if set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32).is_ok() && set(&CODECAPI_AVEncCommonQuality, quality).is_ok() {
-                return Ok(guess);
-            }
-            set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32)?;
-            set(&CODECAPI_AVEncCommonMeanBitRate, guess)?;
-            Ok(guess)
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::compose::Composer;
     use crate::gpu::Picture;
 
     /// Encodes three seconds of noise, another every fifth picture, and returns the packets.
-    fn noise(codec: Codec, ways: Vec<One>, quality: Quality) -> Result<Vec<Packet>> {
+    pub fn noise(codec: Codec, ways: Vec<One>, quality: Quality) -> Result<Vec<Packet>> {
         let (gpu, size) = (Gpu::new().unwrap(), (640, 360));
         let composer = Composer::new(&gpu).unwrap();
         let (tell, told) = channel();
@@ -734,46 +487,59 @@ mod tests {
     }
 
     #[test]
-    fn every_encoder_keeps_to_its_rate_and_its_key_pictures() {
-        media::start().unwrap();
-        assert!(encoders(Codec::H264).unwrap().iter().any(|(_, hardware)| !hardware), "Windows always has one");
-        for (codec, one) in [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().flat_map(|c| ways(c, "", None).into_iter().map(move |one| (c, one))) {
-            let One::Windows(activate, way) = &one else { unreachable!() };
-            // Each is there for both of the ways to a graphics card, and only one of them is right.
-            let (hardware, name) = (*way != Way::Processor, media::text(activate, &MFT_FRIENDLY_NAME_Attribute));
-            // Another key picture is asked for in the middle.
-            let packets = match noise(codec, vec![one], Quality::Steady(2_000_000)) {
-                Ok(packets) => packets,
-                Err(e) if hardware => {
-                    println!("{codec:?} {name:?}: {e}");
-                    continue;
-                }
-                Err(e) => panic!("{e}"),
-            };
-            assert_eq!(packets.len(), 90);
-            let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000).collect();
-            assert!(keys.starts_with(&[0, 60]), "one every two seconds: {keys:?}");
-            // Pictures that wait are still before it.
-            assert!(keys.get(2).is_some_and(|k| (66..=76).contains(k)), "and one when it is asked for: {keys:?}");
-            let bits = packets.iter().map(|p| p.data.len() * 8).sum::<usize>() / 3;
-            println!("hardware: {hardware}, {bits} bits a second");
-            assert!((1_200_000..2_900_000).contains(&bits), "{bits}");
-        }
+    fn a_better_picture_takes_more() {
+        engine::start().unwrap();
+        // Windows has one of its own.
+        let ffmpeg = if cfg!(windows) { None } else { ffmpeg::get() };
+        let [low, high] = [30, 85].map(|q| noise(Codec::H264, ways(Codec::H264, "", ffmpeg.as_ref()), Quality::Picture(q)).unwrap().iter().map(|p| p.data.len()).sum::<usize>());
+        println!("{low} and {high} bytes");
+        assert!(high > low * 3 / 2, "{low} and {high}");
     }
 
     #[test]
-    fn a_better_picture_takes_more() {
-        media::start().unwrap();
-        let [low, high] = [30, 85].map(|q| noise(Codec::H264, ways(Codec::H264, "", None), Quality::Picture(q)).unwrap().iter().map(|p| p.data.len()).sum::<usize>());
-        println!("{low} and {high} bytes");
-        assert!(high > low * 3 / 2, "{low} and {high}");
+    #[ignore = "needs FFmpeg"]
+    fn nothing_is_lost_while_ffmpeg_starts() {
+        engine::start().unwrap();
+        let (gpu, size) = (Gpu::new().unwrap(), (1920, 1080));
+        let ways = ways(Codec::H264, "", ffmpeg::get().as_ref()).into_iter().filter(|one| matches!(one, One::Program(..))).collect();
+        let (tell, told) = channel();
+        let encoder = Encoder::with(&gpu, Settings { codec: Codec::H264, size, fps: 60, key: 2, ..Settings::default() }, ways, move |out| tell.send(out).unwrap()).unwrap();
+        let picture = Arc::new(Nv12::new(&gpu, size).unwrap());
+        let taken = (0..60).filter(|n| {
+            thread::sleep(Duration::from_millis(16));
+            encoder.give(picture.clone(), n * SECOND / 60)
+        }).count();
+        drop(encoder);
+        let made = told.iter().filter(|out| matches!(out, Out::Packet(_))).count();
+        assert_eq!((taken, made), (60, 60));
+    }
+
+    /// One that takes nothing and says nothing, as if its graphics card were stuck.
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_hangs_is_given_up() {
+        let file = std::env::temp_dir().join(format!("umbercast-hangs-{}", std::process::id()));
+        let made = std::process::Command::new("sh").args(["-c", "printf '#!/bin/sh\nexec sleep 100\n' > \"$0\" && chmod 700 \"$0\""]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let ffmpeg = Arc::new(Ffmpeg::pretend(&file));
+        let (gpu, size) = (Gpu::new().unwrap(), (640, 360));
+        let tool = STREAMED[0].tools.last().unwrap();
+        let (tell, told) = channel();
+        let encoder = Encoder::with(&gpu, Settings { codec: Codec::H264, size, fps: 30, ..Settings::default() }, vec![One::Program(tool, ffmpeg)], move |out| tell.send(out).unwrap()).unwrap();
+        let picture = Arc::new(Nv12::new(&gpu, size).unwrap());
+        (0..3).for_each(|n| _ = encoder.give(picture.clone(), n * SECOND / 30));
+        let begun = std::time::Instant::now();
+        drop(encoder);
+        let why = told.iter().find_map(|out| if let Out::Failed(why) = out { Some(why) } else { None }).unwrap();
+        assert!(why.contains("does not answer") && begun.elapsed() < HANGS * 2, "{why}");
+        std::fs::remove_file(file).unwrap();
     }
 
     /// Every codec for streams that this FFmpeg has, one after the other as they come back.
     #[test]
     #[ignore = "needs FFmpeg"]
     fn what_ffmpeg_makes_comes_back() {
-        media::start().unwrap();
+        engine::start().unwrap();
         let ffmpeg = ffmpeg::get().expect("no FFmpeg");
         println!("{} {}, lasting: {}", ffmpeg.file.display(), ffmpeg.version, ffmpeg.lasting);
         for one in STREAMED {
@@ -781,8 +547,10 @@ mod tests {
                 for quality in [Quality::Steady(2_000_000), Quality::Picture(60)] {
                     let packets = noise(one.codec, vec![One::Program(tool, ffmpeg.clone())], quality).unwrap();
                     assert_eq!(packets.len(), 90, "{}", tool.name);
-                    assert!(packets.iter().map(|p| p.time).eq((0..90).map(|n| n * 3000)), "{}: the times are those of the pictures", tool.name);
-                    let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000).collect();
+                    // H.266 is sent so much before it is shown.
+                    let early = if one.codec == Codec::Vvc { 5 } else { 0 };
+                    assert!(packets.iter().map(|p| p.time).eq((0..90).map(|n| (n - early) * 3000)), "{}: the times are those of the pictures", tool.name);
+                    let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000 + early).collect();
                     let bits = packets.iter().map(|p| p.data.len() * 8).sum::<usize>() / 3;
                     println!("{} {quality:?}: keys {keys:?}, {bits} bits a second", tool.name);
                     // H.266 has them only where 32 divides.

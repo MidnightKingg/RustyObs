@@ -207,7 +207,7 @@ impl Desk {
             prefs.motion = Some(Motion::ALL[n].0);
         }
         if prefs.motion.is_none() && prefs.motion() == Motion::Off {
-            ui.label(quiet("Windows is set to show no animations, and Umbercast does the same. Choose one here to have them all the same."));
+            ui.label(quiet("Your system is set to show no animations, and Umbercast does the same. Choose one here to have them all the same."));
         }
         heading(ui, "Size");
         field(ui, "Size of Everything", |ui| {

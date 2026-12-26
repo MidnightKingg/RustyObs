@@ -38,9 +38,12 @@ use rusty_win::show::Brush;
 use rusty_win::{ask, desk, keys, power, say};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
+#[cfg(not(windows))]
+use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::log::Log;
@@ -52,6 +55,10 @@ const TITLE: &str = "Umbercast";
 
 /// Everything is finished: the program can be ended.
 static OVER: AtomicBool = AtomicBool::new(false);
+
+/// Something is recorded or streamed, so that the user is asked before Umbercast ends.
+#[cfg(target_os = "macos")]
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Set for the one that takes over after the graphics card was lost: to what the user has to know.
 const AGAIN: &str = "UMBERCAST_AGAIN";
@@ -65,7 +72,10 @@ enum Event {
     Key(u16, bool, Held),
     /// A program asks for something.
     Asked,
-    /// Windows shuts down, or the user logs off.
+    /// The user quits it in the menu that every program has on a Mac, or in the Dock.
+    #[cfg(target_os = "macos")]
+    Quit,
+    /// The computer shuts down, or the user logs off.
     End,
 }
 
@@ -135,7 +145,10 @@ impl Open {
             power::go_on(Duration::from_secs(20), || OVER.load(Ordering::Relaxed));
         });
         // On the display where it was, or on another one if that is gone.
+        #[cfg(windows)]
         desk::settle(main.handle, desk.prefs.place);
+        #[cfg(not(windows))]
+        settle(&main.window, desk.prefs.place);
         if maximized {
             main.window.set_maximized(true);
         }
@@ -168,7 +181,7 @@ impl Open {
         let wanted = self.desk.projectors.clone();
         self.projectors.retain(|(id, ..)| wanted.iter().any(|p| p.id == *id));
         // A display that is not there any more, or not yet.
-        let fullscreen = |display: &str| events.available_monitors().find(|m| m.name().as_deref() == Some(display)).map(|m| Fullscreen::Borderless(Some(m)));
+        let fullscreen = |display: &str| events.available_monitors().find(|m| is_called(m, display)).map(|m| Fullscreen::Borderless(Some(m)));
         for projector in &wanted {
             let full = projector.display.as_deref().and_then(fullscreen);
             match self.projectors.iter_mut().find(|(id, ..)| *id == projector.id) {
@@ -201,6 +214,17 @@ impl Open {
     /// The stage has to know whether somebody sees what it draws.
     fn look(&self) {
         self.desk.studio.shared.watched.store(self.main.seen() || !self.projectors.is_empty(), Ordering::Relaxed);
+    }
+
+    /// The user wants it to end. If something would be cut off, they are asked.
+    fn leave(&mut self, events: &ActiveEventLoop) {
+        if self.desk.close() {
+            self.end(events);
+        } else {
+            // The question has to be seen.
+            self.main.window.set_minimized(false);
+            self.main.window.request_redraw();
+        }
     }
 
     fn end(&mut self, events: &ActiveEventLoop) {
@@ -256,6 +280,43 @@ impl Open {
     }
 }
 
+/// Puts the window where it was the last time, `at` its corner, if there still is a display. It is no larger than that one.
+#[cfg(not(windows))]
+fn settle(window: &Window, at: Option<(i32, i32)>) {
+    let has = |m: &MonitorHandle, (x, y): (i32, i32)| {
+        let (from, size) = (m.position(), m.size());
+        (from.x..from.x + size.width as i32).contains(&x) && (from.y..from.y + size.height as i32).contains(&y)
+    };
+    let there = at.and_then(|at| Some((at, window.available_monitors().find(|m| has(m, at))?)));
+    if let Some(((x, y), _monitor)) = &there {
+        let to = PhysicalPosition::new(*x, *y);
+        // Each display there counts in its own pixels, and the window may be on another one now.
+        #[cfg(target_os = "macos")]
+        let to = to.to_logical::<f64>(_monitor.scale_factor());
+        window.set_outer_position(to);
+    }
+    if let Some(monitor) = there.map(|(_, monitor)| monitor).or_else(|| window.current_monitor()) {
+        let most = monitor.size().to_logical::<f64>(monitor.scale_factor());
+        let now = window.inner_size().to_logical::<f64>(window.scale_factor());
+        if now.width > most.width || now.height > most.height {
+            _ = window.request_inner_size(LogicalSize::new(now.width.min(most.width), now.height.min(most.height)));
+        }
+    }
+}
+
+/// Whether this is the display that is called so.
+#[cfg(not(target_os = "macos"))]
+fn is_called(monitor: &MonitorHandle, display: &str) -> bool {
+    monitor.name().as_deref() == Some(display)
+}
+
+/// winit knows no name there that stays the same, only the number.
+#[cfg(target_os = "macos")]
+fn is_called(monitor: &MonitorHandle, display: &str) -> bool {
+    use winit::platform::macos::MonitorHandleExtMacOS;
+    desk::displays().iter().any(|d| d.device == display && d.handle == monitor.native_id() as isize)
+}
+
 fn level(on_top: bool) -> WindowLevel {
     if on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }
 }
@@ -285,6 +346,8 @@ impl ApplicationHandler<Event> for App {
         let Some(open) = &mut self.open else { return };
         match event {
             Event::Drawn => {
+                #[cfg(target_os = "macos")]
+                BUSY.store(open.desk.busy(), Ordering::Relaxed);
                 if open.main.seen() {
                     open.main.window.request_redraw();
                 } else {
@@ -310,6 +373,8 @@ impl ApplicationHandler<Event> for App {
                 open.desk.serve();
                 open.main.window.request_redraw();
             }
+            #[cfg(target_os = "macos")]
+            Event::Quit => open.leave(events),
             Event::End => open.end(events),
             Event::Access(Access { window_id, window_event }) => {
                 let pane = std::iter::once(&mut open.main).chain(open.projectors.iter_mut().map(|(.., pane)| pane)).find(|pane| pane.window.id() == window_id);
@@ -321,6 +386,17 @@ impl ApplicationHandler<Event> for App {
                 }
                 pane.window.request_redraw();
             }
+        }
+    }
+
+    /// macOS ends the program right after this if it was quit in its menu or in the Dock.
+    #[cfg(target_os = "macos")]
+    fn exiting(&mut self, events: &ActiveEventLoop) {
+        if let Some(mut open) = self.open.take()
+            && !OVER.load(Ordering::Relaxed)
+        {
+            open.end(events);
+            self.log.say("Umbercast ended");
         }
     }
 
@@ -337,19 +413,13 @@ impl ApplicationHandler<Event> for App {
         }
         open.main.happened(&event);
         match event {
-            WindowEvent::CloseRequested => {
-                if open.desk.close() {
-                    open.end(events);
-                } else {
-                    // The question has to be seen.
-                    open.main.window.set_minimized(false);
-                    open.main.window.request_redraw();
-                }
-            }
+            WindowEvent::CloseRequested => open.leave(events),
             WindowEvent::Resized(_) => open.look(),
             WindowEvent::Focused(focused) => open.desk.in_front = focused,
+            // A page in a dock had it: neither system gives it back to a window that is in front already.
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if !open.desk.in_front => desk::take_keyboard(open.desk.window),
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
-            WindowEvent::ModifiersChanged(held) => open.ctrl = held.state().control_key(),
+            WindowEvent::ModifiersChanged(held) => open.ctrl = if cfg!(target_os = "macos") { held.state().super_key() } else { held.state().control_key() },
             WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, physical_key: PhysicalKey::Code(KeyCode::KeyV), repeat: false, .. }, .. } => open.desk.pasting |= open.ctrl,
             _ => {}
         }
@@ -357,6 +427,11 @@ impl ApplicationHandler<Event> for App {
 }
 
 fn main() {
+    // The engine of web pages is this program once more.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--pages") {
+        return rusty_win::page::help();
+    }
     let mut home = DefaultHasher::new();
     settings::home().hash(&mut home);
     let name = format!("Umbercast-{:x}", home.finish());
@@ -371,11 +446,25 @@ fn main() {
     if std::env::var_os("UMBERCAST_HOME").is_none() && let Err(why) = settings::take_over(&settings::home()) {
         return ask::tell(&why);
     }
+    #[cfg(unix)]
+    settings::make_home();
     let log = Log::begin(&settings::home());
     log.watch();
     log.say(&format!("Umbercast {} on {}", env!("CARGO_PKG_VERSION"), desk::system()));
-    let begun = EventLoop::<Event>::with_user_event().build().and_then(|events| {
+    let mut events = EventLoop::<Event>::with_user_event();
+    // The way of X11 also on Wayland, which nearly always has it too: there, a window can say where it is and that it stays on
+    // top, and is told of shortcuts while another program of that kind is in front.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut events);
+    }
+    let begun = events.build().and_then(|events| {
         let mut app = App { log: log.clone(), proxy: events.create_proxy(), open: None };
+        #[cfg(target_os = "macos")]
+        desk::on_quit({
+            let asked = std::sync::Mutex::new(events.create_proxy());
+            move || !BUSY.load(Ordering::Relaxed) || asked.lock().unwrap().send_event(Event::Quit).is_err()
+        });
         events.run_app(&mut app)
     });
     if let Err(why) = begun {

@@ -98,11 +98,14 @@ impl Log {
     }
 }
 
+/// Where the system says which folder is the user's, and how that is written for others.
+const OWN: (&str, &str) = if cfg!(windows) { ("USERPROFILE", "%USERPROFILE%") } else { ("HOME", "$HOME") };
+
 /// `text` as it can be shown to others: without secrets, and without the name of the user in the folders.
 fn clean(text: &str) -> Option<String> {
     let text = secret::hide(text)?;
-    let own = std::env::var("USERPROFILE").ok().filter(|own| own.len() > 3);
-    Some(own.map_or(text.clone(), |own| text.replace(&own, "%USERPROFILE%")))
+    let own = std::env::var(OWN.0).ok().filter(|own| own.len() > 3);
+    Some(own.map_or(text.clone(), |own| text.replace(&own, OWN.1)))
 }
 
 /// The files that are from here, the oldest first. What else somebody put there stays.
@@ -154,9 +157,9 @@ mod tests {
         let home = Home::new("clean");
         let log = Log::begin(&home.0);
         secret::remember("live_4711_log");
-        log.say(&format!("Refused: live_4711_log\nin {}\\Videos", std::env::var("USERPROFILE").unwrap()));
+        log.say(&format!("Refused: live_4711_log\nin {}\\Videos", std::env::var(OWN.0).unwrap()));
         let text = fs::read_to_string(&log.file).unwrap();
-        assert_eq!(text[8..], *"  Refused: •••\n          in %USERPROFILE%\\Videos\n");
+        assert_eq!(text[8..], format!("  Refused: •••\n          in {}\\Videos\n", OWN.1));
     }
 
     #[test]
@@ -221,10 +224,10 @@ mod tests {
             let ended = std::process::Command::new(&me).args(["--exact", "log::tests::a_crash_leaves_a_report"]).env(HOW, format!("{how}|{}", home.0.display())).output().unwrap();
             assert!(!ended.status.success());
             let report = fs::read_to_string(files(&home.0.join("Crashes")).pop().unwrap_or_else(|| panic!("no report: {how}"))).unwrap();
-            assert!(report.contains(what) && report.contains(".exe+0x") && report.ends_with("  a stream begins\n"), "{report}");
+            assert!(report.contains(what) && report.contains(&format!("{}+0x", me.file_name().unwrap().to_string_lossy())) && report.ends_with("  a stream begins\n"), "{report}");
             report
         };
-        assert!(run("panic", "What: refused •••\n").contains("Where: crates\\app\\src\\log.rs:"));
+        assert!(run("panic", "What: refused •••\n").contains(&format!("Where: {}:", file!())));
         assert!(run("stack", "What: a stack is full\n").contains("Where: umbercast-"));
     }
 }

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use rusty_core::project::write_whole;
 use rusty_core::rtmp::Address;
-use rusty_win::secret;
+use rusty_win::secret::{self, KEEPER};
 use rusty_win::web::{self, Answer, Request, Socket, query};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -134,7 +134,8 @@ impl fmt::Display for Trouble {
     }
 }
 
-/// What is in the file of the logins; nothing if it says nothing to this user of this computer.
+/// What is in the file of the logins; nothing if it says nothing to this user of this computer. An error if that may be
+/// different later.
 fn kept_in(file: &Path) -> std::io::Result<Option<Kept>> {
     // Another program can have it for a moment, as while it is backed up.
     let mut tries = if cfg!(test) { 1 } else { 40 };
@@ -145,7 +146,10 @@ fn kept_in(file: &Path) -> std::io::Result<Option<Kept>> {
         }
     };
     match found {
-        Ok(sealed) => Ok(String::from_utf8(sealed).ok().and_then(|sealed| secret::open(sealed.trim())).and_then(|text| serde_json::from_str(&text).ok())),
+        Ok(sealed) => match String::from_utf8(sealed).ok().and_then(|sealed| secret::open(sealed.trim())) {
+            None if secret::locked() => Err(std::io::Error::other("your keyring is locked or missing")),
+            text => Ok(text.and_then(|text| serde_json::from_str(&text).ok())),
+        },
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(Kept::default())),
         Err(e) => Err(e),
     }
@@ -206,12 +210,13 @@ impl Accounts {
     fn change(&self, how: impl FnOnce(&mut Kept)) -> Result<(), String> {
         let mut kept = self.kept.lock().unwrap();
         if self.unread.load(Ordering::Relaxed) {
+            secret::ask_again();
             *kept = kept_in(&self.file).map_err(|why| format!("Your login could not be saved: {why}"))?.unwrap_or_default();
             self.unread.store(false, Ordering::Relaxed);
         }
         how(&mut kept);
         let text = serde_json::to_string(&*kept).map_err(|e| e.to_string())?;
-        let sealed = secret::seal(&text).ok_or("Windows could not encrypt your login, so it is only known until Umbercast is closed.")?;
+        let sealed = secret::seal(&text).ok_or_else(|| format!("{KEEPER} could not encrypt your login, so it is only known until Umbercast is closed."))?;
         // Of a new user there is no folder yet.
         let folder = self.file.parent().map_or(Ok(()), std::fs::create_dir_all);
         folder.and_then(|()| write_whole(&self.file, sealed.as_bytes())).map_err(|e| format!("Your login could not be saved: {e}"))

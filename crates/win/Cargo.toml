@@ -1,6 +1,6 @@
 [package]
 name = "rusty-win"
-description = "The parts of Umbercast that talk to Windows: Direct3D, capture, sound and encoders"
+description = "The parts of Umbercast that talk to the system: the graphics card, capture, sound and encoders"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,62 @@ windows-core = "0.62"
 windows-numerics = "0.3"
 # The engine of Edge, which is a part of Windows 11, for pages.
 webview2-com = "0.39.1"
+
+[target.'cfg(unix)'.dependencies]
+# Seals secrets.
+aes-gcm = "0.11"
+# Keeps what was copied out of the lists that some programs make of it.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+bytemuck.workspace = true
+# Letters: which fonts there are, and where each letter goes.
+cosmic-text = "0.19"
+getrandom = "0.4"
+# Says how long an animated picture is without decoding it.
+gif = "0.14"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+libc = "0.2"
+native-tls = "0.2"
+pollster = "1"
+# How a picture is laid out for other programs.
+rusty-camera.workspace = true
+rusty-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+sha2 = "0.11"
+# Draws around letters.
+swash = "0.2"
+tungstenite = { version = "0.30", features = ["native-tls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+wgpu = { version = "31", default-features = false, features = ["metal", "std", "vulkan", "wgsl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = "0.10"
+pipewire = "0.10"
+pulseaudio = "0.3"
+x11rb = { version = "0.13", features = ["composite", "randr", "res", "shm", "xfixes", "xinput"] }
+zbus = "5"
+
+# Apple's own libraries, as Rust sees them.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-audio-toolbox = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-avf-audio = "0.3"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-screen-capture-kit = "0.3"
+security-framework = "3"
 
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true

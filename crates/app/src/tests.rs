@@ -100,7 +100,7 @@ impl Signal {
 
 /// When each picture is shown, in milliseconds, and its colour.
 fn pictures(file: &Path) -> Vec<(f64, [u8; 3])> {
-    let said = Command::new("ffmpeg").args(["-hide_banner", "-copyts", "-i", file.to_str().unwrap(), "-an", "-fps_mode", "passthrough", "-vf", "scale=1:1,format=gbrp,showinfo", "-f", "null", "-"]).output().unwrap();
+    let said = Command::new("ffmpeg").args(["-hide_banner", "-copyts", "-i", file.to_str().unwrap(), "-an", "-fps_mode", "passthrough", "-vf", "format=gbrp,scale=1:1,showinfo", "-f", "null", "-"]).output().unwrap();
     let after = |line: &str, name: &str| line.split_once(name).map(|(_, rest)| rest.to_owned());
     String::from_utf8_lossy(&said.stderr).lines().filter_map(|line| {
         let time: f64 = after(line, "pts_time:")?.split_whitespace().next()?.parse().ok()?;
@@ -196,7 +196,9 @@ fn a_recording_is_paused_split_and_marked_and_the_end_is_replayed() {
     (tuning.tracks[0].name, tuning.tracks[2].name, tuning.tracks[2].rate) = ("Voice".into(), "Music".into(), 96);
     signal.studio.mixer.tune(tuning);
     signal.flash(Duration::from_millis(500));
-    let encoding = Settings { fps: 30, ..signal.settings(Quality::Picture(60)) };
+    // FFmpeg cannot be asked for a key picture: there the next file begins with the one that is due, up to a second later.
+    let (key, later) = if cfg!(windows) { (2, 0.0) } else { (1, 1000.0) };
+    let encoding = Settings { fps: 30, key, ..signal.settings(Quality::Picture(60)) };
     let recordings = [Container::Mp4, Container::Mkv].map(|file| Recording::start(signal.studio.kit(), Take { encoding: encoding.clone(), file, tracks: 0b101, ..Take::default() }, &folder.0));
     let replays = crate::settings::Replays { seconds: 2, ..Default::default() };
     let replay = Replay::start(signal.studio.kit(), Take { encoding: encoding.clone(), file: Container::Mp4, tracks: 0b101, ..Take::default() }, replays, &folder.0).unwrap();
@@ -230,16 +232,16 @@ fn a_recording_is_paused_split_and_marked_and_the_end_is_replayed() {
             assert!(check.stderr.is_empty(), "{}", String::from_utf8_lossy(&check.stderr));
             let (white, loud) = onsets(f);
             println!("white {white:.0?} loud {loud:.0?}");
-            assert!(white.len() >= 2 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
+            assert!(white.len() >= 2 - usize::from(later > 0.0) && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
             // At most a moment between two pictures, also where it was paused.
             let times: Vec<f64> = pictures(f).into_iter().map(|(at, _)| at).collect();
             assert!(times.windows(2).all(|two| (30.0..37.0).contains(&(two[1] - two[0]))), "a hole");
             times[times.len() - 1]
         }).collect::<Vec<_>>();
-        assert!((4300.0..5300.0).contains(&long[0]) && (2700.0..3400.0).contains(&long[1]), "{long:?}");
+        assert!((4300.0..5300.0 + later).contains(&long[0]) && (2700.0 - later..3400.0).contains(&long[1]), "{long:?}");
         let marks = probe(&files[1], &["-show_chapters", "-show_entries", "chapter=start_time:chapter_tags=title"]);
         let at: f64 = marks[2].parse().unwrap();
-        assert!(marks[1] == "Start" && marks[3] == "Chapter 1" && (1.7..2.3).contains(&at), "{marks:?}");
+        assert!(marks[1] == "Start" && marks[3] == "Chapter 1" && (1.7 - later / 1000.0..2.3).contains(&at), "{marks:?}");
     }
     let mut saved = Vec::new();
     let until = Instant::now() + Duration::from_secs(10);
@@ -347,8 +349,13 @@ fn look(settings: &crate::settings::Settings, recording: &Recording) -> Result<S
     if white.is_empty() {
         return Err(format!("the picture does not change: {info}"));
     }
-    // Some of these have fewer pictures a second.
-    let late = if settings.record.codec == Codec::Dv { 60.0 } else { 45.0 };
+    let late = match settings.record.codec {
+        // It has fewer pictures a second.
+        Codec::Dv => 60.0,
+        // There are no times in an AVI, and FFmpeg shows what NVENC makes a picture later than it could.
+        Codec::H264 if settings.file == Container::Avi => 80.0,
+        _ => 45.0,
+    };
     if let Some(at) = white.iter().find(|at| !loud.iter().any(|l| (-8.0..late).contains(&(**at - l)))) {
         return Err(format!("the picture at {at:.0} has no sound in {loud:.0?}: {info}"));
     }
@@ -392,6 +399,9 @@ fn every_encoder_and_profile_is_recorded() {
             all.extend(entry.profiles.iter().map(|p| recorded_as(maker.codec, &maker.name, entry.files[0], p.name)));
         }
     }
+    // An old SVT-AV1 with a steady rate does not see that a plain picture changes to another plain one. It sees all others.
+    let old = backend.ffmpeg.as_ref().is_some_and(|f| !f.lasting);
+    all.retain(|s| !(old && s.steady && s.record.by == "libsvtav1"));
     println!("{} encoders", backend.makers.len());
     record_with("encoders", all);
 }

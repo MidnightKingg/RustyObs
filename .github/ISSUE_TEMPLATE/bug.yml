@@ -34,7 +34,7 @@ body:
   - type: input
     id: computer
     attributes:
-      label: Windows version and graphics card
+      label: System and graphics card
       placeholder: Windows 11, NVIDIA RTX 3060
     validations:
       required: true

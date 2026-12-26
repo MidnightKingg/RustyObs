@@ -1,12 +1,10 @@
 //! How Umbercast looks: colours, letters, icons, and the few controls that the interface library does not
 //! have. The program and its setup both look like this.
-#![cfg(windows)]
 
 pub mod window;
 
 use std::cell::Cell;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::epaint::{CornerRadiusF32, Shadow};
@@ -231,10 +229,12 @@ pub fn strong(size: f32) -> FontId {
     sized(size, FontFamily::Name("strong".into()))
 }
 
-/// The letters that come with Windows.
-const USUAL: &str = "Segoe UI";
-/// What is there to choose from: their name, their file, and that of the strong ones. Barlow comes with the program.
-const FONTS: [(&str, &str, &str); 12] = [
+/// The system's own letters, which are what the user's other programs have.
+const USUAL: &str = if cfg!(windows) { "Segoe UI" } else { "System" };
+/// What is there to choose from: their name, and what `read` knows the usual and the strong ones by. Barlow comes with the
+/// program.
+#[cfg(windows)]
+const FONTS: &[(&str, &str, &str)] = &[
     (USUAL, "segoeui.ttf", "seguisb.ttf"),
     ("Barlow", "Barlow", "Barlow"),
     ("Bahnschrift", "bahnschrift.ttf", "bahnschrift.ttf"),
@@ -248,35 +248,74 @@ const FONTS: [(&str, &str, &str); 12] = [
     ("Trebuchet MS", "trebuc.ttf", "trebucbd.ttf"),
     ("Verdana", "verdana.ttf", "verdanab.ttf"),
 ];
+#[cfg(target_os = "macos")]
+const FONTS: &[(&str, &str, &str)] = &[
+    (USUAL, "sans-serif", "sans-serif bold"),
+    ("Barlow", "Barlow", "Barlow"),
+    ("Arial", "Arial", "Arial bold"),
+    ("Georgia", "Georgia", "Georgia bold"),
+    ("Helvetica Neue", "Helvetica Neue", "Helvetica Neue bold"),
+    ("Menlo", "Menlo", "Menlo bold"),
+    ("Trebuchet MS", "Trebuchet MS", "Trebuchet MS bold"),
+    ("Verdana", "Verdana", "Verdana bold"),
+];
+#[cfg(target_os = "linux")]
+const FONTS: &[(&str, &str, &str)] = &[
+    (USUAL, "sans-serif", "sans-serif bold"),
+    ("Barlow", "Barlow", "Barlow"),
+    ("DejaVu Sans", "DejaVu Sans", "DejaVu Sans bold"),
+    ("Liberation Sans", "Liberation Sans", "Liberation Sans bold"),
+    ("Noto Sans", "Noto Sans", "Noto Sans bold"),
+    ("Ubuntu", "Ubuntu", "Ubuntu bold"),
+];
+/// Those that have what the others lack, such as Cyrillic in a window's title.
+const OTHERS: &[&str] = if cfg!(windows) { &["segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] } else if cfg!(target_os = "macos") { &["sans-serif", "Hiragino Sans GB", "Apple SD Gothic Neo", "Apple Symbols", "Arial Unicode MS"] } else { &["sans-serif", "Noto Sans CJK SC", "Noto Sans Symbols", "Noto Sans Symbols 2", "DejaVu Sans"] };
 
-fn font_folder() -> PathBuf {
+#[cfg(windows)]
+fn font_file(file: &str) -> std::path::PathBuf {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    Path::new(&windows).join("Fonts")
+    std::path::Path::new(&windows).join("Fonts").join(file)
+}
+
+#[cfg(windows)]
+fn read(file: &str) -> Option<FontData> {
+    std::fs::read(font_file(file)).ok().map(FontData::from_owned)
+}
+
+#[cfg(not(windows))]
+fn read(name: &str) -> Option<FontData> {
+    let (data, index) = rusty_win::draw::font_file(name.trim_end_matches(" bold"), name.ends_with(" bold"))?;
+    Some(FontData { index, ..FontData::from_owned(data) })
 }
 
 /// The letters that this computer has.
 pub fn fonts() -> Vec<&'static str> {
-    let folder = font_folder();
-    FONTS.iter().filter(|(_, file, _)| *file == "Barlow" || folder.join(file).is_file()).map(|(name, ..)| *name).collect()
+    #[cfg(windows)]
+    let there = |(_, file, _): &(&str, &str, &str)| font_file(file).is_file();
+    #[cfg(not(windows))]
+    let there = {
+        let all = rusty_win::draw::fonts();
+        move |(name, ..): &(&str, &str, &str)| *name == USUAL || all.iter().any(|one| one == name)
+    };
+    FONTS.iter().filter(|font| font.0 == "Barlow" || there(font)).map(|(name, ..)| *name).collect()
 }
 
-/// The letters. Windows' own are what the user's other programs have.
+/// The letters. A theme can be from another computer, which has others: then the usual ones are taken.
 fn letters(ctx: &egui::Context, font: &str) {
-    let (_, usual, bold) = FONTS.iter().find(|(name, ..)| *name == font).unwrap_or(&FONTS[0]);
+    let there = fonts();
+    let (_, usual, bold) = FONTS.iter().find(|(name, ..)| *name == font && there.contains(name)).unwrap_or(&FONTS[0]);
     let mut fonts = FontDefinitions::empty();
-    let folder = font_folder();
-    // Only the last one is always there. The others have what it lacks, such as Cyrillic in a window's title.
-    let others = ["segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"];
-    for file in others.iter().chain([usual, bold]) {
-        if let Ok(data) = std::fs::read(folder.join(file)) {
-            fonts.font_data.insert((*file).into(), Arc::new(FontData::from_owned(data)));
+    for name in OTHERS.iter().chain([usual, bold]) {
+        if !fonts.font_data.contains_key(*name) && let Some(data) = read(name) {
+            fonts.font_data.insert((*name).into(), Arc::new(data));
         }
     }
+    // Only this one is always there.
     fonts.font_data.insert("Barlow".into(), Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Barlow-Medium.ttf"))));
     // What is measured is in columns that should not move, and the figures of these all have the same width.
-    let figures = if ["Candara", "Corbel", "Georgia"].contains(&font) { "segoeui.ttf" } else { usual };
+    let figures = if ["Candara", "Corbel", "Georgia"].contains(&font) { FONTS[0].1 } else { usual };
     for (family, first) in [(FontFamily::Proportional, *usual), (FontFamily::Monospace, figures), (FontFamily::Name("strong".into()), *bold)] {
-        let order = [first, "Barlow"].into_iter().chain(others);
+        let order = [first, "Barlow"].into_iter().chain(OTHERS.iter().copied());
         let mut there: Vec<String> = Vec::new();
         for name in order {
             if fonts.font_data.contains_key(name) && !there.iter().any(|t| t == name) {
@@ -823,7 +862,7 @@ mod tests {
             ] {
                 assert!(contrast(ink, ground) >= least, "{name}, {what}: {:.2}", contrast(ink, ground));
             }
-            assert!(FONTS.iter().any(|(one, ..)| *one == font), "{name}: {font}");
+            assert!(cfg!(not(windows)) || FONTS.iter().any(|(one, ..)| *one == font), "{name}: {font}");
         }
     }
 

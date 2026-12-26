@@ -49,7 +49,8 @@ impl Shelf {
     /// `name`, or with a number if there is one already. That may be `current`, which was perhaps never saved.
     pub fn free(self, home: &Path, name: &str, current: &str) -> String {
         let numbered = (2..).map(|n| format!("{name} {n}"));
-        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists() && !same(n, current)).expect("numbers do not end")
+        let there = self.names(home, current);
+        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists() && !there.iter().any(|t| same(n, t))).expect("numbers do not end")
     }
 }
 

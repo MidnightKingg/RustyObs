@@ -41,7 +41,7 @@ pub(super) enum Order {
 }
 
 pub(super) const ORDER_KEYS: [(Modifiers, Key, Order); 4] =
-    [(Modifiers::CTRL, Key::ArrowUp, Order::Up), (Modifiers::CTRL, Key::ArrowDown, Order::Down), (Modifiers::CTRL, Key::Home, Order::Top), (Modifiers::CTRL, Key::End, Order::Bottom)];
+    [(Modifiers::COMMAND, Key::ArrowUp, Order::Up), (Modifiers::COMMAND, Key::ArrowDown, Order::Down), (Modifiers::COMMAND, Key::Home, Order::Top), (Modifiers::COMMAND, Key::End, Order::Bottom)];
 
 /// An item of a menu, with the keys that do the same.
 fn item(ui: &mut Ui, can: bool, name: &str, keys: Option<(Modifiers, Key)>) -> bool {
@@ -118,7 +118,7 @@ impl Desk {
     }
 
     fn edit_menu(&mut self, ui: &mut Ui) {
-        let ctrl = |key| Some((Modifiers::CTRL, key));
+        let ctrl = |key| Some((Modifiers::COMMAND, key));
         if item(ui, self.history.can_undo(), "Undo", ctrl(Key::Z)) {
             self.travel(History::undo);
         }
@@ -409,7 +409,7 @@ impl Desk {
     }
 
     fn transform_menu(&mut self, ui: &mut Ui, id: Id) {
-        let ctrl = |key| Some((Modifiers::CTRL, key));
+        let ctrl = |key| Some((Modifiers::COMMAND, key));
         if item(ui, true, "Edit Transform…", ctrl(Key::E)) {
             self.edit_transform(id);
         }
@@ -430,7 +430,7 @@ impl Desk {
         for group in groups {
             ui.separator();
             for (name, change) in group {
-                let key = CHANGE_KEYS.iter().find(|(_, c)| c == change).map(|(key, _)| (Modifiers::CTRL, *key));
+                let key = CHANGE_KEYS.iter().find(|(_, c)| c == change).map(|(key, _)| (Modifiers::COMMAND, *key));
                 if item(ui, true, name, key) {
                     self.change_all(*change);
                 }

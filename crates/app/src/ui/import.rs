@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use egui::{Label, RichText, ScrollArea, Ui};
 use rusty_core::import::{self, Here, Notes};
 use rusty_core::project::{Pick, Project, Size, Source};
-use rusty_win::{desk, draw, player, secret, webcam};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{desk, draw, player, webcam};
 use serde::Serialize;
 
 use super::dialogs::{answers, modal};
@@ -137,7 +138,7 @@ impl Desk {
             });
             if !found.profiles.is_empty() {
                 ui.checkbox(keys, "Stream keys").on_hover_text("OBS keeps them in a file that every program can read. Here only you can use them, on this computer.");
-                ui.indent("keys", |ui| ui.label(quiet("Windows encrypts them at once.")));
+                ui.indent("keys", |ui| ui.label(quiet(format!("{KEEPER} encrypts them at once."))));
             }
             if found.program.is_some() {
                 ui.checkbox(program, "Settings of the program").on_hover_text("The preview, Studio Mode, what is asked before a stream, your browser docks, which are panels here, and the like. ");

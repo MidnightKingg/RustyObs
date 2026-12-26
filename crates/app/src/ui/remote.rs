@@ -16,7 +16,8 @@ use rusty_core::ws::base64;
 use rusty_win::clock::{SECOND, now};
 use rusty_win::player::{Order, Phase as Deck};
 use rusty_win::web::random;
-use rusty_win::{ask, desk, draw, say, secret};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{ask, desk, draw, say};
 use serde_json::{Value, json};
 
 use super::dialogs::{answers, modal};
@@ -572,8 +573,11 @@ impl Desk {
         self.remote = Remote { replay: self.remote.replay.take(), ..Remote::default() };
         let (true, Some(wake)) = (self.prefs.remote.on, self.wake.clone()) else { return };
         let Some(password) = secret::open(&self.prefs.remote.sealed) else {
+            if secret::locked() {
+                return self.notice("The WebSocket server does not run, as your keyring is locked or missing: its password is in there.");
+            }
             self.prefs.remote.on = false;
-            return self.notice("The WebSocket server was turned off: Windows cannot open its password. Choose another one under Tools.");
+            return self.notice(format!("The WebSocket server was turned off: {KEEPER} does not open its password. Choose another one under Tools."));
         };
         match Server::start(self.prefs.remote.port, &password, wake) {
             Ok(server) => self.remote.server = Some(server),
@@ -738,7 +742,8 @@ impl Desk {
             Act::StartStream => self.broadcast.is_some(),
             Act::StartRecording => self.recording.is_some(),
             Act::StartReplay => self.replay.is_some(),
-            Act::StartCamera => self.camera_on(),
+            // The user may still be asked for a password.
+            Act::StartCamera => self.camera_on() || self.camera_comes.is_some(),
             _ => true,
         };
         done.then_some(()).ok_or_else(|| wrong(code::FAILED, "This cannot be started now. The window of Umbercast says why."))
@@ -750,7 +755,7 @@ impl Desk {
         let busy = "Not while something is streamed or recorded.";
         match request {
             "GetVersion" => say(with(
-                json!({ "availableRequests": REQUESTS.as_slice(), "supportedImageFormats": ["png", "jpg", "jpeg"], "platform": "windows", "platformDescription": concat!("Umbercast ", env!("CARGO_PKG_VERSION"), " on Windows") }),
+                json!({ "availableRequests": REQUESTS.as_slice(), "supportedImageFormats": ["png", "jpg", "jpeg"], "platform": std::env::consts::OS, "platformDescription": concat!("Umbercast ", env!("CARGO_PKG_VERSION")) }),
                 json!({ "obsVersion": VERSION.0, "obsWebSocketVersion": VERSION.1, "rpcVersion": 1 }),
             )),
             "GetStats" => {
@@ -1165,14 +1170,14 @@ impl Desk {
             ui.label(quiet(match count {
                 Some(1) => "It is on. One program is connected.".to_owned(),
                 Some(n) => format!("It is on. {n} programs are connected."),
-                None => format!("It is off. Programs find it at the address 127.0.0.1 and the port {}. Windows encrypts the password.", serving.port),
+                None => format!("It is off. Programs find it at the address 127.0.0.1 and the port {}. {KEEPER} encrypts the password.", serving.port),
             }));
             answer = answers(ui, good, &["OK", "Cancel"]);
         });
         match answer {
             Some(0) => {
                 let Some(sealed) = secret::seal(serving.password.trim()) else {
-                    self.notice("The password cannot be saved: Windows cannot encrypt it.");
+                    self.notice(format!("The password cannot be saved: {KEEPER} cannot encrypt it."));
                     return;
                 };
                 let new = crate::settings::Remote { on: serving.on, port: serving.port, sealed };

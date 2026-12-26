@@ -92,9 +92,21 @@ impl Stand {
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
         };
+        #[cfg(target_os = "linux")]
+        {
+            *rusty_win::page::HELPER.lock().unwrap() = &["ui::tests::pages_helper", "--exact", "--ignored"];
+        }
         this.desk.any_key = || HELD.get();
         this.desk.front = || FRONT.with_borrow(Clone::clone);
-        this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
+        #[cfg(windows)]
+        {
+            this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
+        }
+        #[cfg(unix)]
+        {
+            this.desk.open_camera = |_| Err("There is no camera in tests.".into());
+        }
+        this.desk.prepare_camera = || None;
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
         this
@@ -304,6 +316,7 @@ fn folder() -> Settings {
 }
 
 /// Where the camera of a test is: other programs do not look there.
+#[cfg(windows)]
 fn camera_place() -> String {
     format!("Local\\Umbercast-Test-Ui-{}", std::process::id())
 }
@@ -385,6 +398,7 @@ fn a_tip_and_the_source_code_open_in_the_browser() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     let mut project = quiet_project();
     project.add_input(Source::Color { rgb: [200, 200, 200], seen: 1.0 }, project.whole());
@@ -434,6 +448,42 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     s.until("the end", |desk| !desk.camera_on());
     assert_eq!(seen(), None);
     assert!(s.desk.notices.iter().any(|n| n.contains("turned off")) && s.desk.prefs.camera == Shows::Program);
+}
+
+/// As on Linux, where the system asks for a password first: the window goes on while it does.
+#[test]
+fn the_window_waits_for_nobody_who_adds_the_camera() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut deck = with_a_deck(&mut s, false);
+    s.desk.open_camera = |_| Err("It was tried.".into());
+    s.desk.prepare_camera = || {
+        Some(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        }))
+    };
+    s.click("Virtual Camera");
+    assert!(s.desk.camera_comes.is_some() && s.desk.notices.is_empty() && s.desk.said.contains("asks you"));
+    // Once more changes nothing.
+    s.desk.prepare_camera = || panic!("it was asked already");
+    s.desk.start_camera();
+    s.until("it is tried once that is done", |d| d.notices.iter().any(|n| n == "It was tried."));
+    s.desk.notices.clear();
+    s.desk.prepare_camera = || Some(std::thread::spawn(|| Err("You said no.".into())));
+    asked(&mut s, &mut deck, "StartVirtualCam", Value::Null).expect("it is not told that it failed before the user has answered");
+    s.until("why there is none", |d| d.notices.iter().any(|n| n == "You said no."));
+    assert!(s.desk.camera_comes.is_none() && !s.desk.camera_on());
+}
+
+/// The device takes no pictures. It has to be one that is always there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_camera_that_fails_is_turned_off_and_says_so() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::over(gpu, rusty_win::camera::NAME.into(), std::fs::File::open("/dev/null").unwrap()), false));
+    s.click("Virtual Camera");
+    s.until("it says so", |d| d.notices.iter().any(|n| n.starts_with("The virtual camera stopped: ")));
+    assert!(!s.desk.camera_on());
 }
 
 /// A program that asks from another thread, as they do, while the window goes on.
@@ -1031,7 +1081,11 @@ fn the_status_bar_tells_how_the_connections_are() {
                 let (bytes, sent) = (status.bytes + 187_500, status.sent + 125);
                 *status = Status { phase: Phase::On, since, bytes, sent, lost: if n == 1 { lost * step } else { 0 }, ..Default::default() };
             }
-            s.wait(18);
+            // As long for a slow graphics card.
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                s.wait(1);
+            }
         }
     };
     go_on(&mut s, 0);
@@ -1240,7 +1294,7 @@ fn what_is_new_can_be_read() {
     s.wait(4);
     let file = s.shots().join("news.ppm");
     s.frame(Some(&file));
-    assert!(s.there.values().any(|(name, _)| name.starts_with("Live Delay, the first plugin")));
+    assert!(s.there.values().any(|(name, _)| name.starts_with("Live Delay, in Tools, Plugin Manager: ")));
     s.click("Close");
     assert!(!s.desk.dialogs.news);
 }
@@ -2843,15 +2897,18 @@ fn a_stinger_plays_over_the_change_of_scenes() {
         let mut seen = Vec::new();
         while s.desk.program.passing.is_some() {
             assert!(begun.elapsed() < Duration::from_secs(5));
-            seen.push((begun.elapsed().as_millis(), s.at_point(400, 500), s.at_point(1500, 500)));
+            let at = begun.elapsed().as_millis();
+            let (left, right) = (s.at_point(400, 500), s.at_point(1500, 500));
+            // A slow computer looks for a while, and what it sees is from some time in it.
+            seen.push((at, begun.elapsed().as_millis(), left, right));
             s.wait(1);
         }
-        let long = begun.elapsed().as_millis();
-        assert!((1400..1800).contains(&long), "it takes as long as the video: {long}");
-        let film: Vec<_> = seen.iter().filter(|(at, ..)| (150..1400).contains(at)).collect();
-        assert!(film.iter().all(|(_, _, right)| near(*right, [0, 200, 0])), "{film:?}");
-        assert!(seen.iter().filter(|(at, ..)| *at < 600).all(|(_, left, _)| near(*left, old)), "{seen:?}");
-        assert!(seen.iter().filter(|(at, ..)| (850..1400).contains(at)).all(|(_, left, _)| near(*left, new)), "{seen:?}");
+        let (last, long) = (seen.last().unwrap().0, begun.elapsed().as_millis());
+        assert!(last < 1800 && long >= 1400, "it takes as long as the video: from {last} to {long}");
+        let within = |from: u128, to: u128| seen.iter().filter(move |(at, done, ..)| *at >= from && *done < to);
+        assert!(within(150, 1300).all(|(.., right)| near(*right, [0, 200, 0])), "{seen:?}");
+        assert!(within(0, 500).all(|(_, _, left, _)| near(*left, old)), "{seen:?}");
+        assert!(within(850, 1300).all(|(_, _, left, _)| near(*left, new)), "{seen:?}");
         s.sees_at(1500, 500, new);
     }
 }
@@ -2861,6 +2918,16 @@ fn written(name: &str, page: &str) -> Made {
     let file = std::env::temp_dir().join(format!("umbercast-page-{}-{name}.html", std::process::id()));
     std::fs::write(&file, format!("<!doctype html><meta charset=utf-8>{page}")).unwrap();
     Made(file)
+}
+
+/// The engine, on Linux: that is this program once more.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "is begun by the others"]
+fn pages_helper() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        rusty_win::page::help();
+    }
 }
 
 /// The engine refuses what these begin with before it starts: nothing here reaches the internet.
@@ -2876,10 +2943,11 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
     let place = s.desk.project.scene().layers[0].place;
     assert_eq!((place.w, place.h), (800.0, 600.0));
     let field = s.at("URL");
+    s.press(field + vec2(200.0, 0.0));
+    // This comes while the field already has the keys. It does not take them away, and nothing moves for it.
     s.until("something is said about it", |d| d.troubles.1.contains_key(&input));
     s.wait(2);
     assert_eq!(s.at("URL"), field, "nothing moves for it");
-    s.press(field + vec2(200.0, 0.0));
     s.write(secret);
     assert!(!s.there.values().any(|(name, _)| name.contains("token")), "it is not to be seen");
     let sealed = |d: &Desk| if let Source::Browser(page) = &d.project.input(input).unwrap().source { page.sealed.clone() } else { panic!() };
@@ -2943,7 +3011,7 @@ fn a_page_gets_a_dock_with_a_name() {
 }
 
 #[test]
-#[ignore = "starts the engine of Edge"]
+#[ignore = "starts the engine"]
 fn a_page_is_on_air_and_can_be_used() {
     let page = written("use", "<style>*{margin:0}</style><div id=d style='width:800px;height:600px;background:rgb(200,0,0)' onclick='d.style.background=`rgb(0,0,200)`'></div>\
         <input id=i style='position:fixed;left:0;top:0;width:300px;height:100px;opacity:0' onkeydown='if(event.key==`Enter`&&i.value==`hello`)d.style.background=`rgb(0,200,0)`'>");
@@ -3142,11 +3210,13 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     let mut s = Stand::new(quiet_project(), folder());
     s.desk.project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, s.desk.project.whole());
     s.wait(3);
+    // One that this system has, and how large its letters are if its lines are 72 high.
+    let (font, letters) = if cfg!(windows) { ("Segoe UI", 53.0..56.0) } else if cfg!(target_os = "macos") { ("Arial", 64.0..65.0) } else { ("DejaVu Sans", 61.0..63.0) };
     let obs = serde_json::json!({
         "name": "Untitled", "current_scene": "Two", "sources": [
             { "id": "scene", "name": "One", "settings": { "items": [{ "name": "Label", "align": 5, "scale": { "x": 2.0, "y": 2.0 } }] } },
             { "id": "scene", "name": "Two", "settings": { "items": [{ "name": "Alerts", "align": 5 }, { "name": "Gone", "align": 5 }] } },
-            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": "Segoe UI", "size": 72 } } },
+            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": font, "size": 72 } } },
             { "id": "browser_source", "name": "Alerts", "settings": { "url": "x-alerts://token-1234" } },
             { "id": "image_source", "name": "Gone", "settings": { "file": "C:/none/gone.png" } },
         ],
@@ -3160,8 +3230,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().name.as_str(), s.desk.project.scenes.len()), ("Untitled 2", "Two", 2));
     let label = s.desk.project.inputs.iter().find(|i| i.name == "Label").unwrap();
     let Source::Text(text) = &label.source else { panic!() };
-    // OBS counts the lines, which are a third higher than the letters of this font.
-    assert!((53.0..56.0).contains(&text.size), "{}", text.size);
+    assert!(letters.contains(&text.size), "{}", text.size);
     let size = rusty_win::draw::text_size(text).unwrap();
     assert_eq!(s.desk.project.scenes[0].layers[0].place, Room::new(0.0, 0.0, size.0 as f32 * 2.0, size.1 as f32 * 2.0));
     let Source::Browser(page) = &s.desk.project.inputs.iter().find(|i| i.name == "Alerts").unwrap().source else { panic!() };

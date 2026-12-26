@@ -120,8 +120,8 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 15] {
-    [
+fn kinds() -> Vec<Source> {
+    vec![
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
@@ -326,7 +326,7 @@ impl Desk {
     }
 
     pub(super) fn add_source(&mut self) {
-        let kind = kinds()[5].clone();
+        let kind = Source::Display { device: String::new(), cursor: true };
         self.dialogs.adding = Some(Adding { name: String::new(), kind, old: None, visible: true });
     }
 
@@ -495,7 +495,7 @@ impl Desk {
                 (Source::Window { program, title, cursor: *cursor }, whole)
             }
             Source::Program { .. } => {
-                let (program, title) = found.windows.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
+                let (program, title) = found.programs.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
                 (Source::Program { program, title }, whole)
             }
             Source::Webcam { .. } => {

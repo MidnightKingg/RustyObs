@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Umbercast
+GenericName=Streaming and recording
+Comment=Stream to several platforms at once while you record
+Exec=umbercast
+Icon=umbercast
+StartupWMClass=umbercast
+Categories=AudioVideo;Recorder;
+Keywords=stream;record;screen;video;live;

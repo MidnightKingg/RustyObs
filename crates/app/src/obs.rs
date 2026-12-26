@@ -12,7 +12,7 @@ use rusty_core::obs::{Ini, acts, combos};
 use rusty_core::project::Size;
 use rusty_core::rtmp::Address;
 use rusty_core::{Codec, Container, Effort, TRACKS};
-use rusty_win::secret;
+use rusty_win::secret::{self, KEEPER};
 use serde_json::Value;
 
 use crate::settings::{By, Coding, Colors, Decay, Platform, Prefs, Settings, Split, Way, When};
@@ -45,7 +45,7 @@ impl Found {
 
 /// Where OBS keeps everything when it is installed.
 pub fn installed() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("obs-studio")
+    crate::settings::kept().join("obs-studio")
 }
 
 /// Looks for what OBS has in `folder`: all of its settings, an OBS that was never installed, a copy of them, one
@@ -137,7 +137,7 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
         track.rate = if advanced { ini.whole(part, &format!("Track{n}Bitrate"), 160) } else { ini.whole(part, "ABitrate", 160) };
         track.name = if advanced { ini.word(part, &format!("Track{n}Name")).into() } else { String::new() };
         if track.rate > 192 {
-            told(About::Other, "Audio: Windows encodes at most 192 thousand bits a second for each track.".into());
+            told(About::Other, "Audio: Umbercast encodes at most 192 thousand bits a second for each track.".into());
         }
     }
     if advanced {
@@ -213,7 +213,7 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
 
     let at = PathBuf::from(ini.word(part, if film { "FFFilePath" } else if advanced { "RecFilePath" } else { "FilePath" }));
     // One on another computer is not even looked for: that would tell it who the user is.
-    let away = at.to_string_lossy().starts_with(['\\', '/']);
+    let away = rusty_core::import::is_away(&at.to_string_lossy());
     if !away && at.is_dir() {
         settings.folder = at;
     } else if at != Path::new("") {
@@ -343,7 +343,7 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
     }
     match (keys && !key.is_empty()).then(|| secret::seal(key)) {
         Some(Some(sealed)) => new.sealed = sealed,
-        Some(None) => told(About::Other, format!("Stream: Windows cannot encrypt the stream key of {}. Enter it again.", new.title())),
+        Some(None) => told(About::Other, format!("Stream: {KEEPER} cannot encrypt the stream key of {}. Enter it again.", new.title())),
         None => told(About::Other, format!("Stream: the stream key of {} did not come along. Enter it in Settings, Stream.", new.title())),
     }
 }
