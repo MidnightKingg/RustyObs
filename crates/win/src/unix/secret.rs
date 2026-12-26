@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(open_with(&key, &sealed).as_deref(), Some("live_123_ñ"));
         assert_eq!(open_with(&other, &sealed), None, "another key");
         // As any other program that knows AES writes it.
-        assert_eq!(open_with(&key, "010102030405060708090a0b0cb081bd77c2bcbd689cd79dba1df2f420d7159efb35dbd01fbafdb3").as_deref(), Some("live_123_ñ"));
+        assert_eq!(open_with(&key, "010102030405060708090a0b0ce9f79e58b2d15915fb47fea4964111a8d7159efb35dbd01fbafdb3").as_deref(), Some("live_123_ñ"));
         let changed = format!("{}{}", &sealed[..sealed.len() - 1], if sealed.ends_with('0') { '1' } else { '0' });
         for damaged in [&changed, &sealed[2..], &sealed[..20], "zz", ""] {
             assert_eq!(open_with(&key, damaged), None, "{damaged}");
