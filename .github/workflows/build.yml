@@ -1,8 +1,8 @@
-# Checks every change on Windows and on Linux, and builds the setup. A tag such as v1.0.0 also makes a draft of its release.
+# Checks every change on Windows, on Linux and on a Mac, and builds what each of them installs. A tag such as v1.0.0 also makes a draft of its release.
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, macos]
     tags: ["v*"]
   pull_request:
 
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/macos' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,9 +72,41 @@ jobs:
           path: target/release/RustyObs-*-Linux-*
           if-no-files-found: error
 
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      # As in build.sh.
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      - run: cargo clippy --keep-going --all-targets --locked -- -D warnings
+      # This computer has no speakers and no microphone. BlackHole is both: what is played on it is heard from it.
+      - name: FFmpeg, and something to hear
+        run: |
+          brew install --quiet ffmpeg switchaudio-osx
+          brew install --quiet --cask blackhole-2ch
+          sudo killall coreaudiod && sleep 5
+          SwitchAudioSource -t output -s "BlackHole 2ch"
+          SwitchAudioSource -t input -s "BlackHole 2ch"
+      - run: cargo test --locked --no-fail-fast
+      - name: The tests that need a Mac to themselves
+        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web::
+      - run: ./build.sh
+      - name: Install it, start it, and remove it again
+        run: tools/try-app.sh target/release/RustyObs-*-Mac-arm64.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: target/release/RustyObs-*-Mac-*.dmg
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux]
+    needs: [windows, linux, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
