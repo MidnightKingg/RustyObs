@@ -114,11 +114,10 @@ impl Pretend {
 
 #[test]
 fn logins_that_cannot_be_read_for_a_moment_are_not_lost() {
-    use std::os::windows::fs::OpenOptionsExt;
     let (web, file) = (Arc::new(Pretend::default()), file("held"));
     Pretend::log_in(&Accounts::open(file.clone(), web.clone(), &mut Vec::new()), Platform::Kick, "7", "Ann");
     // As while it is backed up.
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let held = crate::settings::tests::hold(&file);
     let mut trouble = Vec::new();
     let accounts = Accounts::open(file.clone(), web.clone(), &mut trouble);
     assert!(trouble.len() == 1 && trouble[0].contains("still there") && accounts.name(Platform::Kick).is_none(), "{trouble:?}");

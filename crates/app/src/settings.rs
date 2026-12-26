@@ -265,7 +265,7 @@ pub struct Track {
     pub rate: u32,
 }
 
-/// Those that Windows' encoder can make.
+/// Those that the encoder of Windows can make.
 pub const SOUND_RATES: [u32; 4] = [96, 128, 160, 192];
 
 impl Default for Track {
@@ -857,7 +857,28 @@ pub const MOST_DELAY: u32 = 900;
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {
     let own = std::env::var_os("RUSTYOBS_HOME").map(PathBuf::from);
-    own.or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("RustyObs"))).unwrap_or_else(|| PathBuf::from("."))
+    own.unwrap_or_else(|| kept().join("RustyObs"))
+}
+
+/// Where the system wants programs to keep what is set in them.
+#[cfg(windows)]
+pub fn kept() -> PathBuf {
+    std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+/// <https://specifications.freedesktop.org/basedir-spec>
+#[cfg(unix)]
+pub fn kept() -> PathBuf {
+    let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    own.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Makes that folder, if it is not there yet, in a way that no other user of this computer can look into it.
+#[cfg(unix)]
+pub fn make_home() {
+    use std::os::unix::fs::DirBuilderExt;
+    // Why it cannot be made is said as soon as something is saved.
+    _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(home());
 }
 
 /// Reads a file with `parse`. One that cannot be understood is kept under another name, and `trouble`
@@ -1022,12 +1043,29 @@ impl Drop for Saver {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::os::windows::fs::OpenOptionsExt;
-
+pub mod tests {
     use rusty_win::encode::Maker;
 
     use super::*;
+
+    /// Keeps everybody from reading a file, as while it is backed up, until it is dropped.
+    #[cfg(windows)]
+    pub fn hold(file: &Path) -> fs::File {
+        std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(file).unwrap()
+    }
+
+    #[cfg(unix)]
+    pub fn hold(file: &Path) -> impl Drop + use<> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+        Held(file.to_owned())
+    }
 
     #[test]
     fn what_is_saved_is_loaded_and_holds_no_key() {
@@ -1052,7 +1090,7 @@ mod tests {
         assert!(trouble.len() == 1 && kept);
         assert_eq!(Shelf::Profiles.names(&home, FIRST), [FIRST], "it is not in the list");
         // Held by another program: nothing is taken for new, and nothing is written over.
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(Shelf::Scenes.file(&home, "Show")).unwrap();
+        let held = hold(&Shelf::Scenes.file(&home, "Show"));
         assert!(load(&home, &mut trouble).unwrap_err().contains("cannot be read"));
         drop(held);
         assert_eq!(load(&home, &mut trouble).unwrap().1.scenes.len(), 2);

@@ -88,17 +88,17 @@ built once more for each of the others, behind the same functions, so that `crat
 |---|---|---|---|
 | Drawing, and the window | Direct3D 11 | Vulkan | Metal |
 | Displays, windows, games | Windows.Graphics.Capture | PipeWire after a question of the desktop; X11 | ScreenCaptureKit |
-| Sound | WASAPI | PipeWire | Core Audio, ScreenCaptureKit |
+| Sound | WASAPI | PipeWire and PulseAudio, through PulseAudio's protocol | Core Audio, ScreenCaptureKit |
 | Webcams | Media Foundation | V4L2 | AVFoundation |
-| Encoders | Media Foundation (with those of the graphics card), FFmpeg | VA-API, NVENC and x264 through FFmpeg | VideoToolbox |
+| Encoders | Media Foundation (with those of the graphics card), FFmpeg | NVENC, VA-API, x264 and all others through FFmpeg | VideoToolbox |
 | Videos | Media Foundation | FFmpeg | AVFoundation, FFmpeg |
 | Web pages | WebView2 | WebKitGTK | WKWebView |
 | Keys and log-ins | Data Protection API | Secret Service | Keychain |
 | Virtual camera | DirectShow | v4l2loopback | Camera extension: Apple only allows it to members of its paid developer programme |
 
 - [x] `crates/core` builds for macOS
-- [ ] `crates/app` knows nothing of Windows
-- [ ] Linux: the window, scenes and pictures; displays and sound; recording and streaming; the rest
+- [x] Linux: the window, scenes and pictures; displays and windows; sound; videos; recording and streaming; keys; a package
+- [ ] Linux: web pages, webcams, the virtual camera, hotkeys on Wayland while another window is used
 - [ ] macOS: the same
 - [ ] The tests run on all three for every change
 

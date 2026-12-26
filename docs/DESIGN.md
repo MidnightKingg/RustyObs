@@ -1,6 +1,6 @@
 # How RustyObs is made
 
-A streaming and recording studio for Windows, written from scratch in Rust. It has the layout and the ideas of
+A streaming and recording studio for Windows and Linux, written from scratch in Rust. It has the layout and the ideas of
 OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it.
 
 ## Rules
@@ -8,7 +8,7 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 - **One graphics device.** A captured display or window stays on the graphics card from the capture to the
   encoder and to the preview, and the window is drawn by the same device. Webcams, web pages, the encoder of
   Windows that is used if the graphics card has none, and FFmpeg go through the processor's memory.
-- **One clock.** The frames that are made and the sound are both placed on Windows' performance counter.
+- **One clock.** The frames that are made and the sound are both placed on the one clock of the system that never jumps.
   Sound goes where its device says it was recorded, and is steered back if it drifts. Of a display or a
   webcam, a frame shows the latest picture there is.
 - **A recording survives a crash.** The file is a row of pieces that can each be played, and one is written
@@ -26,11 +26,15 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 | Crate | What is in it | Knows Windows |
 |---|---|---|
 | `crates/core` | The project (inputs, scenes, layers, undo), geometry, mixing and sound filters, the lists of codecs, MP4, MKV, FLV, RTMP, reading of OBS files, the remote protocol | no |
-| `crates/win` | Direct3D 11, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes |
+| `crates/win` | All that is done with a system: drawing, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes, and Linux |
 | `crates/camera` | The virtual camera: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes |
-| `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | yes |
-| `crates/app` | The studio that ties them together, the platforms, and the window | yes |
+| `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | hardly |
+| `crates/app` | The studio that ties them together, the platforms, and the window | hardly |
 | `crates/setup` | Installs RustyObs for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
+
+`crates/win` is made once for each system, behind the same functions, so that `crates/app` is one for all. Files that lie in
+`src` are for all systems or for Windows, those in `src/unix` for the others, and those in `src/linux` for Linux: `lib.rs` says
+which of them stands for which part.
 
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.
@@ -68,4 +72,4 @@ Enamel, the green-grey paint of old studio equipment with iron that glows where 
 | Warn | `#F2B134` | what to look out for |
 | Good | `#2E9E55` | in order |
 
-Type is Segoe UI, as in the user's other programs; Barlow stands in where it is missing.
+Type is Segoe UI on Windows and Noto Sans or DejaVu Sans on Linux, as in the user's other programs; Barlow stands in where it is missing.

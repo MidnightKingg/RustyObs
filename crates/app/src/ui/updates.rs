@@ -122,7 +122,7 @@ impl Desk {
             });
             ui.add_space(4.0);
             if !here {
-                ui.label(quiet("This RustyObs was not installed by its setup, so you get the new one from its page."));
+                ui.label(quiet(if cfg!(windows) { "This RustyObs was not installed by its setup, so you get the new one from its page." } else { "You get the new one from its page." }));
             }
             if let Some(why) = &wrong {
                 ui.colored_label(crate::look::tone().warn, why);

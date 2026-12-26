@@ -10,7 +10,8 @@ use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Maker};
 use rusty_win::sound::Device;
-use rusty_win::{ask, desk, ffmpeg, secret};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{ask, desk, ffmpeg};
 
 use super::audio::tracks;
 use super::dialogs::{answers, modal};
@@ -223,7 +224,7 @@ impl Desk {
             let Some(key) = sheet.keys.get(&destination.id).map(|k| k.trim()).filter(|k| !k.is_empty()) else { continue };
             match secret::seal(key) {
                 Some(sealed) => destination.sealed = sealed,
-                None => self.notice(format!("{}: Windows could not encrypt the stream key, so it was not saved.", destination.title())),
+                None => self.notice(format!("{}: {KEEPER} could not encrypt the stream key, so it was not saved.", destination.title())),
             }
         }
         if !self.busy() && sheet.canvas != self.project.canvas {
@@ -279,7 +280,7 @@ impl Desk {
                 });
             });
         });
-        ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts your keys and your logins so that only you can use them, on this computer."));
+        ui.label(quiet(format!("All that are switched on get the stream at the same time. {KEEPER} encrypts your keys and your logins so that only you can use them, on this computer.")));
         let backend = self.devices.backend();
         let mut gone = None;
         // To look sizes up in while they are changed.
@@ -666,7 +667,11 @@ impl Desk {
         ui.label(quiet(match (&backend, there) {
             _ if sheet.prefs.ffmpeg != self.prefs.ffmpeg => "It is looked at when you press Apply.".to_owned(),
             (None, _) => "Looking for it".to_owned(),
-            (_, Some(ffmpeg)) => format!("Version {}. It encodes what Windows cannot, and writes MOV, WebM and AVI. It gets the picture and the sound, and never a stream key.", ffmpeg.version),
+            (_, Some(ffmpeg)) => {
+                let does = if cfg!(windows) { "It encodes what Windows cannot, and writes MOV, WebM and AVI" } else { "It encodes, and it writes MOV, WebM and AVI" };
+                format!("Version {}. {does}. It gets the picture and the sound, and never a stream key.", ffmpeg.version)
+            }
+            (_, None) if cfg!(unix) => "Not found. RustyObs needs this free program to record and to stream. Install the package \"ffmpeg\" of your system.".to_owned(),
             (_, None) => "Not found. RustyObs records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));
     }

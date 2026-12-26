@@ -1,3 +1,7 @@
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
 fn main() {
     // Windows' own files are taken from Windows, and not from beside the program.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");

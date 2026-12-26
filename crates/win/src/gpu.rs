@@ -153,7 +153,12 @@ impl Gpu {
 
     /// The pixels of a canvas, blue first, without gaps between the rows.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>> {
-        self.read_texture(&canvas.picture.texture, |data, pitch, desc| {
+        self.pixels(&canvas.picture)
+    }
+
+    /// The same of any picture.
+    pub(crate) fn pixels(&self, picture: &Picture) -> Result<Vec<u8>> {
+        self.read_texture(&picture.texture, |data, pitch, desc| {
             let wide = desc.Width as usize * 4;
             data.chunks(pitch).take(desc.Height as usize).flat_map(|row| &row[..wide]).copied().collect()
         })
@@ -190,7 +195,7 @@ pub struct Picture {
     /// Nothing shows through, whatever is in the fourth byte.
     pub opaque: bool,
     /// Shared by all that have this picture.
-    used: Arc<()>,
+    pub(crate) used: Arc<()>,
 }
 
 unsafe impl Send for Picture {}
@@ -220,19 +225,27 @@ pub struct Canvas {
 unsafe impl Send for Canvas {}
 unsafe impl Sync for Canvas {}
 
-/// Canvases for pictures that come one after another. Each is used again once nobody has its picture any more.
-#[derive(Default)]
-pub(crate) struct Pool(Vec<Canvas>);
+/// A colour table on the graphics card.
+#[derive(Clone)]
+pub struct Table {
+    pub(crate) view: ID3D11ShaderResourceView,
+    pub(crate) edge: u32,
+}
 
-impl Pool {
-    pub fn canvas(&mut self, gpu: &Gpu, size: Size, opaque: bool) -> Result<Canvas> {
-        self.0.retain(|c| (c.picture.size, c.picture.opaque) == (size, opaque));
-        if let Some(free) = self.0.iter().find(|c| Arc::strong_count(&c.picture.used) == 1) {
-            return Ok(free.clone());
+unsafe impl Send for Table {}
+unsafe impl Sync for Table {}
+
+impl Table {
+    /// `colors`: four numbers for each, red first, and the red changes first from one to the next.
+    pub fn new(gpu: &Gpu, edge: u32, colors: &[u16]) -> Result<Self> {
+        let desc = D3D11_TEXTURE3D_DESC { Width: edge, Height: edge, Depth: edge, MipLevels: 1, Format: DXGI_FORMAT_R16G16B16A16_UNORM, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
+        let first = D3D11_SUBRESOURCE_DATA { pSysMem: colors.as_ptr().cast(), SysMemPitch: edge * 8, SysMemSlicePitch: edge * edge * 8 };
+        let (mut texture, mut view) = (None, None);
+        unsafe {
+            gpu.device().CreateTexture3D(&desc, Some(&first), Some(&mut texture))?;
+            gpu.device().CreateShaderResourceView(&texture.ok_or_else(Error::empty)?, None, Some(&mut view))?;
         }
-        let new = if opaque { gpu.canvas(size)? } else { gpu.sheet(size)? };
-        self.0.push(new.clone());
-        Ok(new)
+        Ok(Self { view: view.ok_or_else(Error::empty)?, edge })
     }
 }
 

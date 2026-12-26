@@ -73,7 +73,10 @@ impl Desk {
             Source::Game(game) => self.quick_game(ui, input, game),
             Source::Window { program, title, .. } | Source::Program { program, title } => {
                 let heard = input.source.is_sound();
-                list(ui, "Window", &window_label(program, title), if heard { 230.0 } else { 0.0 }, |ui| _ = window_list(ui, &self.devices.found().windows, program, title));
+                list(ui, "Window", &window_label(program, title), if heard { 230.0 } else { 0.0 }, |ui| {
+                    let found = self.devices.found();
+                    window_list(ui, if heard { &found.programs } else { &found.windows }, program, title);
+                });
                 if heard {
                     self.quick_sound(ui, input);
                 }

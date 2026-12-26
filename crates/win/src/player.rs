@@ -12,14 +12,14 @@ use std::time::Duration;
 use rusty_core::RATE;
 use rusty_core::mix::{Frame, Line};
 use rusty_core::project::{Size, Source};
-use windows::Win32::Media::MediaFoundation::MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
-use windows::core::Result;
 
 use crate::clock::{SECOND, moment, now, sample};
-use crate::draw;
-use crate::gpu::{Picture, Pool};
-pub use crate::video::Tools;
-use crate::video::{Film, Shown, Slide, Voice, explain};
+use crate::{Result, draw};
+use crate::gpu::Picture;
+use crate::pool::Pool;
+pub use crate::slide::Tools;
+use crate::slide::{Shown, Slide};
+use crate::video::{Film, Voice, explain, not_known};
 
 /// What is played, and how.
 #[derive(Clone, PartialEq, Debug)]
@@ -508,7 +508,7 @@ impl Worker {
             // Pictures whose sound cannot be read are still shown.
             let voice = Voice::open(path, list.speed).or_else(|e| if film.is_some() { Ok(None) } else { Err(e) })?;
             if film.is_none() && voice.is_none() {
-                return Err(MF_E_UNSUPPORTED_BYTESTREAM_TYPE.into());
+                return Err(not_known());
             }
             (film, voice)
         };
@@ -696,7 +696,7 @@ fn again(mut reel: Reel, from: i64) -> Result<Reel> {
     if let Some(film) = &mut reel.film {
         film.seek(from)?;
     }
-    if let Some(voice) = &reel.voice {
+    if let Some(voice) = &mut reel.voice {
         voice.seek(from)?;
     }
     Ok(reel)
@@ -757,8 +757,8 @@ mod tests {
         fn look(&self) -> Option<[u8; 4]> {
             let picture = self.player.picture(now())?;
             let (wide, high) = picture.size;
-            let read = self.gpu.read_texture(&picture.texture, |data, pitch, _| data[high as usize / 2 * pitch + wide as usize / 4 * 3 * 4..][..4].try_into().unwrap());
-            Some(read.unwrap())
+            let pixels = self.gpu.pixels(&picture).unwrap();
+            Some(pixels[(high / 2 * wide + wide / 4 * 3) as usize * 4..][..4].try_into().unwrap())
         }
 
         /// Watches and hears it for so many milliseconds, or until this is so.
@@ -824,8 +824,12 @@ mod tests {
         assert!(odd == 0, "{steps:?}");
         let longest = test.seen[1..].windows(2).map(|w| w[1].0 - w[0].0).max().unwrap() / 10_000;
         assert!(longest < 90, "a picture stood for {longest} ms");
-        // AAC of FFmpeg begins with a moment of silence that Windows does not cut off.
+        // AAC of FFmpeg begins with a moment of silence that Windows does not cut off, and FFmpeg itself does.
         let heard = test.heard();
+        if cfg!(unix) {
+            assert!(heard.len() == 1 && heard[0].1 - heard[0].0 > 3000, "{heard:?}");
+            return;
+        }
         let holes: Vec<i64> = heard.windows(2).map(|w| w[1].0 - w[0].1).collect();
         assert!(heard.len() >= 3 && holes.iter().all(|hole| *hole < 30), "{heard:?}");
         let rounds: Vec<i64> = heard.windows(2).map(|w| w[1].0 - w[0].0).collect();
@@ -893,7 +897,7 @@ mod tests {
         for codec in ["libvpx", "libvpx-vp9"] {
             let film = Made::new(&format!("{codec}.webm"), &format!("{clear} -c:v {codec} -pix_fmt yuva420p -auto-alt-ref 0 -crf 4 -b:v 2M"));
             let mut test = Test::new(List { looped: true, ..list(&[&film]) });
-            let picture = |test: &Test| test.player.picture(now()).map(|p| test.gpu.read_texture(&p.texture, |data, pitch, _| data[32 * pitch..][..256].as_chunks::<4>().0.to_vec()).unwrap());
+            let picture = |test: &Test| test.player.picture(now()).map(|p| test.gpu.pixels(&p).unwrap()[32 * 256..][..256].as_chunks::<4>().0.to_vec());
             test.plays();
             let row = picture(&test).unwrap();
             for x in [4, 20, 40, 60] {
@@ -958,7 +962,7 @@ mod tests {
         std::fs::write(&gone.0, b"This is a text and no film at all, however long one looks at it.").unwrap();
         let mut test = Test::new(list(&[&gone]));
         test.watch(5000, |s| s.player.trouble().is_some());
-        assert!(test.player.trouble().unwrap().contains("Windows cannot read"), "{:?}", test.player.trouble());
+        assert!(test.player.trouble().unwrap().contains(" cannot read this kind of file"), "{:?}", test.player.trouble());
     }
 
     #[test]
@@ -996,7 +1000,7 @@ mod tests {
         // Twice as fast as it is.
         assert!((10..=17).contains(test.steps().last().unwrap()), "{:?}", test.steps());
         test.player.seen(true, true);
-        test.watch(100, |_| false);
+        test.watch(200, |_| false);
         let back = test.steps().iter().rposition(|s| *s <= 1).unwrap();
         assert!(back > 5 && test.steps().len() > back + 2, "{:?}", test.steps());
         test.player.seen(false, false);

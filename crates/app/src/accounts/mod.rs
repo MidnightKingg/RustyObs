@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use rusty_core::project::write_whole;
 use rusty_core::rtmp::Address;
-use rusty_win::secret;
+use rusty_win::secret::{self, KEEPER};
 use rusty_win::web::{self, Answer, Request, Socket, query};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -211,7 +211,7 @@ impl Accounts {
         }
         how(&mut kept);
         let text = serde_json::to_string(&*kept).map_err(|e| e.to_string())?;
-        let sealed = secret::seal(&text).ok_or("Windows could not encrypt your login, so it is only known until RustyObs is closed.")?;
+        let sealed = secret::seal(&text).ok_or_else(|| format!("{KEEPER} could not encrypt your login, so it is only known until RustyObs is closed."))?;
         // Of a new user there is no folder yet.
         let folder = self.file.parent().map_or(Ok(()), std::fs::create_dir_all);
         folder.and_then(|()| write_whole(&self.file, sealed.as_bytes())).map_err(|e| format!("Your login could not be saved: {e}"))

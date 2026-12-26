@@ -199,7 +199,7 @@ impl Desk {
             self.dock_switch(ui, dock);
         }
         ui.separator();
-        if ui.button("Custom Browser Docks").clicked() {
+        if cfg!(windows) && ui.button("Custom Browser Docks").clicked() {
             self.open_page_docks();
         }
     }

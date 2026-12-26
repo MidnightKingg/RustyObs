@@ -254,8 +254,8 @@ const X265: Tool = Tool {
 };
 const SVT: Tool = Tool {
     name: "libsvtav1", label: "SVT-AV1", effort: ["-preset 12", "-preset 10", "-preset 8"],
-    // Its steady rate needs pictures that wait for no later ones.
-    scale: Scale::By("-crf", 58.0, 14.0), steady: Some("-b:v # -minrate # -maxrate # -bufsize # -svtav1-params pred-struct=1"), keyed: true, ..TOOL
+    // Its steady rate needs pictures that wait for no later ones. Older versions refuse to be told the most as well.
+    scale: Scale::By("-crf", 58.0, 14.0), steady: Some("-b:v # -bufsize # -svtav1-params rc=2:pred-struct=1"), keyed: true, ..TOOL
 };
 const VP9: Tool = Tool {
     name: "libvpx-vp9", label: "libvpx", args: "-deadline realtime -row-mt 1 -tile-columns 2 -lag-in-frames 0 -auto-alt-ref 0", effort: ["-cpu-used 9", "-cpu-used 8", "-cpu-used 6"],
@@ -275,6 +275,35 @@ const SORENSON: Tool = Tool { name: "flv", label: "FFmpeg", scale: Scale::By("-q
 const SCREEN: Tool = Tool { name: "flashsv", label: "FFmpeg", pixels: "bgr24", keyed: true, ..TOOL };
 const SCREEN2: Tool = Tool { name: "flashsv2", label: "FFmpeg", pixels: "bgr24", keyed: true, slow: true, ..TOOL };
 
+/// Those of a graphics card. Windows has them itself; elsewhere FFmpeg knows them.
+#[cfg(not(windows))]
+const fn nvenc(name: &'static str, args: &'static str) -> Tool {
+    Tool {
+        name, label: "NVIDIA NVENC", hardware: true, pixels: "nv12", args, effort: ["-preset p1", "-preset p4", "-preset p6"],
+        scale: Scale::By("-rc vbr -b:v 0 -cq", 42.0, 14.0), steady: Some("-rc cbr -b:v # -maxrate # -bufsize #"), keyed: true, ..TOOL
+    }
+}
+#[cfg(not(windows))]
+const fn vaapi(name: &'static str, scale: Scale) -> Tool {
+    Tool {
+        name, label: "AMD or Intel, VA-API", hardware: true, pixels: "vaapi", args: "-init_hw_device vaapi=card -filter_hw_device card -vf format=nv12,hwupload -bf 0",
+        scale, steady: Some(ABOUT), keyed: true, ..TOOL
+    }
+}
+
+#[cfg(windows)]
+const H264: &[Tool] = &[X264];
+#[cfg(not(windows))]
+const H264: &[Tool] = &[nvenc("h264_nvenc", "-tune hq -bf 0 -delay 0 -profile:v high"), vaapi("h264_vaapi", Scale::By("-qp", 40.0, 14.0)), X264];
+#[cfg(windows)]
+const HEVC: &[Tool] = &[X265];
+#[cfg(not(windows))]
+const HEVC: &[Tool] = &[nvenc("hevc_nvenc", "-tune hq -bf 0 -delay 0"), vaapi("hevc_vaapi", Scale::By("-qp", 40.0, 14.0)), X265];
+#[cfg(windows)]
+const AV1: &[Tool] = &[SVT];
+#[cfg(not(windows))]
+const AV1: &[Tool] = &[nvenc("av1_nvenc", "-tune hq -bf 0 -delay 0"), vaapi("av1_vaapi", Scale::By("-global_quality", 200.0, 40.0)), SVT];
+
 /// What a codec is called in a stream.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Carried {
@@ -289,7 +318,7 @@ pub struct Streamed {
     pub codec: Codec,
     pub family: Family,
     pub carried: Carried,
-    /// Beside the encoders that Windows knows.
+    /// Beside the encoders that the system has.
     pub tools: &'static [Tool],
 }
 
@@ -297,9 +326,9 @@ pub struct Streamed {
 /// names for these, and no platform takes them.
 pub const STREAMED: &[Streamed] = &[
     // Even the servers that know the four letters take it the old way.
-    Streamed { codec: Codec::H264, family: Family::Primary, carried: Carried::Old(7), tools: &[X264] },
-    Streamed { codec: Codec::Hevc, family: Family::Primary, carried: Carried::New(b"hvc1"), tools: &[X265] },
-    Streamed { codec: Codec::Av1, family: Family::Primary, carried: Carried::New(b"av01"), tools: &[SVT] },
+    Streamed { codec: Codec::H264, family: Family::Primary, carried: Carried::Old(7), tools: H264 },
+    Streamed { codec: Codec::Hevc, family: Family::Primary, carried: Carried::New(b"hvc1"), tools: HEVC },
+    Streamed { codec: Codec::Av1, family: Family::Primary, carried: Carried::New(b"av01"), tools: AV1 },
     Streamed { codec: Codec::Vvc, family: Family::NextGen, carried: Carried::New(b"vvc1"), tools: &[VVENC] },
     Streamed { codec: Codec::Vp9, family: Family::NextGen, carried: Carried::New(b"vp09"), tools: &[VP9_QSV, VP9] },
     Streamed { codec: Codec::Vp8, family: Family::Legacy, carried: Carried::New(b"vp08"), tools: &[VP8] },
@@ -374,7 +403,7 @@ pub struct Recorded {
     pub family: Family,
     /// The files it fits into, the usual one first.
     pub files: &'static [Container],
-    /// Beside the encoders that Windows knows.
+    /// Beside the encoders that the system has.
     pub tools: &'static [Tool],
     pub profiles: &'static [Profile],
     pub limits: Limits,
@@ -394,9 +423,9 @@ const Q: Scale = Scale::By("-q:v", 24.0, 1.0);
 
 /// Everything that can be recorded.
 pub const RECORDED: &[Recorded] = &[
-    Recorded { codec: Codec::H264, files: MPEG, tools: &[X264], ..FILE },
-    Recorded { codec: Codec::Hevc, files: &[Container::Mp4, Container::Mkv, Container::Mov], tools: &[X265], ..FILE },
-    Recorded { codec: Codec::Av1, files: &[Container::Mp4, Container::Mkv, Container::Webm], tools: &[SVT], ..FILE },
+    Recorded { codec: Codec::H264, files: MPEG, tools: H264, ..FILE },
+    Recorded { codec: Codec::Hevc, files: &[Container::Mp4, Container::Mkv, Container::Mov], tools: HEVC, ..FILE },
+    Recorded { codec: Codec::Av1, files: &[Container::Mp4, Container::Mkv, Container::Webm], tools: AV1, ..FILE },
     // FFmpeg 9 loses the picture of a short recording at a steady rate.
     Recorded { codec: Codec::Vvc, family: Family::NextGen, files: &[Container::Mp4], tools: &[Tool { steady: None, ..VVENC }], ..FILE },
     Recorded { codec: Codec::Vp9, family: Family::NextGen, files: &[Container::Webm, Container::Mkv, Container::Mp4], tools: &[VP9_QSV, VP9], ..FILE },

@@ -6,17 +6,12 @@ use rusty_core::cube::Cube;
 use rusty_core::filter::{Kind, Mask};
 use rusty_core::project::Size;
 use rusty_core::transition::{Shape, Way};
-use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_UNORM;
-use windows::core::{Error, HRESULT, Result};
 
 use crate::clock::SECOND;
-use crate::compose::Composer;
-use crate::draw;
-use crate::gpu::{Canvas, Constants, Gpu, Picture, Stage, bytes, compile};
+use crate::compose::{Composer, Work};
+use crate::gpu::{Canvas, Gpu, Picture, Table};
+use crate::{Result, draw, wrong};
 
-const SHADERS: &str = include_str!("filter.hlsl");
 /// The largest file that is read as a colour table.
 const LARGEST: u64 = 100 << 20;
 /// How much memory pictures that are shown later may take, for each filter that does so.
@@ -25,27 +20,14 @@ const KEPT: u64 = 1 << 30;
 /// As the shader has it.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Set {
+#[cfg_attr(unix, derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub(crate) struct Set {
     a: [f32; 4],
     b: [f32; 4],
     colors: [[f32; 4]; 4],
     kind: i32,
     how: i32,
     made: [f32; 2],
-}
-
-pub(crate) struct Filters {
-    change: ID3D11PixelShader,
-    cross: ID3D11PixelShader,
-    around: ID3D11SamplerState,
-    set: Constants<Set>,
-}
-
-/// A colour table on the graphics card.
-#[derive(Clone)]
-pub struct Table {
-    view: ID3D11ShaderResourceView,
-    edge: usize,
 }
 
 /// What a filter needs from a file.
@@ -55,35 +37,12 @@ pub enum Extra {
     Table(Table),
 }
 
-unsafe impl Send for Extra {}
-unsafe impl Sync for Extra {}
-
 /// What a filter keeps from one picture to the next.
 #[derive(Default)]
 pub struct Slot {
     canvas: Option<Canvas>,
     /// Pictures that are shown later, and since when they are there.
     past: VecDeque<(i64, Canvas)>,
-}
-
-impl Filters {
-    pub fn new(gpu: &Gpu) -> Result<Self> {
-        let pixel = |name| {
-            let code = compile(SHADERS, name, Stage::Pixel)?;
-            let mut shader = None;
-            unsafe { gpu.device().CreatePixelShader(bytes(&code), None, Some(&mut shader))? };
-            shader.ok_or_else(Error::empty)
-        };
-        let wrap = D3D11_TEXTURE_ADDRESS_WRAP;
-        let desc = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: wrap, AddressV: wrap, AddressW: wrap, ..Default::default() };
-        let mut around = None;
-        unsafe { gpu.device().CreateSamplerState(&desc, Some(&mut around))? };
-        Ok(Self { change: pixel("change")?, cross: pixel("cross_over")?, around: around.ok_or_else(Error::empty)?, set: Constants::new(gpu, 1)? })
-    }
-}
-
-fn wrong(why: String) -> Error {
-    Error::new(HRESULT(E_FAIL.0), why)
 }
 
 impl Extra {
@@ -96,31 +55,18 @@ impl Extra {
         let table = || {
             let cube = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")) {
                 if std::fs::metadata(file)?.len() > LARGEST {
-                    return Err(wrong("the file is too large for a color table".into()));
+                    return Err(wrong("the file is too large for a color table"));
                 }
                 Cube::parse(&String::from_utf8_lossy(&std::fs::read(file)?))
             } else {
                 let (size, pixels) = draw::decode(file, false)?;
                 Cube::from_picture(size, &pixels)
             };
-            Table::new(gpu, &cube.map_err(wrong)?)
+            let cube = cube.map_err(wrong)?;
+            let colors: Vec<u16> = cube.colors.iter().flat_map(|[r, g, b]| [*r, *g, *b, 1.0]).map(|c| (c * 65_535.0).round() as u16).collect();
+            Table::new(gpu, cube.edge as u32, &colors)
         };
         Some(table().map(Self::Table))
-    }
-}
-
-impl Table {
-    fn new(gpu: &Gpu, cube: &Cube) -> Result<Self> {
-        let colors: Vec<u16> = cube.colors.iter().flat_map(|[r, g, b]| [*r, *g, *b, 1.0]).map(|c| (c * 65_535.0).round() as u16).collect();
-        let edge = cube.edge as u32;
-        let desc = D3D11_TEXTURE3D_DESC { Width: edge, Height: edge, Depth: edge, MipLevels: 1, Format: DXGI_FORMAT_R16G16B16A16_UNORM, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
-        let first = D3D11_SUBRESOURCE_DATA { pSysMem: colors.as_ptr().cast(), SysMemPitch: edge * 8, SysMemSlicePitch: edge * edge * 8 };
-        let (mut texture, mut view) = (None, None);
-        unsafe {
-            gpu.device().CreateTexture3D(&desc, Some(&first), Some(&mut texture))?;
-            gpu.device().CreateShaderResourceView(&texture.ok_or_else(Error::empty)?, None, Some(&mut view))?;
-        }
-        Ok(Self { view: view.ok_or_else(Error::empty)?, edge: cube.edge })
     }
 }
 
@@ -238,19 +184,7 @@ impl Composer {
             self.scale(from, &to)?;
             return Ok(to.picture);
         }
-        let _turn = self.gpu.turn();
-        let context = self.gpu.context();
-        self.filters.set.set(context, &set)?;
-        unsafe {
-            match extra {
-                Some(Extra::Picture(p)) => context.PSSetShaderResources(1, Some(&[Some(p.view.clone())])),
-                Some(Extra::Table(t)) => context.PSSetShaderResources(2, Some(&[Some(t.view.clone())])),
-                None => {}
-            }
-            context.PSSetSamplers(1, Some(&[Some(self.filters.around.clone())]));
-        }
-        self.cover(&self.filters.change, from, &to)?;
-        self.done();
+        self.work(Work::Change, &set, from, extra, &to)?;
         Ok(to.picture)
     }
 
@@ -259,7 +193,7 @@ impl Composer {
         if slot.as_ref().is_none_or(|c| c.picture.size != size) {
             *slot = Some(self.gpu.sheet(size)?);
         }
-        slot.clone().ok_or_else(Error::empty)
+        slot.clone().ok_or_else(|| wrong("there is no picture"))
     }
 
     /// The picture as it was so long ago, or the oldest there is.
@@ -303,13 +237,7 @@ impl Composer {
                 (set.kind, set.a[1], set.a[2]) = (4, *soft, f32::from(u8::from(*invert)));
             }
         }
-        let _turn = self.gpu.turn();
-        let context = self.gpu.context();
-        self.filters.set.set(context, &set)?;
-        unsafe { context.PSSetShaderResources(1, Some(&[Some(to.view.clone())])) };
-        self.cover(&self.filters.cross, from, on)?;
-        self.done();
-        Ok(())
+        self.work(Work::Cross, &set, from, Some(&Extra::Picture(to.clone())), on)
     }
 }
 
@@ -337,7 +265,7 @@ mod tests {
         }
 
         fn read(&self, picture: Picture) -> Vec<[u8; 4]> {
-            self.gpu.read_texture(&picture.texture, |data, pitch, desc| data.chunks(pitch).take(desc.Height as usize).flat_map(|row| row[..desc.Width as usize * 4].chunks(4)).map(|p| [p[2], p[1], p[0], p[3]]).collect()).unwrap()
+            self.gpu.pixels(&picture).unwrap().chunks(4).map(|p| [p[2], p[1], p[0], p[3]]).collect()
         }
 
         fn after(&self, from: &Picture, kind: &Kind, extra: Option<&Extra>) -> Vec<[u8; 4]> {

@@ -38,18 +38,21 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
-command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"]
-data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
-packages = {p["id"]: p for p in data["packages"]}
-needs = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in data["resolve"]["nodes"]}
+packages, used = {}, set()
+for system in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"):
+    command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", system]
+    data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
+    packages |= {p["id"]: p for p in data["packages"]}
+    needs = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in data["resolve"]["nodes"]}
 
-# Only what ends up in the programs, and not what is needed to build or to test them.
-used, todo = set(), list(data["workspace_members"])
-while todo:
-    one = todo.pop()
-    if one not in used:
-        used.add(one)
-        todo += needs[one]
+    # Only what ends up in the programs, and not what is needed to build or to test them.
+    here, todo = set(), list(data["workspace_members"])
+    while todo:
+        one = todo.pop()
+        if one not in here:
+            here.add(one)
+            todo += needs[one]
+    used |= here
 
 texts, silent = {}, []
 for package in sorted((packages[i] for i in used if i not in data["workspace_members"]), key=lambda p: (p["name"], p["version"])):

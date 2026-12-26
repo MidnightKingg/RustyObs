@@ -643,7 +643,7 @@ impl Desk {
         for one in self.ending.drain(..) {
             _ = one.join();
         }
-        // Windows may end the program as soon as this is done.
+        // The system may end the program as soon as this is done.
         self.saver.wait();
     }
 
@@ -654,7 +654,7 @@ impl Desk {
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
-            Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
+            Purpose::Ffmpeg => ask::What::File("FFmpeg", rusty_win::ffmpeg::NAME),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
@@ -723,7 +723,7 @@ impl Desk {
                 let id = self.project.add_input(Source::Picture { file }, place);
                 self.choose(Some(id));
             }
-            Err(_) => self.notice(format!("{} is not something that Windows can show or play.", file.display())),
+            Err(_) => self.notice(format!("{} is not something that RustyObs can show or play.", file.display())),
         }
     }
 
@@ -820,6 +820,8 @@ struct Devices {
 struct Found {
     displays: Vec<desk::Display>,
     windows: Vec<desk::Window>,
+    /// Those whose sound can be heard.
+    programs: Vec<desk::Window>,
     webcams: Vec<webcam::Device>,
     speakers: Vec<devices::Device>,
     microphones: Vec<devices::Device>,
@@ -862,6 +864,7 @@ impl Devices {
                 let found = Found {
                     displays: desk::displays(),
                     windows: desk::windows(),
+                    programs: devices::programs(),
                     webcams: webcam::devices(),
                     speakers: devices::devices(devices::Kind::Desktop),
                     microphones: devices::devices(devices::Kind::Microphone),

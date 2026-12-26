@@ -7,10 +7,11 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Error, Result};
 
-use crate::filter::Filters;
+use crate::filter::{Extra, Set};
 use crate::gpu::{Canvas, Constants, Gpu, Picture, Stage, bytes, compile, over};
 
 const SHADERS: &str = include_str!("compose.hlsl");
+const FILTERS: &str = include_str!("filter.hlsl");
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -33,7 +34,16 @@ pub struct Composer {
     /// Both sides of a picture are drawn: turned over, it has its corners the other way round.
     raster: ID3D11RasterizerState,
     draw: Constants<Draw>,
-    pub(crate) filters: Filters,
+    change: ID3D11PixelShader,
+    cross: ID3D11PixelShader,
+    around: ID3D11SamplerState,
+    set: Constants<Set>,
+}
+
+/// What a filter or a transition does.
+pub(crate) enum Work {
+    Change,
+    Cross,
 }
 
 unsafe impl Send for Composer {}
@@ -53,16 +63,19 @@ impl Composer {
         let code = compile(SHADERS, "quad", Stage::Vertex)?;
         let mut quad = None;
         unsafe { device.CreateVertexShader(bytes(&code), None, Some(&mut quad))? };
-        let pixel = |name| {
-            let code = compile(SHADERS, name, Stage::Pixel)?;
+        let pixel_of = |text, name| {
+            let code = compile(text, name, Stage::Pixel)?;
             let mut shader = None;
             unsafe { device.CreatePixelShader(bytes(&code), None, Some(&mut shader))? };
             shader.ok_or_else(Error::empty)
         };
-        let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
-        let desc = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: clamp, AddressV: clamp, AddressW: clamp, ..Default::default() };
-        let mut smooth = None;
-        unsafe { device.CreateSamplerState(&desc, Some(&mut smooth))? };
+        let pixel = |name| pixel_of(SHADERS, name);
+        let sampler = |edge| {
+            let desc = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: edge, AddressV: edge, AddressW: edge, ..Default::default() };
+            let mut sampler = None;
+            unsafe { device.CreateSamplerState(&desc, Some(&mut sampler))? };
+            sampler.ok_or_else(Error::empty)
+        };
         let desc = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, ..Default::default() };
         let mut raster = None;
         unsafe { device.CreateRasterizerState(&desc, Some(&mut raster))? };
@@ -72,11 +85,14 @@ impl Composer {
             brightness: pixel("brightness")?,
             colours: pixel("colours")?,
             join: pixel("join")?,
-            smooth: smooth.ok_or_else(Error::empty)?,
+            smooth: sampler(D3D11_TEXTURE_ADDRESS_CLAMP)?,
+            around: sampler(D3D11_TEXTURE_ADDRESS_WRAP)?,
             blend: over(gpu)?,
             raster: raster.ok_or_else(Error::empty)?,
             draw: Constants::new(gpu, 0)?,
-            filters: Filters::new(gpu)?,
+            change: pixel_of(FILTERS, "change")?,
+            cross: pixel_of(FILTERS, "cross_over")?,
+            set: Constants::new(gpu, 1)?,
             gpu: gpu.clone(),
         })
     }
@@ -160,17 +176,28 @@ impl Composer {
         Ok(())
     }
 
-    /// Draws all of `from` on all of `to` with `shader`, instead of what was there.
-    pub(crate) fn cover(&self, shader: &ID3D11PixelShader, from: &Picture, to: &Canvas) -> Result<()> {
+    /// Draws all of `from` on all of `to`, instead of what was there, and does this to it with `extra`.
+    pub(crate) fn work(&self, work: Work, set: &Set, from: &Picture, extra: Option<&Extra>, to: &Canvas) -> Result<()> {
+        let _turn = self.gpu.turn();
         let context = self.gpu.context();
+        self.set.set(context, set)?;
+        unsafe {
+            match extra {
+                Some(Extra::Picture(p)) => context.PSSetShaderResources(1, Some(&[Some(p.view.clone())])),
+                Some(Extra::Table(t)) => context.PSSetShaderResources(2, Some(&[Some(t.view.clone())])),
+                None => {}
+            }
+            context.PSSetSamplers(1, Some(&[Some(self.around.clone())]));
+        }
         let corners = [[-1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0], [-1.0, -1.0, 0.0, 1.0], [1.0, -1.0, 1.0, 1.0]];
         self.aim(&to.target, to.picture.size, false);
         self.draw.set(context, &Draw { corners, color: [1.0; 4], size: [from.size.0 as f32, from.size.1 as f32], flags: [1.0, f32::from(u8::from(from.opaque))] })?;
         unsafe {
-            context.PSSetShader(shader, None);
+            context.PSSetShader(if let Work::Change = work { &self.change } else { &self.cross }, None);
             context.PSSetShaderResources(0, Some(&[Some(from.view.clone())]));
             context.Draw(4, 0);
         }
+        self.done();
         Ok(())
     }
 
@@ -190,7 +217,7 @@ impl Composer {
     }
 
     /// Lets go of what was drawn on and of what was drawn: the next may want them the other way round.
-    pub(crate) fn done(&self) {
+    fn done(&self) {
         unsafe {
             self.gpu.context().OMSetRenderTargets(None, None);
             self.gpu.context().PSSetShaderResources(0, Some(&[None, None, None]));
@@ -209,6 +236,14 @@ unsafe impl Send for Nv12 {}
 unsafe impl Sync for Nv12 {}
 
 impl Nv12 {
+    /// Writes it out, its rows without gaps: first the brightness, then the colours.
+    pub(crate) fn read(&self, gpu: &Gpu, into: &mut [u8]) -> Result<()> {
+        gpu.read_texture(&self.texture, |data, pitch, desc| {
+            let wide = desc.Width as usize;
+            data.chunks(pitch).zip(into.chunks_exact_mut(wide)).for_each(|(from, to)| to.copy_from_slice(&from[..wide]));
+        })
+    }
+
     pub fn new(gpu: &Gpu, size: Size) -> Result<Self> {
         let bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         // Some drivers' encoders only take textures that say so.
@@ -218,63 +253,5 @@ impl Nv12 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pixel(pixels: &[u8], wide: usize, x: usize, y: usize) -> [u8; 3] {
-        let at = (y * wide + x) * 4;
-        [pixels[at + 2], pixels[at + 1], pixels[at]]
-    }
-
-    fn upright(x: f32, y: f32, w: f32, h: f32) -> Turned {
-        Turned { rect: Rect::new(x, y, w, h), degrees: 0.0 }
-    }
-
-    #[test]
-    fn layers_cover_each_other_in_order() {
-        let gpu = Gpu::new().unwrap();
-        let (composer, canvas) = (Composer::new(&gpu).unwrap(), gpu.canvas((200, 100)).unwrap());
-        // Red on the left half of it, and half of it shows through.
-        let half: Vec<u8> = (0..16).flat_map(|n| if n % 4 < 2 { [0, 0, 128, 128] } else { [128, 0, 0, 128] }).collect();
-        let picture = Picture::from_pixels(&gpu, (4, 4), &half, false).unwrap();
-        let layers = [
-            (Fill::Color([0, 200, 0]), upright(0.0, 0.0, 200.0, 200.0), 1.0),
-            (Fill::Picture(&picture, Rect::new(0.0, 0.0, 0.5, 1.0)), upright(200.0, 0.0, 200.0, 200.0), 1.0),
-            (Fill::Color([255; 3]), Turned { rect: Rect::new(80.0, 20.0, 40.0, 160.0), degrees: 90.0 }, 0.5),
-        ];
-        // The scene is twice as large as the canvas.
-        composer.paint(&canvas, (400, 200), layers.into_iter()).unwrap();
-        let pixels = gpu.read(&canvas).unwrap();
-        let at = |x, y| pixel(&pixels, 200, x, y);
-        // Graphics cards round in their own ways.
-        let is = |x, y, rgb: [u8; 3]| at(x, y).iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1);
-        assert!(is(5, 5, [0, 200, 0]) && is(150, 50, [128, 0, 0]), "cropped to its left half, half black");
-        assert!(is(50, 20, [0, 200, 0]) && is(50, 50, [128, 228, 128]) && is(12, 50, [128, 228, 128]), "on its side");
-    }
-
-    #[test]
-    fn a_fine_pattern_drawn_small_is_even() {
-        let gpu = Gpu::new().unwrap();
-        let (composer, canvas) = (Composer::new(&gpu).unwrap(), gpu.canvas((100, 100)).unwrap());
-        let stripes: Vec<u8> = (0..800 * 800).flat_map(|n| if n % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }).collect();
-        composer.scale(&Picture::from_pixels(&gpu, (800, 800), &stripes, true).unwrap(), &canvas).unwrap();
-        let pixels = gpu.read(&canvas).unwrap();
-        assert!(pixels.chunks(4).all(|p| (120..=136).contains(&p[0])));
-    }
-
-    #[test]
-    fn the_encoders_get_the_right_colours() {
-        let gpu = Gpu::new().unwrap();
-        let (composer, canvas) = (Composer::new(&gpu).unwrap(), gpu.canvas((64, 32)).unwrap());
-        // From BT.709: white, black, and the three colours.
-        for (rgb, expected) in [([255; 3], [235, 128, 128]), ([0; 3], [16, 128, 128]), ([255, 0, 0], [63, 102, 240]), ([0, 255, 0], [173, 42, 26]), ([0, 0, 255], [32, 240, 118])] {
-            composer.paint(&canvas, (64, 32), std::iter::once((Fill::Color(rgb), upright(0.0, 0.0, 64.0, 32.0), 1.0))).unwrap();
-            let to = Nv12::new(&gpu, (64, 32)).unwrap();
-            composer.convert(&canvas.picture, &to).unwrap();
-            let yuv = gpu.read_texture(&to.texture, |data, pitch, _| [data[pitch * 9 + 9], data[pitch * 40 + 8], data[pitch * 40 + 9]]).unwrap();
-            for (got, wanted) in yuv.into_iter().zip(expected) {
-                assert!(got.abs_diff(wanted) <= 1, "{rgb:?}: {yuv:?} is not {expected:?}");
-            }
-        }
-    }
-}
+#[path = "tests/compose.rs"]
+mod tests;

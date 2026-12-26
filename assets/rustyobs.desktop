@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RustyObs
+GenericName=Streaming and recording
+Comment=Stream to several platforms at once while you record
+Exec=rustyobs
+Icon=rustyobs
+StartupWMClass=rustyobs
+Categories=AudioVideo;Recorder;
+Keywords=stream;record;screen;video;live;

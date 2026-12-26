@@ -72,6 +72,9 @@ impl Desk {
             }
             if let Some(why) = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()) {
                 ui.add(egui::Label::new(RichText::new(why).color(tone().warn)).wrap());
+            } else {
+                // Or the fields below would be others when it comes or goes, and the one that is typed in would lose the keys.
+                ui.skip_ahead_auto_ids(1);
             }
             // As high as it can be at once: without `min_scrolled_height`, it would grow a little with every frame.
             let high = (tall - if seen { 420.0 } else { 216.0 }).max(80.0);
@@ -190,7 +193,7 @@ impl Desk {
                 };
                 field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{more}Nothing is put into the game. If it stays black, set the game to borderless window."))).wrap()));
             }
-            Source::Program { program, title } => choose_window(ui, &found.windows, program, title),
+            Source::Program { program, title } => choose_window(ui, &found.programs, program, title),
             Source::Webcam { device, off } => {
                 let mine = found.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 choose(ui, "Device", mine, &mut |ui| {

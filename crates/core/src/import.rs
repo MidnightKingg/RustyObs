@@ -45,7 +45,7 @@ impl About {
     pub fn title(self) -> &'static str {
         match self {
             Self::Lost => "These files are not there. Choose them again in the properties of the source.",
-            Self::Font => "These fonts are not installed. Until they are, Windows uses another one.",
+            Self::Font => "These fonts are not installed. Until they are, another one is used.",
             Self::Unknown => "RustyObs has nothing like these. They were left out.",
             Self::Away => "These are on another computer or on the internet. They were left out, so that nothing is opened there without you.",
             Self::Other => "These may look or work a little differently.",
@@ -136,12 +136,16 @@ pub fn stay_here(project: &mut Project) -> Notes {
     notes
 }
 
+/// Whether this leads to another computer.
+pub fn is_away(path: &str) -> bool {
+    path.contains("://") || path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/', '?'])
+}
+
 fn check(notes: &mut Notes, of: &str, files: Vec<&mut PathBuf>) {
     for file in files {
         let path = file.to_string_lossy().into_owned();
         // Even to look whether it is there would tell the other computer who the user is.
-        let away = path.contains("://") || path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/', '?']);
-        if away {
+        if is_away(&path) {
             note(notes, About::Away, format!("{of}: {path}"));
             *file = PathBuf::new();
         } else if !path.is_empty() && !file.exists() {
@@ -424,7 +428,7 @@ impl<'a> Import<'a> {
                 let (usual, address) = (Page::default(), word(of, "url"));
                 let sealed = if address.is_empty() { Some(String::new()) } else { self.here.seal(address) };
                 if sealed.is_none() {
-                    note(&mut self.notes, About::Other, format!("{name}: Windows cannot encrypt its address. Write it again in the properties."));
+                    note(&mut self.notes, About::Other, format!("{name}: its address cannot be encrypted. Write it again in the properties."));
                 }
                 Source::Browser(Page {
                     sealed: sealed.unwrap_or_default(),

@@ -36,8 +36,8 @@ const LARGE_THUMB: u32 = 640;
 const THUMBS: i64 = SECOND / 5;
 /// All of a picture.
 const WHOLE: Turned = Turned { rect: Rect::new(0.0, 0.0, 1.0, 1.0), degrees: 0.0 };
-/// Pictures per size that may be with the encoders at once.
-const PICTURES: usize = 20;
+/// Pictures per size that may be with the encoders at once, beside those that wait for them.
+const PICTURES: usize = 14;
 
 /// Who gets the pictures: an encoder, and how large it wants them.
 pub struct Output {
@@ -440,7 +440,7 @@ impl Stage {
         if self.camera.0 != size {
             self.camera = (size, Pool::default());
         }
-        if let Some(picture) = self.camera.1.make(&self.gpu, &self.composer, &from, size)? {
+        if let Some(picture) = self.camera.1.make(&self.gpu, &self.composer, &from, size, PICTURES)? {
             on.give(picture, size, fps.min(60));
         }
         Ok(())
@@ -598,7 +598,8 @@ impl Stage {
             let picture = match made.get(&output.size) {
                 Some(picture) => picture.clone(),
                 None => {
-                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, &program.picture, output.size)?;
+                    let waiting = outputs.iter().filter(|o| o.size == output.size).map(|o| o.encoder.room()).max().unwrap_or_default();
+                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, &program.picture, output.size, PICTURES + waiting)?;
                     made.insert(output.size, picture.clone());
                     picture
                 }
@@ -612,12 +613,16 @@ impl Stage {
 }
 
 impl Pool {
-    /// Nothing if all are still with the encoders.
-    fn make(&mut self, gpu: &Gpu, composer: &Composer, from: &Picture, size: Size) -> Result<Option<Arc<Nv12>>> {
+    /// Nothing if `most` are still with the encoders.
+    fn make(&mut self, gpu: &Gpu, composer: &Composer, from: &Picture, size: Size, most: usize) -> Result<Option<Arc<Nv12>>> {
+        if self.pictures.len() > most {
+            // Those that were needed at the start.
+            self.pictures.retain(|p| Arc::strong_count(p) > 1);
+        }
         let free = self.pictures.iter().find(|p| Arc::strong_count(p) == 1).cloned();
         let picture = match free {
             Some(picture) => picture,
-            None if self.pictures.len() >= PICTURES => return Ok(None),
+            None if self.pictures.len() >= most => return Ok(None),
             None => {
                 let new = Arc::new(Nv12::new(gpu, size)?);
                 self.pictures.push(new.clone());

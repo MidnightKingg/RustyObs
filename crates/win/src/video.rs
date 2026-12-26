@@ -5,54 +5,32 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
 
 use rusty_core::RATE;
-use rusty_core::geometry::{Rect, Turned};
 use rusty_core::mix::Frame;
 use rusty_core::project::Size;
-use rusty_core::transition::Way;
 use rusty_core::webm::{Format, Webm};
-use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
+use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt32};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{Error, GUID, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::clock::SECOND;
-use crate::compose::{Composer, Fill};
-use crate::gpu::{Gpu, Picture, Pool};
-use crate::{com, draw, media, say};
+use crate::gpu::{Gpu, Picture};
+use crate::pool::Pool;
+use crate::slide::{Shown, Slide, Tools};
+use crate::{com, media, say, wrong};
 
 const PICTURES: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const SOUND: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
-/// What is needed to make pictures. A clone draws with the same.
-#[derive(Clone)]
-pub struct Tools {
-    pub gpu: Gpu,
-    pub composer: Arc<Composer>,
-}
-
-impl Tools {
-    pub fn new(gpu: &Gpu) -> Result<Self> {
-        Ok(Self { gpu: gpu.clone(), composer: Arc::new(Composer::new(gpu)?) })
-    }
-}
-
-/// A picture, and when it is shown. Times count from the beginning of the file, as `clock` does.
-pub(crate) struct Shown {
-    pub at: i64,
-    /// Until the next one; 0 if the file does not say.
-    pub long: i64,
-    pub picture: Picture,
-}
-
-fn wrong(why: impl Into<String>) -> Error {
-    Error::new(HRESULT(E_FAIL.0), why.into())
+/// There is nothing in a file that could be played.
+pub(crate) fn not_known() -> Error {
+    MF_E_UNSUPPORTED_BYTESTREAM_TYPE.into()
 }
 
 /// Why a file cannot be played, in words that say what can be done about it.
@@ -327,7 +305,7 @@ impl Voice {
         Ok(Some((at, piece)))
     }
 
-    pub fn seek(&self, to: i64) -> Result<()> {
+    pub fn seek(&mut self, to: i64) -> Result<()> {
         self.reader.seek(to)
     }
 }
@@ -600,51 +578,6 @@ impl Gif {
         let (at, long) = (self.at, Self::delay(&about));
         (self.n, self.at) = (self.n + 1, self.at + long);
         Ok(Some(Shown { at, long, picture }))
-    }
-}
-
-/// One picture of a slide show, and the way to it from the one before.
-pub(crate) struct Slide {
-    before: Option<Picture>,
-    picture: Picture,
-    every: i64,
-    fade: i64,
-    n: i64,
-}
-
-impl Slide {
-    /// Pictures a second while one goes over to the next.
-    const RATE: i64 = 60;
-
-    /// `size` is that of the slide show: the picture is in the middle of it, as large as it can be.
-    pub fn open(tools: &Tools, pool: &mut Pool, file: &Path, size: Size, before: Option<Picture>, every: i64, fade: i64) -> Result<Self> {
-        let picture = draw::picture(&tools.gpu, file)?;
-        let canvas = pool.canvas(&tools.gpu, size, false)?;
-        let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32).fitting(picture.size.0 as f32, picture.size.1 as f32);
-        tools.composer.paint(&canvas, size, std::iter::once((Fill::Picture(&picture, Rect::new(0.0, 0.0, 1.0, 1.0)), Turned { rect, degrees: 0.0 }, 1.0)))?;
-        Ok(Self { fade: if before.is_some() { fade } else { 0 }, before, picture: canvas.picture, every, n: 0 })
-    }
-
-    /// What it is in the end.
-    pub fn whole(&self) -> Picture {
-        self.picture.clone()
-    }
-
-    fn next(&mut self, tools: &Tools, pool: &mut Pool) -> Result<Option<Shown>> {
-        let at = (self.n * SECOND / Self::RATE).min(self.fade);
-        if self.n > 0 && (self.n - 1) * SECOND / Self::RATE >= self.fade {
-            return Ok(None);
-        }
-        self.n += 1;
-        let picture = match &self.before {
-            Some(before) if at < self.fade => {
-                let canvas = pool.canvas(&tools.gpu, self.picture.size, false)?;
-                tools.composer.cross(&Way::Fade, at as f32 / self.fade as f32, before, &self.picture, &canvas)?;
-                canvas.picture
-            }
-            _ => self.picture.clone(),
-        };
-        Ok(Some(Shown { at, long: if at < self.fade { 0 } else { self.every - at }, picture }))
     }
 }
 

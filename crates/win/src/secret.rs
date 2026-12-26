@@ -27,6 +27,9 @@ fn ours(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
     CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr().cast_mut() }
 }
 
+/// Who seals them, for a sentence that begins with it.
+pub const KEEPER: &str = "Windows";
+
 /// `text` sealed, as letters and digits.
 pub fn seal(text: &str) -> Option<String> {
     let mut sealed = Made::default();

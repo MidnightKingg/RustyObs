@@ -1,4 +1,4 @@
-# Checks every change on Windows and builds the setup. A tag such as v1.0.0 also makes a draft of its release.
+# Checks every change on Windows and on Linux, and builds the setup. A tag such as v1.0.0 also makes a draft of its release.
 name: Build
 on:
   push:
@@ -42,9 +42,36 @@ jobs:
           path: target/release/RustyObs-*-Setup.exe
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      # For the build, for the tests, and a graphics card made of software.
+      - run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev libssl-dev ffmpeg
+          xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
+          fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: tools/world.sh cargo test --locked
+      - run: ./build.sh
+      - name: Install it, start it, and remove it again
+        run: |
+          sudo apt-get install -y ./target/release/RustyObs-*.deb
+          tools/world.sh sh -c 'rustyobs & xdotool search --sync --onlyvisible --class rustyobs && kill %1'
+          sudo apt-get remove -y rustyobs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: target/release/RustyObs-*-Linux-*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

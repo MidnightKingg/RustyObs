@@ -1,6 +1,5 @@
 //! How RustyObs looks: colours, letters, icons, and the few controls that the interface library does not
 //! have. The program and its setup both look like this.
-#![cfg(windows)]
 
 pub mod window;
 
@@ -120,20 +119,34 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// The letters. Windows' own are what the user's other programs have.
+/// The system's own fonts, which are what the user's other programs have: the usual one, the same but thicker, and those
+/// that have what these lack, such as Cyrillic in a window's title.
+const FONTS: [&str; 6] = if cfg!(windows) { ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] } else { ["sans-serif", "sans-serif bold", "Noto Sans CJK SC", "Noto Sans Symbols", "Noto Sans Symbols 2", "DejaVu Sans"] };
+
+#[cfg(windows)]
+fn read(file: &str) -> Option<FontData> {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::fs::read(std::path::Path::new(&windows).join("Fonts").join(file)).ok().map(FontData::from_owned)
+}
+
+#[cfg(not(windows))]
+fn read(name: &str) -> Option<FontData> {
+    let (data, index) = rusty_win::draw::font_file(name.trim_end_matches(" bold"), name.ends_with(" bold"))?;
+    Some(FontData { index, ..FontData::from_owned(data) })
+}
+
 pub fn letters(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let folder = std::path::Path::new(&windows).join("Fonts");
-    // Only the last one is always there. The others have what it lacks, such as Cyrillic in a window's title.
-    for file in ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] {
-        if let Ok(data) = std::fs::read(folder.join(file)) {
-            fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(data)));
+    for name in FONTS {
+        if let Some(data) = read(name) {
+            fonts.font_data.insert(name.into(), Arc::new(data));
         }
     }
+    // Only this one is always there.
     fonts.font_data.insert("Barlow".into(), Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Barlow-Medium.ttf"))));
-    for (family, first) in [(FontFamily::Proportional, "segoeui.ttf"), (FontFamily::Monospace, "segoeui.ttf"), (FontFamily::Name("strong".into()), "seguisb.ttf")] {
-        let order = [first, "Barlow", "segoeui.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"];
+    let [usual, strong, others @ ..] = FONTS;
+    for (family, first) in [(FontFamily::Proportional, usual), (FontFamily::Monospace, usual), (FontFamily::Name("strong".into()), strong)] {
+        let order = [first, "Barlow", usual].into_iter().chain(others);
         let mut there: Vec<String> = Vec::new();
         for name in order {
             if fonts.font_data.contains_key(name) && !there.iter().any(|t| t == name) {

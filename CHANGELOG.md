@@ -1,5 +1,12 @@
 # What is new
 
+## Next
+
+- A first version for Linux, to build yourself: displays, windows, sound, recording and streaming. Web pages, webcams and the
+  virtual camera are not in it yet.
+- Fixed: in the properties of a source, the field you typed in could lose the keyboard when a message above it came or went.
+- Fixed: a recording with an encoder of FFmpeg could lose the first pictures.
+
 ## 1.0.0 (26 December 2026)
 
 The first version, for Windows.

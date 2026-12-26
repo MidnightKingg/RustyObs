@@ -14,7 +14,7 @@ use windows::Win32::Media::MediaFoundation::CLSID_VideoInputDeviceCategory;
 use windows::core::{GUID, Result};
 
 use crate::compose::Nv12;
-use crate::encode::{long, read};
+use crate::encode::long;
 use crate::gpu::Gpu;
 use crate::registry::{self, get, set};
 use crate::say;
@@ -108,7 +108,7 @@ impl Camera {
             let mut bytes = Vec::new();
             for (picture, size, fps) in todo {
                 bytes.resize(long(size), 0);
-                if read(&gpu, &picture, size.0, &mut bytes).is_ok() {
+                if picture.read(&gpu, &mut bytes).is_ok() {
                     writer.give(size, fps, &bytes);
                 }
             }

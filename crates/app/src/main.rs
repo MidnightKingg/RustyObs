@@ -63,7 +63,7 @@ enum Event {
     Key(u16, bool, Held),
     /// A program asks for something.
     Asked,
-    /// Windows shuts down, or the user logs off.
+    /// The computer shuts down, or the user logs off.
     End,
 }
 
@@ -353,7 +353,16 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let begun = EventLoop::<Event>::with_user_event().build().and_then(|events| {
+    #[cfg(unix)]
+    settings::make_home();
+    let mut events = EventLoop::<Event>::with_user_event();
+    // The way of X11 also on Wayland, which nearly always has it too: there, a window can say where it is and that it stays on
+    // top, and is told of shortcuts while another program of that kind is in front.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut events);
+    }
+    let begun = events.build().and_then(|events| {
         let mut app = App { proxy: events.create_proxy(), open: None };
         events.run_app(&mut app)
     });

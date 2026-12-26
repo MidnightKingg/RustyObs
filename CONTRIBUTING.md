@@ -2,7 +2,7 @@
 
 Bug reports, ideas and code are welcome. For something large, open an issue first, so that nobody works for nothing.
 
-1. Run `build.bat` once. It says what is missing.
+1. Run `build.bat` once, or `./build.sh` on Linux. It says what is missing.
 2. Read [docs/DESIGN.md](docs/DESIGN.md) for how the parts fit together, and [docs/PLAN.md](docs/PLAN.md) for what is planned
    and what is left out on purpose.
 3. Before you send a change, run both of these. They have to pass without a warning:
@@ -13,6 +13,9 @@ Bug reports, ideas and code are welcome. For something large, open an issue firs
    ```powershell
    cargo test --workspace
    ```
+
+   On Linux it is `cargo clippy --all-targets` and `tools/world.sh cargo test`: the first word gives the tests a display, a
+   sound server and a keyring of their own.
 
    The tests need a graphics card. They never touch your own settings, stream anywhere, or open your webcam.
 
