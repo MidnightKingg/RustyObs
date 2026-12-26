@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use objc2::AnyThread;
+use objc2::rc::Retained;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::kCGColorSpaceSRGB;
 use objc2_core_media::CMSampleBuffer;
@@ -82,19 +83,10 @@ impl Capture {
             }
         };
         let size = target.size().ok_or_else(|| wrong("it is gone"))?;
-        let how = unsafe { SCStreamConfiguration::new() };
-        unsafe {
-            how.setPixelFormat(kCVPixelFormatType_32BGRA);
-            how.setColorSpaceName(kCGColorSpaceSRGB);
-            how.setMinimumFrameInterval(kit::time(1, FPS));
-            how.setQueueDepth(PICTURES);
-            how.setShowsCursor(cursor);
-            how.setIgnoreShadowsSingleWindow(true);
-        }
+        let how = settings(size, FPS, cursor);
         let latest = Arc::<Mutex<Option<Picture>>>::default();
         let (gpu, to, how) = (gpu.clone(), latest.clone(), Free(how));
         let mut follow = Follow { target, size, shape: Vec::new() };
-        fit(&how, size);
         let first = Free((filter, how.0.clone()));
         let stream = Stream::start(&first.0.0, &first.0.1, SCStreamOutputType::Screen, move |stream, buffer| {
             let how = &how;
@@ -103,7 +95,7 @@ impl Capture {
                 *to.lock().unwrap() = Some(picture);
             }
             if let Some(size) = follow.changed(shape) {
-                fit(how, size);
+                fit(&how.0, size);
                 unsafe { stream.updateConfiguration_completionHandler(&how.0, None) };
             }
         })?;
@@ -142,10 +134,25 @@ impl Capture {
     }
 }
 
-fn fit(how: &Free<objc2::rc::Retained<SCStreamConfiguration>>, size: Size) {
+/// How pictures are to come.
+pub(crate) fn settings(size: Size, fps: i32, cursor: bool) -> Retained<SCStreamConfiguration> {
+    let how = unsafe { SCStreamConfiguration::new() };
     unsafe {
-        how.0.setWidth(size.0 as usize);
-        how.0.setHeight(size.1 as usize);
+        how.setPixelFormat(kCVPixelFormatType_32BGRA);
+        how.setColorSpaceName(kCGColorSpaceSRGB);
+        how.setMinimumFrameInterval(kit::time(1, fps));
+        how.setQueueDepth(PICTURES);
+        how.setShowsCursor(cursor);
+        how.setIgnoreShadowsSingleWindow(true);
+    }
+    fit(&how, size);
+    how
+}
+
+fn fit(how: &SCStreamConfiguration, size: Size) {
+    unsafe {
+        how.setWidth(size.0 as usize);
+        how.setHeight(size.1 as usize);
     }
 }
 
@@ -170,7 +177,7 @@ impl Follow {
 }
 
 /// Where in a new picture the window or display is. Nothing if nothing has changed since the last one.
-fn shape(buffer: &CMSampleBuffer) -> Option<Vec<i64>> {
+pub(crate) fn shape(buffer: &CMSampleBuffer) -> Option<Vec<i64>> {
     // A list of tables, one for each picture in the buffer, which is one.
     let about = unsafe { buffer.sample_attachments_array(false)?.cast_unchecked::<CFDictionary<CFString, CFType>>().get(0) }?;
     let status = unsafe { about.get(SCStreamFrameInfoStatus.as_ref()) }?.downcast::<CFNumber>().ok()?.as_i64()?;

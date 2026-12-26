@@ -7,11 +7,11 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, available, define_class, msg_send};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaType};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_foundation::NSError;
@@ -67,12 +67,20 @@ pub(crate) fn content() -> Result<Retained<SCShareableContent>> {
     if !desk::may_look() {
         return Err(wrong("macOS does not let Umbercast see and hear what is on this Mac yet. Allow it in the System Settings under Privacy & Security > Screen & System Audio Recording, and start Umbercast again."));
     }
+    ask(|done| unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, done) })
+}
+
+/// The windows of Umbercast itself. For them macOS does not ask the user, if it is not older than this.
+pub(crate) fn own() -> Result<Retained<SCShareableContent>> {
+    if available!(macos = 14.4) { ask(|done| unsafe { SCShareableContent::getCurrentProcessShareableContentWithCompletionHandler(done) }) } else { content() }
+}
+
+fn ask(with: impl FnOnce(&DynBlock<dyn Fn(*mut SCShareableContent, *mut NSError)>)) -> Result<Retained<SCShareableContent>> {
     let (tell, told) = channel();
-    let done = RcBlock::new(move |content: *mut SCShareableContent, e: *mut NSError| {
+    with(&RcBlock::new(move |content: *mut SCShareableContent, e: *mut NSError| {
         let content = unsafe { Retained::retain(content) }.map(Free);
         _ = tell.send(content.ok_or_else(|| unsafe { e.as_ref() }.map_or_else(|| wrong("macOS does not say why"), said)));
-    });
-    unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &done) };
+    }));
     told.recv_timeout(PATIENCE).map_err(|_| wrong("macOS does not answer"))?.map(|content| content.0)
 }
 

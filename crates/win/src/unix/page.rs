@@ -364,10 +364,10 @@ impl Engine {
             }
             Tell::Picture(_, shown) => {
                 // What comes before the page itself is none.
-                if let (true, Some((_, helper)), To::Pictures(gpu)) = (view.there, &self.helper, &page.to) {
-                    if let Some(picture) = view.room.take(helper, shown, gpu, page.site.size) {
-                        page.face.lock().unwrap().picture = Some(picture);
-                    }
+                if let (true, Some((_, helper)), To::Pictures(gpu)) = (view.there, &self.helper, &page.to)
+                    && let Some(picture) = view.room.take(helper, shown, gpu, page.site.size)
+                {
+                    page.face.lock().unwrap().picture = Some(picture);
                 }
                 self.tell(Ask::Taken(number));
             }
@@ -508,6 +508,19 @@ fn address(at: &At) -> std::result::Result<String, String> {
             },
         },
     }
+}
+
+/// What a page that is a file can read: its folder, and the one that this is in, as overlays have their films there. Not all
+/// that the user has.
+pub(crate) fn readable(file: &Path) -> Option<&Path> {
+    std::env::var_os("HOME").map_or(Some(file), |home| beside(file, Path::new(&home)))
+}
+
+fn beside<'a>(file: &'a Path, home: &Path) -> Option<&'a Path> {
+    // On some systems there are two ways to it.
+    let real = |at: &Path| at.canonicalize().unwrap_or_else(|_| at.to_owned());
+    let (folder, home) = (file.parent()?, real(home));
+    [folder.parent(), Some(folder), Some(file)].into_iter().flatten().find(|at| !home.starts_with(real(at)))
 }
 
 /// Whether a page may go there. `home`: it is a file of the user's.

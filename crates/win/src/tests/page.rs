@@ -49,6 +49,8 @@ struct Test {
     gpu: Gpu,
     pages: Pages,
     folder: PathBuf,
+    #[cfg(target_os = "macos")]
+    _main: crate::helper::Main,
 }
 
 const ON: Seen = Seen { shown: true, on_air: true, looked: true };
@@ -59,7 +61,13 @@ const RED: [u8; 4] = [0, 0, 255, 255];
 impl Test {
     fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("rusty-win-pages-{}-{name}", std::process::id()));
-        Self { gpu: Gpu::new().unwrap(), pages: Pages::start(folder.clone()), folder }
+        Self {
+            gpu: Gpu::new().unwrap(),
+            pages: Pages::start(folder.clone()),
+            folder,
+            #[cfg(target_os = "macos")]
+            _main: crate::helper::Main::lend(),
+        }
     }
 
     fn open(&self, site: Site) -> Page {
@@ -140,6 +148,20 @@ fn goes_only_there(home: &str) {
 fn what_is_written_stays_a_text() {
     let calls = Touch::Write("\"}, {".into()).calls();
     assert_eq!(calls, [("Input.insertText", "{\"text\":\"\\\"}, {\"}".to_owned())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_page_of_a_file_never_reads_all_that_the_user_has() {
+    let all = std::env::temp_dir().join(format!("rusty-win-homes-{}", std::process::id()));
+    std::fs::create_dir_all(all.join("real/me/pack/pages")).unwrap();
+    std::os::unix::fs::symlink(all.join("real"), all.join("home")).unwrap();
+    for home in ["home/me", "real/me"].map(|home| all.join(home)) {
+        for (file, wanted) in [("real/me/pack/pages/a.html", "real/me/pack"), ("home/me/pack/a.html", "home/me/pack"), ("real/me/a.html", "real/me/a.html"), ("home/a.html", "home/a.html")] {
+            assert_eq!(beside(&all.join(file), &home), Some(&*all.join(wanted)), "{file} with {home:?}");
+        }
+    }
+    std::fs::remove_dir_all(all).unwrap();
 }
 
 #[test]
@@ -330,9 +352,15 @@ fn the_address_of_a_page_is_not_kept() {
     std::thread::sleep(Duration::from_secs(3));
     drop(page);
     std::thread::sleep(Duration::from_secs(4));
-    let has = |word: &str| holders(&test.folder, &[word.as_bytes().to_vec(), word.encode_utf16().flat_map(u16::to_le_bytes).collect()]);
-    assert_eq!(has(secret), Vec::<PathBuf>::new());
-    assert!(!has("indeed").is_empty(), "what the page itself keeps stays");
+    let holds = |folder: &Path, word: &str| holders(folder, &[word.as_bytes().to_vec(), word.encode_utf16().flat_map(u16::to_le_bytes).collect()]);
+    assert_eq!(holds(&test.folder, secret), Vec::<PathBuf>::new());
+    #[cfg(not(target_os = "macos"))]
+    assert!(!holds(&test.folder, "indeed").is_empty(), "what the page itself keeps stays");
+    #[cfg(target_os = "macos")]
+    for folder in ["WebKit", "Caches", "HTTPStorages", "Cookies"] {
+        let folder = Path::new(&std::env::var_os("HOME").unwrap()).join("Library").join(folder);
+        assert_eq!([holds(&folder, secret), holds(&folder, "indeed")].concat(), Vec::<PathBuf>::new(), "macOS writes nothing of it anywhere");
+    }
 }
 
 #[cfg(windows)]
@@ -404,8 +432,9 @@ fn a_page_that_crashes_or_is_not_there_comes_back() {
     let test = Test::new("crash");
     let page = test.open(file.site());
     test.shows(&page, BLUE);
-    for all in [false, true] {
-        test.pages.order(crash(&page, all));
+    // On a Mac there is no process that has all of them.
+    for all in if cfg!(target_os = "macos") { &[false][..] } else { &[false, true] } {
+        test.pages.order(crash(&page, *all));
         test.until(&page, "it says so", |look, why| look.is_none() && why.is_some());
         let since = Instant::now();
         test.shows(&page, BLUE);
@@ -540,4 +569,95 @@ fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
     drop(page);
     wait("it is closed", &|| x.to.query_tree(main).unwrap().reply().unwrap().children.is_empty());
     x.to.destroy_window(main).unwrap().check().unwrap();
+}
+
+/// Clicks and keys are only for this window: the pointer and the keyboard of the computer are left alone.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts the engine, and opens a window"]
+fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+    use crate::capture::{Capture, Target};
+    use crate::kit::{Free, tidy};
+    fn on_main<T: Send>(work: impl FnOnce(MainThreadMarker) -> T + Send) -> T {
+        let mut done = None;
+        dispatch2::DispatchQueue::main().exec_sync(|| done = Some(tidy(|| work(MainThreadMarker::new().unwrap()))));
+        done.unwrap()
+    }
+    let file = Written::new("window", "<body style='background:rgb(0,0,255)' onkeydown='if(event.key==`Enter`)document.body.style.background={hello:`rgb(0,255,0)`,x:`rgb(255,0,0)`}[i.value]'><input id=i style='position:fixed;left:0;top:0;width:100px;height:60px;opacity:0'>");
+    let test = Test::new("window");
+    let main = on_main(|here| {
+        let frame = NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(600.0, 400.0));
+        let main = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(here), frame, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false) };
+        unsafe { main.setReleasedWhenClosed(false) };
+        main.setBackgroundColor(Some(&NSColor::whiteColor()));
+        main.orderFrontRegardless();
+        Free(main)
+    });
+    let main = &main;
+    let view = on_main(move |_| Retained::as_ptr(&main.0.contentView().unwrap()) as isize);
+    let number = on_main(move |_| main.0.windowNumber());
+    let page = test.pages.dock(view, file.site());
+    let seen = Capture::start(&test.gpu, Target::Window(number), false).unwrap();
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let (data, pitch) = pixels(&test.gpu, &seen.picture().unwrap());
+        data[y * pitch + x * 4..][..4].try_into().unwrap()
+    };
+    let wait = |what: &str, at: (usize, usize), color: [u8; 4]| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while pixel(at.0, at.1) != color {
+            assert!(Instant::now() < until, "{what}: {:?} {:?}", pixel(at.0, at.1), page.trouble());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    const WHITE: [u8; 4] = [255; 4];
+    let middle = (150, 200);
+    page.place(&Place { at: [100, 50, 300, 200], over: vec![[350, 40, 80, 60]] });
+    wait("it is shown", middle, BLUE);
+    assert_eq!([(98, 60), (102, 52), (102, 48), (348, 60), (352, 60), (398, 98), (398, 102), (102, 248), (102, 252)].map(|(x, y)| pixel(x, y) == BLUE), [false, true, false, true, false, false, true, true, false], "what is over it is left out");
+    let hit = |x: f64, y: f64| on_main(move |_| Retained::as_ptr(&main.0.contentView().unwrap().hitTest(NSPoint::new(x, 400.0 - y)).unwrap()) as isize != view);
+    assert_eq!([hit(90.0, 60.0), hit(110.0, 60.0), hit(360.0, 60.0)], [false, true, false], "a click on what is over it is not for it");
+    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        on_main(move |_| main.0.sendEvent(&NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(kind, NSPoint::new(120.0, 330.0), NSEventModifierFlags::empty(), 0.0, number, None, 0, 1, 1.0).unwrap()));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let key = |sign: &str, code: u16, command: bool| {
+        let sign = sign.to_owned();
+        on_main(move |_| {
+            let (held, sign) = (if command { NSEventModifierFlags::Command } else { NSEventModifierFlags::empty() }, NSString::from_str(&sign));
+            let event = |kind| NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(kind, NSPoint::ZERO, held, 0.0, number, None, &sign, &sign, false, code).unwrap();
+            if command {
+                assert!(main.0.performKeyEquivalent(&event(NSEventType::KeyDown)), "it knows the key");
+            } else {
+                [NSEventType::KeyDown, NSEventType::KeyUp].into_iter().for_each(|kind| main.0.sendEvent(&event(kind)));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    [("h", 4), ("e", 14), ("l", 37), ("l", 37), ("o", 31), ("\r", 36)].into_iter().for_each(|(sign, code)| key(sign, code, false));
+    wait("it was written in", middle, GREEN);
+    key("a", 0, true);
+    [("x", 7), ("\r", 36)].into_iter().for_each(|(sign, code)| key(sign, code, false));
+    wait("all of it was chosen, and written over", middle, RED);
+    page.place(&Place { at: [0, 0, 500, 300], over: Vec::new() });
+    wait("it is elsewhere", (450, 20), RED);
+    page.place(&Place::default());
+    wait("it has no place", middle, WHITE);
+    page.place(&Place { at: [100, 50, 300, 200], over: Vec::new() });
+    wait("it has one again", middle, RED);
+    test.pages.order(crash(&page, false));
+    wait("nothing is seen of it", middle, WHITE);
+    wait("it comes back", middle, BLUE);
+    drop(page);
+    let until = Instant::now() + Duration::from_secs(20);
+    while on_main(move |_| main.0.contentView().unwrap().subviews().count()) > 0 {
+        assert!(Instant::now() < until, "it is closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(seen);
+    on_main(move |_| main.0.close());
 }

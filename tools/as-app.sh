@@ -13,6 +13,8 @@ cat > "$app/Contents/Info.plist" <<'END'
 <key>CFBundleIdentifier</key><string>io.github.midnightkingg.Umbercast.tests</string>
 <key>CFBundleName</key><string>Tests</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>NSCameraUsageDescription</key><string>Without it, a web page cannot even ask.</string>
+<key>NSMicrophoneUsageDescription</key><string>Without it, a web page cannot even ask.</string>
 </dict></plist>
 END
 quoted() {

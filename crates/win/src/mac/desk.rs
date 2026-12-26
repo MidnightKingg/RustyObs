@@ -207,7 +207,7 @@ pub fn front_window() -> Option<isize> {
     front()?.window(CGPreflightScreenCaptureAccess()).filter(|w| w.program != "Finder").map(|w| w.handle)
 }
 
-/// Gives a window of ours the keyboard back, which a page in it had. There are no pages here yet.
+/// Gives a window of ours the keyboard back, which a page in it had. macOS does that by itself with a click.
 pub fn take_keyboard(_: isize) {}
 
 /// The window that the user works with, if that is a game which fills its display.

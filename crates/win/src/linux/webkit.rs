@@ -25,7 +25,7 @@ use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, InputFocus, Rectangle, WindowClass};
 
 use crate::desk;
-use crate::page::{Ask, Begin, Cookie, Opening, Tell, may_go};
+use crate::page::{Ask, Begin, Cookie, Opening, Tell, may_go, readable};
 use crate::site::{Place, Touch, dressed};
 
 type Ptr = *mut c_void;
@@ -377,19 +377,6 @@ unsafe fn context(data: Ptr, sandbox: bool, file: Option<&Path>) -> Ptr {
         connect(context, c"download-started", on_download as _, 0);
         context
     }
-}
-
-/// What a page that is a file can read: its folder, and the one that this is in, as overlays have their films there. Not all
-/// that the user has.
-fn readable(file: &Path) -> Option<&Path> {
-    std::env::var_os("HOME").map_or(Some(file), |home| beside(file, Path::new(&home)))
-}
-
-fn beside<'a>(file: &'a Path, home: &Path) -> Option<&'a Path> {
-    // On some systems there are two ways to it.
-    let real = |at: &Path| at.canonicalize().unwrap_or_else(|_| at.to_owned());
-    let (folder, home) = (file.parent()?, real(home));
-    [folder.parent(), Some(folder), Some(file)].into_iter().flatten().find(|at| !home.starts_with(real(at)))
 }
 
 unsafe fn connect(to: Ptr, what: &CStr, call: *const (), number: usize) {
@@ -988,22 +975,4 @@ extern "C" fn on_press(_: Ptr, _: Ptr, number: usize) -> Bool {
         _ = x.to.flush();
     }
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_of_a_file_never_reads_all_that_the_user_has() {
-        let all = std::env::temp_dir().join(format!("rusty-win-homes-{}", std::process::id()));
-        std::fs::create_dir_all(all.join("real/me/pack/pages")).unwrap();
-        std::os::unix::fs::symlink(all.join("real"), all.join("home")).unwrap();
-        for home in ["home/me", "real/me"].map(|home| all.join(home)) {
-            for (file, wanted) in [("real/me/pack/pages/a.html", "real/me/pack"), ("home/me/pack/a.html", "home/me/pack"), ("real/me/a.html", "real/me/a.html"), ("home/a.html", "home/a.html")] {
-                assert_eq!(beside(&all.join(file), &home), Some(&*all.join(wanted)), "{file} with {home:?}");
-            }
-        }
-        std::fs::remove_dir_all(all).unwrap();
-    }
 }

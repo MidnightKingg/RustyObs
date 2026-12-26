@@ -110,13 +110,15 @@ func brief(_ f: [(Date, [[UInt8]])], since: Date) -> String {
 
 func rows(_ b: CMSampleBuffer?) -> String { "" }
 final class Raw: NSObject, SCStreamOutput, SCStreamDelegate {
-    let lock = NSLock(); var last: CVPixelBuffer?; var count = 0; var loud: Float = 0; var sounds = 0
+    let lock = NSLock(); var last: CVPixelBuffer?; var count = 0; var loud: Float = 0; var sounds = 0; var idle = 0
+    func whole() -> (Int, String) { lock.lock(); defer { lock.unlock() }; return (count, "\(idle) without one so far") }
     func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of type: SCStreamOutputType) {
         lock.lock(); defer { lock.unlock() }
         if type == .audio {
             sounds += 1
             try? b.withAudioBufferList { list, _ in for x in list { if let d = x.mData { let n = Int(x.mDataByteSize) / 4; let f = d.assumingMemoryBound(to: Float.self); for i in 0..<n { loud = max(loud, abs(f[i])) } } } }
-        } else if let p = b.imageBuffer { last = p; count += 1 }
+        } else if let p = b.imageBuffer { last = p; count += 1
+        } else { idle += 1 }
     }
     func stream(_ s: SCStream, didStopWithError e: Error) { say("   STREAM STOPPED: \(e)") }
     func at(_ points: [(Int, Int)]) -> String {
@@ -161,93 +163,119 @@ func retina() -> CGDirectDisplayID? {
     return v.value(forKey: "displayID") as? CGDirectDisplayID
 }
 
+// One kind of window, its stream, and what it gives.
+@MainActor final class Kind {
+    let name: String, window: Hidden, web: WKWebView
+    var stream: SCStream?, out = Raw(), counts: [String] = []
+    init(_ name: String, at: NSPoint = .zero, level: Int, behavior: NSWindow.CollectionBehavior, alpha: Double = 1) {
+        self.name = name
+        (window, web) = open((320, 180), at: at, level: level, page)
+        window.collectionBehavior = behavior; window.alphaValue = alpha
+    }
+    func begin(_ filter: SCContentFilter? = nil) async {
+        guard let all = await content(own: true), let one = all.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else { say("   \(name): not in the list"); return }
+        let how = SCStreamConfiguration()
+        how.pixelFormat = kCVPixelFormatType_32BGRA; how.colorSpaceName = CGColorSpace.sRGB; how.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        how.queueDepth = 6; how.showsCursor = false; how.ignoreShadowsSingleWindow = true; how.width = 320; how.height = 180
+        let filter = filter ?? SCContentFilter(desktopIndependentWindow: one)
+        if name.contains("display filter") { how.sourceRect = CGRect(x: 0, y: NSScreen.screens[0].frame.height - 180, width: 320, height: 180); if #available(macOS 14.0, *) { how.backgroundColor = .clear } }
+        let s = SCStream(filter: filter, configuration: how, delegate: out)
+        do { try s.addStreamOutput(out, type: .screen, sampleHandlerQueue: DispatchQueue(label: name)); try await s.startCapture(); stream = s } catch { say("   \(name): \(error)") }
+    }
+}
+@MainActor func measure(_ kinds: [Kind], _ what: String) async {
+    let before = kinds.map { $0.out.whole().0 }
+    var own: [String] = []
+    for k in kinds { own.append(await js(k.web, "return n")) }
+    await wait(2)
+    say("   -- \(what)")
+    for (i, k) in kinds.enumerated() {
+        let (count, complete) = k.out.whole()
+        say("      \(k.name): \(count - before[i]) pictures (\(complete)), page drew \((Int(await js(k.web, "return n")) ?? 0) - (Int(own[i]) ?? 0)), colour \(k.out.at([(80, 90)])), on this Space \(k.window.isOnActiveSpace)")
+    }
+}
+
 @MainActor func experiment() async {
     say("macOS \(ProcessInfo.processInfo.operatingSystemVersionString), may look: \(CGPreflightScreenCaptureAccess())")
     let under = Int(CGWindowLevelForKey(.desktopWindow)) - 1
-    let corners = "<!doctype html><style>div{position:fixed;width:40px;height:40px}</style><div style='left:0;top:0;background:rgb(255,0,0)'></div><div style='right:0;top:0;background:rgb(0,255,0)'></div><div style='left:0;bottom:0;background:rgb(0,0,255)'></div><div style='right:0;bottom:0;background:rgb(255,255,0)'></div>"
-    say("== larger than the display")
-    do {
-        let (window, web) = open((1920, 1080), at: .zero, level: under, corners)
-        if let (s, out) = await raw(window, 1920, 1080) { await wait(1.5); say("   \(out.at([(10, 10), (1910, 10), (10, 1070), (1910, 1070), (960, 540)])) frame \(window.frame) \(await js(web, "return innerWidth + ' ' + innerHeight"))"); try? await s.stopCapture() }
-        window.close()
+    let all: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary]
+    let screen = NSScreen.screens[0].frame
+    var kinds = [
+        Kind("A under the desktop", level: under, behavior: all.union(.stationary)),
+        Kind("B same, not stationary", level: under, behavior: all),
+        Kind("C same, all programs", level: under, behavior: all.union(NSWindow.CollectionBehavior(rawValue: 1 << 18))),
+        Kind("D usual level, last", level: 0, behavior: all),
+        Kind("E over all, one point of it", at: NSPoint(x: screen.maxX - 1, y: screen.maxY - 1), level: Int(CGWindowLevelForKey(.statusWindow)), behavior: all.union(.stationary)),
+        Kind("F over all, alpha 0", level: Int(CGWindowLevelForKey(.statusWindow)), behavior: all.union(.stationary), alpha: 0),
+        Kind("G over all, alpha 0.004", level: Int(CGWindowLevelForKey(.statusWindow)), behavior: all.union(.stationary), alpha: 0.004),
+        Kind("H just under usual", level: -1, behavior: all.union(.stationary)),
+        Kind("I display filter", level: under, behavior: all.union(.stationary)),
+        Kind("J over all, beside the display", at: NSPoint(x: screen.maxX + 50, y: 0), level: Int(CGWindowLevelForKey(.statusWindow)), behavior: all.union(.stationary)),
+    ]
+    kinds[3].window.orderBack(nil)
+    await wait(1)
+    for k in kinds {
+        if k.name.contains("display filter"), let c = await content(own: true), let one = c.windows.first(where: { $0.windowID == CGWindowID(k.window.windowNumber) }) {
+            say("   own content has \(c.displays.count) displays")
+            if let d = c.displays.first { await k.begin(SCContentFilter(display: d, including: [one])) }
+        } else { await k.begin() }
     }
-    say("== while something fills the display")
-    do {
-        let (window, web) = open((640, 360), at: .zero, level: under, page)
-        guard let (s, out) = await film(window, (640, 360)) else { return }
-        for more in [false, true] {
-            if more { window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary] }
-            let big = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 500, height: 400), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
-            big.isReleasedWhenClosed = false; big.collectionBehavior = .fullScreenPrimary; big.backgroundColor = .purple
-            big.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-            await wait(0.5); big.toggleFullScreen(nil); await wait(3)
-            _ = out.take(); let n = await js(web, "return n"); await wait(2)
-            say("   full screen \(big.styleMask.contains(.fullScreen)) \(big.frame), page on it \(window.isOnActiveSpace): \(out.take().count) pictures in 2 s, own \(n) -> \(await js(web, "return n + document.visibilityState"))")
-            if big.styleMask.contains(.fullScreen) { big.toggleFullScreen(nil); await wait(2) }
-            big.close()
+    await measure(kinds, "on the desktop")
+    let other = Process(); other.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]); other.arguments = ["big"]
+    try? other.run()
+    await wait(5)
+    say("   in front: \(NSWorkspace.shared.frontmostApplication?.processIdentifier == other.processIdentifier)")
+    await measure(kinds, "while another program fills the display")
+    let late = Kind("K as A, opened now", level: under, behavior: all.union(.stationary)); await late.begin(); kinds.append(late)
+    let again = Kind("L as A, stream begun again", level: under, behavior: all.union(.stationary)); await again.begin(); await wait(0.5); try? await again.stream?.stopCapture(); await again.begin(); kinds.append(again)
+    let polled = kinds[0]
+    if let c = await content(own: true), let one = c.windows.first(where: { $0.windowID == CGWindowID(polled.window.windowNumber) }) {
+        let how = SCStreamConfiguration(); how.width = 320; how.height = 180; how.pixelFormat = kCVPixelFormatType_32BGRA; how.colorSpaceName = CGColorSpace.sRGB
+        let since = Date(); var different = Set<String>(); var n = 0
+        while Date().timeIntervalSince(since) < 2 {
+            if let b = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: SCContentFilter(desktopIndependentWindow: one), configuration: how), let p = b.imageBuffer {
+                let r = Raw(); r.last = p; different.insert(r.at([(80, 90), (240, 90)])); n += 1
+            } else { say("   no single picture"); break }
         }
-        try? await s.stopCapture(); window.close()
+        say("   single pictures of A: \(n) in 2 s, \(different.count) different, such as \(different.first ?? "")")
     }
-    say("== sound of a page")
-    if CGPreflightScreenCaptureAccess(), let all = await content(own: false), let display = all.displays.first {
-        let (window, web) = open((64, 64), at: .zero, level: under, "<!doctype html><script>const c=new AudioContext(),o=c.createOscillator();o.connect(c.destination);o.start()</script>")
-        for own in [false, true] {
-            let how = SCStreamConfiguration(); how.capturesAudio = true; how.excludesCurrentProcessAudio = own; how.width = 16; how.height = 16
-            let out = Raw(); let s = SCStream(filter: SCContentFilter(display: display, excludingApplications: [], exceptingWindows: []), configuration: how, delegate: out)
-            do { try s.addStreamOutput(out, type: .audio, sampleHandlerQueue: DispatchQueue(label: "y")); try await s.startCapture() } catch { say("   \(error)") }
-            await wait(1.5)
-            say("   without our own: \(own), loudest \(out.loud) in \(out.sounds), page: \(await js(web, "return c.state"))")
-            _ = web.perform(NSSelectorFromString("_setPageMuted:"), with: nil)
-            try? await s.stopCapture()
-        }
-        window.close()
-    }
-    say("== a file, and quotes")
-    do {
-        UserDefaults.standard.register(defaults: ["WebAutomaticQuoteSubstitutionEnabled": false, "WebAutomaticDashSubstitutionEnabled": false, "WebAutomaticTextReplacementEnabled": false])
-        let (window, web) = open((64, 64), at: .zero, level: under, "<!doctype html><input id=i autofocus>")
-        await wait(1)
-        say("   \(await js(web, "i.focus(); document.execCommand('insertText', false, 'hi \"you\" -- (c)'); return i.value"))")
-        say("   \(await js(web, "return typeof Notification === 'undefined' ? 'none' : await Promise.race([Notification.requestPermission(), new Promise(r => setTimeout(() => r('no answer'), 2000))])"))")
-        window.close()
-    }
-    say("== cookies")
-    do {
-        let store = WKWebsiteDataStore.nonPersistent()
-        await store.httpCookieStore.setCookie(HTTPCookie(properties: [.name: "mark", .value: "1", .domain: "mark.invalid", .path: "/"])!)
-        let (window, web) = open((64, 64), at: .zero, level: under, "<!doctype html>", store: store)
-        await wait(1)
-        _ = await js(web, "document.cookie='one=1; max-age=9999'")
-        for n in 0..<8 {
-            if n == 3 { let kill = Process(); kill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); kill.arguments = ["-KILL", "-f", "com.apple.WebKit.Networking"]; try? kill.run(); kill.waitUntilExit() }
-            let before = Date(); let now = await store.httpCookieStore.allCookies()
-            say(String(format: "   %d: %@ in %.0f ms", n, now.map { $0.name + ($0.isSessionOnly ? "" : "+") }.joined(separator: " "), Date().timeIntervalSince(before) * 1000)); await wait(0.3)
-        }
-        window.close()
-    }
+    // The one that is raised only while something fills the display.
+    kinds[7].window.level = NSWindow.Level(Int(CGWindowLevelForKey(.statusWindow))); kinds[7].window.alphaValue = 0
+    await measure(kinds, "the same, H is raised with alpha 0 now")
+    other.terminate(); other.waitUntilExit()
+    await wait(3)
+    await measure(kinds, "on the desktop again")
+    for k in kinds { try? await k.stream?.stopCapture(); k.window.close() }
     say("== a Retina display")
-    if let id = retina() {
+    if retina() != nil {
         await wait(2)
-        for s in NSScreen.screens { say("   screen \(s.frame) scale \(s.backingScaleFactor)") }
         if let s = NSScreen.screens.first(where: { $0.backingScaleFactor == 2 }) {
-            let stripes = "<!doctype html><style>body{margin:0;background:repeating-linear-gradient(90deg,#000 0 1px,#fff 1px 2px)}</style>"
+            let stripes = "<!doctype html><style>html{height:100%}body{margin:0;height:100%;background:repeating-linear-gradient(90deg,#000 0 1px,#fff 1px 2px)}</style>"
             for (w, h) in [(640.0, 360.0), (641.0, 361.0), (1920.0, 1080.0)] {
-                for (what, html) in [("stripes", stripes), ("corners", corners)] {
-                    let (window, web) = open((w / 2, h / 2), at: s.frame.origin, level: under, html, zoom: 0.5)
-                    if let (st, out) = await raw(window, Int(w), Int(h)) {
-                        await wait(1.2)
-                        let (a, b) = (Int(w) - 10, Int(h) - 10)
-                        say("   \(what) \(out.at(what == "stripes" ? (100..<106).map { ($0, 100) } : [(10, 10), (a, 10), (10, b), (a, b)])) frame \(window.frame) \(await js(web, "return innerWidth + ' ' + innerHeight + ' ' + devicePixelRatio"))")
-                        try? await st.stopCapture()
-                    }
-                    window.close()
+                let (wide, high) = ((w / 2).rounded(.up), (h / 2).rounded(.up))
+                let (window, web) = open((wide, high), at: s.frame.origin, level: under, stripes, zoom: 0.5)
+                if let (st, out) = await raw(window, Int(wide * 2), Int(high * 2)) {
+                    await wait(1.2)
+                    say("   stripes \(out.at((100..<104).map { ($0, 100) })) frame \(window.frame) \(await js(web, "return innerWidth + ' ' + innerHeight + ' ' + devicePixelRatio"))")
+                    try? await st.stopCapture()
                 }
+                window.close()
             }
         }
-        _ = id
     }
     say("done")
     exit(0)
+}
+
+if CommandLine.arguments.last == "big" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let big = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 500, height: 400), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+    big.collectionBehavior = .fullScreenPrimary; big.backgroundColor = .purple
+    DispatchQueue.main.async { big.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { big.toggleFullScreen(nil) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { say("   other: fills it \(big.styleMask.contains(.fullScreen)) \(big.frame)") }
+    app.run()
 }
 
 let app = NSApplication.shared
