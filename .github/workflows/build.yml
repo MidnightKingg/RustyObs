@@ -100,14 +100,15 @@ jobs:
           sudo killall coreaudiod && sleep 5
           SwitchAudioSource -t output -s "BlackHole 2ch"
           SwitchAudioSource -t input -s "BlackHole 2ch"
+      # Not as an app, which would have to be allowed to see the screen first. And before one: it asks whether it may hear the
+      # microphone, nobody answers, and from then on no other program here gets sound.
+      - name: The tests that need a Mac to themselves
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
       - run: tools/as-app.sh cargo test --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
         timeout-minutes: 30
-      # Not as an app: that would have to be allowed to see the screen first.
-      - name: The tests that need a Mac to themselves
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
       # What this Mac encodes with, and whether it records and streams with all of them.
       - name: Record and stream
         if: ${{ !cancelled() }}

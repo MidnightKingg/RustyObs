@@ -150,6 +150,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "has to be allowed to hear other programs")]
     fn what_is_not_there_says_so() {
         let device = Listener::start(Source::Microphone { device: Some("no such device".into()) }, |_, _| panic!("heard something"));
         let program = Listener::start(Source::Program { program: "no such program.exe".into(), title: String::new() }, |_, _| panic!("heard something"));
