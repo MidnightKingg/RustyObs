@@ -153,6 +153,8 @@ mod tests {
         CreateWindowExW, DestroyWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
+    /// Of this thread. Windows never comes back from ending a capture if the same thread has just closed the window, so
+    /// the capture goes first. RustyObs only captures windows of other programs, where that does not happen.
     fn window() -> HWND {
         unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -30_000, -30_000, 64, 64, None, None, None, None).unwrap() }
     }
@@ -189,6 +191,7 @@ mod tests {
                 kept = Capture::start(&gpu, target, false).unwrap();
             }
         }
+        drop((kept, small));
         unsafe { DestroyWindow(window).unwrap() };
     }
 
@@ -218,7 +221,7 @@ mod tests {
         let picture = capture.picture().unwrap();
         let pixel = gpu.read_texture(&picture.texture, |data, _, _| data[..4].to_vec()).unwrap();
         assert_eq!(pixel, [51, 102, 204, 255]);
-        drop(chain);
+        drop((capture, chain));
         unsafe { DestroyWindow(window).unwrap() };
     }
 
@@ -231,6 +234,7 @@ mod tests {
         assert!(!capture.ended());
         unsafe { DestroyWindow(window).unwrap() };
         assert!(capture.ended());
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     #[test]
