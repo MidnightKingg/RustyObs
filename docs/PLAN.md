@@ -78,6 +78,29 @@ icons are RustyObs' own.
 - [x] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
 - [ ] Later: an upright 9:16 canvas beside the main one
 
+## 9. Linux and macOS
+
+RustyObs is to run on all three. `crates/core` has no Windows in it. What is in `crates/win` and `crates/camera` has to be
+built once more for each of the others, behind the same functions, so that `crates/app` stays one for all.
+
+| Part | Windows, built | Linux | macOS |
+|---|---|---|---|
+| Drawing, and the window | Direct3D 11 | Vulkan | Metal |
+| Displays, windows, games | Windows.Graphics.Capture | PipeWire after a question of the desktop; X11 | ScreenCaptureKit |
+| Sound | WASAPI | PipeWire | Core Audio, ScreenCaptureKit |
+| Webcams | Media Foundation | V4L2 | AVFoundation |
+| Encoders | Media Foundation (with those of the graphics card), FFmpeg | VA-API, NVENC and x264 through FFmpeg | VideoToolbox |
+| Videos | Media Foundation | FFmpeg | AVFoundation, FFmpeg |
+| Web pages | WebView2 | WebKitGTK | WKWebView |
+| Keys and log-ins | Data Protection API | Secret Service | Keychain |
+| Virtual camera | DirectShow | v4l2loopback | Camera extension: Apple only allows it to members of its paid developer programme |
+
+- [x] `crates/core` builds for macOS
+- [ ] `crates/app` knows nothing of Windows
+- [ ] Linux: the window, scenes and pictures; displays and sound; recording and streaming; the rest
+- [ ] macOS: the same
+- [ ] The tests run on all three for every change
+
 ## Left out
 
 OBS' own plugins and scripts (they need OBS itself), and capture that injects into a game: Windows

@@ -13,8 +13,9 @@ that you need no stream key, and shows their chats together in one dock.
 > **RustyObs is not OBS Studio.** It is a separate program, and every line of its code is new. It is not
 > made by, connected to, or endorsed by the OBS Project. "OBS" and "OBS Studio" belong to their owners.
 
-This is the first version, 0.1. It has been tested with automatic tests and on one computer with Windows 11,
-not yet by many people. Make a test recording before something that matters.
+This is the first version, 0.1. It runs on **Windows only**; Linux and macOS are next, see [the plan](docs/PLAN.md). It
+has been tested with automatic tests and on one computer with Windows 11, not yet by many people. Make a test recording
+before something that matters.
 
 ## What it does
 
