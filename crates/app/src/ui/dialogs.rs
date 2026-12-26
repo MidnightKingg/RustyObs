@@ -9,7 +9,7 @@ use rusty_win::draw;
 use super::audio::Sounds;
 use super::docks::hint;
 use super::filters::Sieves;
-use super::import::{Moving, Told};
+use super::import::{Arrival, Moving, Told};
 use super::pages::{PageDock, Typed};
 use super::properties::Properties;
 use super::settings::Sheet;
@@ -44,6 +44,8 @@ pub(super) struct Dialogs {
     pub moving: Option<Moving>,
     /// About what was imported.
     pub told: Option<Told>,
+    /// Scenes from a file that open something.
+    pub arrival: Option<Arrival>,
     /// The web pages in docks, while they are edited.
     pub page_docks: Option<Vec<PageDock>>,
     /// What the virtual camera shows.
@@ -57,7 +59,7 @@ pub(super) struct Dialogs {
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -89,6 +91,9 @@ pub(super) enum Sure {
     StartStream,
     StopStream,
     StopRecording,
+    RemoveScene(Id),
+    /// Those that are chosen.
+    RemoveSources,
 }
 
 /// A source that is about to be added.
@@ -133,7 +138,9 @@ pub(super) fn modal(ui: &Ui, title: &str, width: f32, contents: impl FnOnce(&mut
         ui.set_width(width);
         ui.label(RichText::new(title).font(look::strong(15.0)));
         ui.add_space(6.0);
-        contents(ui);
+        // In a low window, or with everything enlarged, the buttons at the end have to be reached.
+        let room = ui.ctx().content_rect().height() - 90.0;
+        if room < 600.0 { egui::ScrollArea::vertical().max_height(room).show(ui, contents).inner } else { contents(ui) }
     });
     // Beside it nothing happens: a click there should not throw away what was entered.
     shown.is_top_modal && !shown.any_popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape))
@@ -177,6 +184,7 @@ impl Desk {
         self.show_sure(ui);
         self.show_moving(ui);
         self.show_told(ui);
+        self.show_arrival(ui);
         if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
             self.dialogs.about = false;
         }
@@ -223,7 +231,8 @@ impl Desk {
     fn show_sure(&mut self, ui: &mut Ui) {
         let Some(sure) = self.dialogs.sure else { return };
         // What it is about can be over by itself.
-        if sure == Sure::StopStream && self.broadcast.is_none() || sure == Sure::StopRecording && self.recording.is_none() {
+        let live = self.broadcast.is_some();
+        if sure == Sure::StartStream && live || sure == Sure::StopStream && !live || sure == Sure::StopRecording && self.recording.is_none() {
             self.dialogs.sure = None;
             return;
         }
@@ -233,6 +242,16 @@ impl Desk {
             self.closed = self.notices.is_empty();
             return;
         }
+        let named = |id: Id| self.project.scenes.iter().find(|s| s.id == id).map_or(String::new(), |s| format!("\"{}\" and what is in it will be removed. Sources that are in other scenes too stay there.", s.name));
+        let gone = self.removable();
+        if matches!(sure, Sure::RemoveScene(id) if named(id).is_empty()) || sure == Sure::RemoveSources && gone.is_empty() {
+            self.dialogs.sure = None;
+            return;
+        }
+        let these = match &gone[..] {
+            [one] => format!("\"{}\" will be removed from this scene.", self.project.layer(*one).and_then(|l| self.project.input(l.input)).map_or("It", |i| &i.name)),
+            all => format!("{} sources will be removed from this scene.", all.len()),
+        };
         let running: String = [
             (self.broadcast.is_some(), "The stream ends on all platforms. "),
             (self.recording.is_some(), "The recording ends, and is saved. "),
@@ -243,6 +262,8 @@ impl Desk {
             Sure::StartStream => ("Start Streaming?", "Your viewers will see and hear what is in the program from now on.", ["Start Streaming", "Cancel"]),
             Sure::StopStream => ("Stop Streaming?", "The stream ends on all platforms.", ["Stop Streaming", "Keep Going"]),
             Sure::StopRecording => ("Stop Recording?", "What was recorded up to now is saved.", ["Stop Recording", "Keep Going"]),
+            Sure::RemoveScene(id) => ("Remove Scene?", &*named(id), ["Remove", "Cancel"]),
+            Sure::RemoveSources => ("Remove Source?", these.as_str(), ["Remove", "Cancel"]),
         };
         let mut answer = None;
         let left = modal(ui, title, 380.0, |ui| {
@@ -258,6 +279,8 @@ impl Desk {
                 Sure::StartStream => self.go_live(),
                 Sure::StopStream => self.leave_stream(),
                 Sure::StopRecording => self.recording.iter().for_each(crate::record::Recording::stop),
+                Sure::RemoveScene(id) => self.project.remove_scene(id),
+                Sure::RemoveSources => gone.into_iter().for_each(|id| self.remove_layer(id)),
             }
         }
     }
@@ -367,8 +390,10 @@ impl Desk {
             ui.checkbox(&mut adding.visible, "Make source visible");
             answer = answer.or(answers(ui, !scenes || adding.old.is_some(), &["Add", "Cancel"]));
         });
+        let nothing = adding.old.is_none() && matches!(adding.kind, Source::Scene { .. });
         match answer {
-            Some(0) => self.added(&adding),
+            Some(0) if !nothing => self.added(&adding),
+            Some(0) => self.dialogs.adding = Some(adding),
             _ if left || answer.is_some() => {}
             _ => self.dialogs.adding = Some(adding),
         }

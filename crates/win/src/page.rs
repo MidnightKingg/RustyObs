@@ -405,7 +405,10 @@ impl Engine {
         let now = Instant::now();
         match news {
             News::Edge(made) => match made.and_then(|edge| edge.cast()) {
-                Ok(edge) => self.edge = Edge::There(edge),
+                Ok(edge) => {
+                    _ = drop_dumps(&edge);
+                    self.edge = Edge::There(edge);
+                }
                 Err(e) => self.has_no_edge(&e),
             },
             News::Made(id, made) => {
@@ -426,6 +429,7 @@ impl Engine {
                 let Some(page) = self.pages.get_mut(&id) else { return };
                 if let State::There(view) = &mut page.state {
                     (view.there, view.again) = (true, None);
+                    _ = forget(&view.web);
                     page.face.lock().unwrap().trouble = None;
                     page.put();
                 }
@@ -434,6 +438,7 @@ impl Engine {
                 let Some(page) = self.pages.get_mut(&id) else { return };
                 if let State::There(view) = &mut page.state {
                     (view.there, view.again) = (false, Some(now + AGAIN));
+                    _ = forget(&view.web);
                     page.fails(why);
                     page.put();
                 }
@@ -526,6 +531,24 @@ impl Engine {
         }));
         unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(self.folder.as_path()), &options, &done) }
     }
+}
+
+/// Takes the addresses of pages out of what the engine keeps: whoever has that of an alert can use it. What a page
+/// itself keeps stays, such as that the user is logged in.
+fn forget(web: &ICoreWebView2) -> Result<()> {
+    let what = COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+    let done = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+    unsafe { web.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(what, &done) }
+}
+
+/// Removes what was in the memory of pages when they crashed.
+fn drop_dumps(edge: &ICoreWebView2Environment3) -> Result<()> {
+    let mut folder = PWSTR::null();
+    unsafe { edge.cast::<ICoreWebView2Environment11>()?.FailureReportFolderPath(&mut folder)? };
+    for file in std::fs::read_dir(take_pwstr(folder)).into_iter().flatten().flatten() {
+        _ = std::fs::remove_file(file.path());
+    }
+    Ok(())
 }
 
 /// Lets the thread go around once more: some of what is told comes while it asks, and not as a message.
@@ -1154,6 +1177,42 @@ mod tests {
         test.until(&page, "the answers", |look, _| look.is_some_and(|l| l[0][3] == 255 && l[0] != RED));
         assert_eq!(test.look(&page).unwrap()[0], GREEN);
         assert!(!Path::new(&std::env::var("USERPROFILE").unwrap()).join("Downloads/rusty-win-page.txt").exists());
+    }
+
+    /// The files in a folder and below it that have one of these in them.
+    fn holders(folder: &Path, words: &[Vec<u8>]) -> Vec<PathBuf> {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).flat_map(|at| {
+            let named = words.iter().any(|w| at.to_string_lossy().as_bytes().windows(w.len()).any(|p| p == w));
+            let holds = named || std::fs::read(&at).is_ok_and(|all| words.iter().any(|w| all.windows(w.len()).any(|p| p == w)));
+            if at.is_dir() { holders(&at, words) } else { holds.then_some(at).into_iter().collect() }
+        }).collect()
+    }
+
+    #[test]
+    #[ignore = "starts the engine of Edge"]
+    fn the_address_of_a_page_is_not_kept() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut one in server.incoming().flatten() {
+                let mut asked = [0; 4096];
+                _ = one.read(&mut asked);
+                let page = "<body style='background:rgb(0,255,0)'><script>localStorage.setItem('kept','indeed')</script>";
+                _ = write!(one, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: max-age=9999\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+            }
+        });
+        let test = Test::new("kept");
+        let secret = "Qx7ZsecretWord93";
+        let site = Site { at: At::Web(format!("http://127.0.0.1:{port}/alert/{secret}?token={secret}")), ..Written::new("kept", "").site() };
+        let page = test.open(site);
+        test.shows(&page, GREEN);
+        std::thread::sleep(Duration::from_secs(3));
+        drop(page);
+        std::thread::sleep(Duration::from_secs(4));
+        let has = |word: &str| holders(&test.folder, &[word.as_bytes().to_vec(), word.encode_utf16().flat_map(u16::to_le_bytes).collect()]);
+        assert_eq!(has(secret), Vec::<PathBuf>::new());
+        assert!(!has("indeed").is_empty(), "what the page itself keeps stays");
     }
 
     #[test]

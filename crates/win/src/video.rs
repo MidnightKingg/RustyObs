@@ -404,7 +404,7 @@ impl Decoder {
     /// Hands what was decoded to `with`, if all of a picture of this size is there.
     fn read(&self, sample: &IMFSample, size: Size, with: impl FnOnce(&[u8])) -> Result<()> {
         let there = media::with_bytes(&unsafe { sample.ConvertToContiguousBuffer()? }, |bytes| {
-            let enough = self.pitch >= size.0 && self.high >= size.1 && bytes.len() >= (self.pitch * self.high * 3 / 2) as usize;
+            let enough = self.pitch >= size.0 && self.high >= size.1 && bytes.len() >= (self.pitch * (self.high + self.high.div_ceil(2))) as usize;
             if enough {
                 with(bytes);
             }
@@ -570,6 +570,9 @@ impl Gif {
         unsafe {
             let frame = self.decoder.GetFrame(self.n)?;
             frame.GetSize(&mut wide, &mut high)?;
+            if wide.max(high) > 8192 {
+                return Err(wrong("it is damaged"));
+            }
             let converter = self.factory.CreateFormatConverter()?;
             converter.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
             part.resize(wide as usize * high as usize * 4, 0);
@@ -642,5 +645,24 @@ impl Slide {
             _ => self.picture.clone(),
         };
         Ok(Some(Shown { at, long: if at < self.fade { 0 } else { self.every - at }, picture }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gif_with_a_picture_as_large_as_the_memory_is_refused() {
+        media::start().unwrap();
+        let file = std::env::temp_dir().join(format!("rusty-win-{}-large.gif", std::process::id()));
+        // One of 20000 x 20000 in one of 1 x 1.
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0".to_vec();
+        gif.extend([0x20, 0x4E, 0x20, 0x4E, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+        std::fs::write(&file, gif).unwrap();
+        let got = Gif::open(&file).and_then(|mut gif| gif.next(&Gpu::new().unwrap()));
+        let why = got.err().unwrap();
+        assert!(why.message().contains("damaged"), "{why:?}");
+        std::fs::remove_file(file).unwrap();
     }
 }

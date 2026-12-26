@@ -19,7 +19,9 @@ pub struct Mkv<W> {
     index: Vec<(i64, u64)>,
     /// Marks that players can jump to: when, and their names.
     pub chapters: Vec<(i64, String)>,
+    /// The time of the last packet that is written, and of the last one in `piece`.
     end: i64,
+    latest: i64,
     /// Where the length of all, the way to the index and the length in time are written at the end.
     segment: u64,
     seek: u64,
@@ -130,7 +132,7 @@ impl<W: Write> Mkv<W> {
             }
         });
         out.write_all(&b)?;
-        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: vec![i64::MIN; audio.len() + 1], piece: None, index: Vec::new(), chapters: Vec::new(), end: 0, segment, seek, duration })
+        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: vec![i64::MIN; audio.len() + 1], piece: None, index: Vec::new(), chapters: Vec::new(), end: 0, latest: 0, segment, seek, duration })
     }
 
     /// Track 0 has the pictures, those after it the sounds. The packets of each come in the order of their times.
@@ -161,7 +163,7 @@ impl<W: Write> Mkv<W> {
             piece.extend(((time - *from) as i16).to_be_bytes());
             piece.push(if packet.key { 0x80 } else { 0 });
             piece.extend(&*packet.data);
-            self.end = self.end.max(time);
+            self.latest = self.latest.max(time);
         }
         Ok(())
     }
@@ -174,10 +176,13 @@ impl<W: Write> Mkv<W> {
         name(&mut head, 0x1F43_B675);
         size(&mut head, (time.len() + blocks.len()) as u64);
         head.extend(time);
-        self.at += (head.len() + blocks.len()) as u64;
         self.out.write_all(&head)?;
         self.out.write_all(&blocks)?;
-        self.out.flush()
+        self.out.flush()?;
+        // Only what is there whole counts: a disk can be full in the middle.
+        self.at += (head.len() + blocks.len()) as u64;
+        self.end = self.latest;
+        Ok(())
     }
 
     /// How large it is so far.
@@ -194,14 +199,14 @@ impl<W: Write> Mkv<W> {
 }
 
 impl<W: Write + Seek> Mkv<W> {
-    /// Ends a file: with what still waits, an index, and its length at the start.
+    /// Ends a file: with what still waits, an index, and its length at the start. On a full disk there may be no room
+    /// for the first two, but the start is there already.
     pub fn finish_file(mut self) -> io::Result<W> {
-        self.write(i64::MAX)?;
-        self.end_piece()?;
+        let written = self.write(i64::MAX).and_then(|()| self.end_piece());
         let mut foot = Vec::new();
         let inside = self.segment + 8;
         put(&mut foot, 0x1C53_BB6B, |b| {
-            for (time, at) in &self.index {
+            for (time, at) in self.index.iter().filter(|(_, at)| *at < self.at) {
                 put(b, 0xBB, |b| {
                     number(b, 0xB3, *time as u64);
                     put(b, 0xB7, |b| {
@@ -211,9 +216,9 @@ impl<W: Write + Seek> Mkv<W> {
                 });
             }
         });
-        let mut parts = vec![(0x1C53_BB6B_u32, self.at - inside)];
+        let mut parts = vec![(0x1C53_BB6B_u32, 0)];
         if !self.chapters.is_empty() {
-            parts.push((0x1043_A770, self.at + foot.len() as u64 - inside));
+            parts.push((0x1043_A770, foot.len() as u64));
             put(&mut foot, 0x1043_A770, |b| {
                 put(b, 0x45B9, |b| {
                     for (n, (time, title)) in self.chapters.iter().enumerate() {
@@ -229,7 +234,16 @@ impl<W: Write + Seek> Mkv<W> {
                 });
             });
         }
-        self.out.write_all(&foot)?;
+        // It goes over what a full disk cut off. What is left of that is passed over.
+        let left = self.out.seek(SeekFrom::End(0))?.saturating_sub(self.at + foot.len() as u64);
+        self.out.seek(SeekFrom::Start(self.at))?;
+        if left >= 9 {
+            let mut hole = vec![0xEC];
+            size(&mut hole, left - 9);
+            self.out.write_all(&hole)?;
+            self.at = self.out.seek(SeekFrom::Start(self.at + left))?;
+        }
+        let written = written.and(self.out.write_all(&foot));
         let mut way = Vec::new();
         put(&mut way, 0x114D_9B74, |b| {
             for (id, at) in parts {
@@ -238,7 +252,7 @@ impl<W: Write + Seek> Mkv<W> {
                     // Shorter than `number` writes it, or it would not fit.
                     name(b, 0x53AC);
                     b.push(0x86);
-                    b.extend(&at.to_be_bytes()[2..]);
+                    b.extend(&(self.at + at - inside).to_be_bytes()[2..]);
                 });
             }
         });
@@ -248,13 +262,14 @@ impl<W: Write + Seek> Mkv<W> {
         size(&mut whole, self.at + foot.len() as u64 - inside);
         let left = HOLE - way.len();
         nothing(&mut way, left);
-        for (at, bytes) in [(self.segment, whole), (self.seek, way), (self.duration, long)] {
+        let whole_file = [(self.segment, whole), (self.seek, way)].into_iter().filter(|_| written.is_ok());
+        for (at, bytes) in whole_file.chain([(self.duration, long)]) {
             self.out.seek(SeekFrom::Start(at))?;
             self.out.write_all(&bytes)?;
         }
         self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
-        Ok(self.out)
+        written.map(|()| self.out)
     }
 }
 
@@ -326,6 +341,23 @@ mod tests {
             }
         }
         film
+    }
+
+    #[test]
+    fn on_a_full_disk_everything_before_can_be_played() {
+        let (video, _) = formats();
+        let mut disk = crate::mp4::tests::Full(Cursor::new(Vec::new()), 40_000);
+        let mut file = Mkv::new(&mut disk, &video, &[]).unwrap();
+        let failed = (0..300i64).find(|n| file.push(0, Packet { data: [1; 500][..].into(), time: n * 3000, key: n % 30 == 0 }).is_err());
+        assert_eq!(failed, Some(90));
+        file.finish_file().unwrap();
+        let data = &disk.0.get_ref()[..];
+        assert_eq!((data.len(), elements(data).len()), (40_000, 2));
+        let segment = inside(data, &[0x1853_8067]);
+        assert_eq!(elements(segment).iter().map(|(id, _)| *id).filter(|id| [0x1F43_B675, 0x1C53_BB6B].contains(id)).collect::<Vec<_>>(), [0x1F43_B675, 0x1F43_B675, 0x1C53_BB6B]);
+        assert_eq!(f64::from_be_bytes(inside(segment, &[0x1549_A966, 0x4489]).try_into().unwrap()), 1967.0);
+        let index = &segment[int(inside(segment, &[0x114D_9B74, 0x4DBB, 0x53AC])) as usize..];
+        assert_eq!(elements(elements(index)[0].1).len(), 2);
     }
 
     #[test]

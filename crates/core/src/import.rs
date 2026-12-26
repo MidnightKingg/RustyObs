@@ -87,7 +87,7 @@ pub fn read(file: &Path, bytes: &[u8], canvas: Size, here: &dyn Here) -> Option<
     let canvas = side("x").zip(side("y")).unwrap_or(canvas);
     let mut project = Project::new(canvas);
     project.scenes.clear();
-    let mut this = Import { here, all: &all, project, scenes: HashMap::new(), inputs: HashMap::new(), sizes: HashMap::new(), items: HashMap::new(), beside: Vec::new(), notes: Notes::new() };
+    let mut this = Import { here, all: &all, project, scenes: HashMap::new(), inputs: HashMap::new(), sizes: HashMap::new(), items: HashMap::new(), beside: Vec::new(), notes: Notes::new(), deep: 0 };
     for name in &scenes {
         let id = this.project.next();
         this.project.scenes.push(Scene::new(id, name.clone()));
@@ -256,6 +256,8 @@ struct Import<'a> {
     /// Which compressor listens to which source: that may come later.
     beside: Vec<(Id, Id, String)>,
     notes: Notes,
+    /// How many groups the source that is made is in.
+    deep: u32,
 }
 
 impl<'a> Import<'a> {
@@ -266,7 +268,7 @@ impl<'a> Import<'a> {
         self.filters(id, obs);
         self.hotkeys(id, obs);
         let own = &obs["private_settings"];
-        let way = self.project.transitions.iter().find(|t| t.name == word(own, "transition")).map(|t| t.id);
+        let way = Some(word(own, "transition")).filter(|name| !name.is_empty()).map(|name| self.way(name));
         let Some(scene) = self.project.scenes.iter_mut().find(|s| s.id == id) else { return };
         scene.layers = layers;
         scene.transition = way.map(|transition| Timed { transition, millis: whole(own, "transition_duration", 300) });
@@ -313,7 +315,10 @@ impl<'a> Import<'a> {
         // Until it is made: a group that is in itself is left out.
         self.inputs.insert(name, None);
         let all = self.all;
-        let made = self.make(all.get(name)?);
+        // Nobody has groups this deep but to do harm.
+        self.deep += 1;
+        let made = if self.deep > 16 { None } else { self.make(all.get(name)?) };
+        self.deep -= 1;
         self.inputs.insert(name, made);
         made
     }
@@ -324,7 +329,7 @@ impl<'a> Import<'a> {
             return None;
         }
         let size = (whole(settings, "width", 0), whole(settings, "height", 0));
-        let (mut source, size) = match word(obs, "id") {
+        let (mut source, size) = match versioned(obs) {
             "scene" => (Source::Scene { scene: *self.scenes.get(name)? }, Some(self.project.canvas)),
             "group" => {
                 let layers = self.layers(name, settings);
@@ -537,7 +542,7 @@ impl<'a> Import<'a> {
     fn filters(&mut self, to: Id, obs: &Value) {
         let owner = word(obs, "name");
         for filter in obs["filters"].as_array().into_iter().flatten() {
-            let (id, name, of) = (word(filter, "id"), word(filter, "name"), &filter["settings"]);
+            let (id, name, of) = (versioned(filter), word(filter, "name"), &filter["settings"]);
             let Some(mut kind) = kind(id, of) else {
                 note(&mut self.notes, About::Unknown, format!("{owner}: the filter {name} ({id})"));
                 continue;
@@ -589,11 +594,8 @@ impl<'a> Import<'a> {
             let id = self.project.add_transition(way);
             self.project.rename_transition(id, name);
         }
-        let known: Vec<(String, Id)> = self.project.transitions.iter().map(|t| (t.name.clone(), t.id)).collect();
-        let timed = |name: &str, millis: u32| known.iter().find(|(n, _)| n == name).map(|(_, id)| Timed { transition: *id, millis });
-        let fade = self.project.transitions.iter().find(|t| t.way == Way::Fade).map_or(0, |t| t.id);
-        self.project.transition = timed(word(obs, "current_transition"), whole(obs, "transition_duration", 300)).unwrap_or(Timed { transition: fade, millis: 300 });
-        let quick: Vec<(Timed, bool, &Value)> = obs["quick_transitions"].as_array().into_iter().flatten().filter_map(|q| Some((timed(word(q, "name"), whole(q, "duration", 300))?, yes(q, "fade_to_black", false), &q["hotkeys"]))).collect();
+        self.project.transition = Timed { transition: self.way(word(obs, "current_transition")), millis: whole(obs, "transition_duration", 300) };
+        let quick: Vec<(Timed, bool, &Value)> = obs["quick_transitions"].as_array().into_iter().flatten().map(|q| (Timed { transition: self.way(word(q, "name")), millis: whole(q, "duration", 300) }, yes(q, "fade_to_black", false), &q["hotkeys"])).collect();
         if !quick.is_empty() {
             self.project.quick.clear();
             for (timed, black, keys) in quick {
@@ -603,7 +605,17 @@ impl<'a> Import<'a> {
         }
     }
 
-    /// What can only be done when everything is there.
+    /// The transition with this name. OBS calls its own two in its language, and does not say which is which.
+    fn way(&mut self, name: &str) -> Id {
+        if let Some(known) = self.project.transitions.iter().find(|t| t.name == name) {
+            return known.id;
+        }
+        if !name.is_empty() {
+            note(&mut self.notes, About::Other, format!("the transition {name}: it is Fade here."));
+        }
+        self.project.transitions.iter().find(|t| t.way == Way::Fade).map_or(0, |t| t.id)
+    }
+
     /// The scenes that follow the window in front, and the scripts.
     fn tools(&mut self, of: &Value) {
         let from = &of["auto-scene-switcher"];
@@ -626,6 +638,7 @@ impl<'a> Import<'a> {
         }
     }
 
+    /// What can only be done when everything is there.
     fn finish(&mut self) {
         for (of, filter, name) in std::mem::take(&mut self.beside) {
             let listens = self.inputs.get(name.as_str()).copied().flatten().or_else(|| self.project.inputs.iter().find(|i| i.name == name).map(|i| i.id));
@@ -635,6 +648,14 @@ impl<'a> Import<'a> {
                 }
             }
         }
+    }
+}
+
+/// What something is in OBS. Its `id` alone does not say how old it is, and so how its settings are meant.
+fn versioned(of: &Value) -> &str {
+    match word(of, "versioned_id") {
+        "" => word(of, "id"),
+        id => id,
     }
 }
 
@@ -955,7 +976,7 @@ mod tests {
         assert!(matches!(game.filters[..], [Filter { on: false, kind: Kind::Color { saturation: -1.0, opacity: 0.5, .. }, .. }]));
         assert_eq!(p.way_to(game.id), (Way::Stinger { file: "C:/none/swoosh.webm".into(), point: 900, dip: false }, 700));
         assert_eq!(p.way_to(intro.id), (Way::Slide { to: Side::Up }, 450));
-        assert_eq!(p.quick.iter().map(|q| (q.timed.millis, q.black)).collect::<Vec<_>>(), [(500, true)]);
+        assert_eq!(p.quick.iter().map(|q| (q.timed.millis, q.black)).collect::<Vec<_>>(), [(500, true), (50, false)]);
         let hot = |act, key, ctrl| Hotkey { act, combo: Combo { key, held: Held { ctrl, ..Held::default() } } };
         let mut keys = p.hotkeys.clone();
         keys.sort_by_key(|h| h.combo.key);
@@ -963,6 +984,48 @@ mod tests {
         // Of the last one, a hotkey with nothing but Ctrl.
         assert_eq!((got.notes[&About::Lost].len(), got.notes[&About::Unknown].len()), (2, 3), "{:?}", got.notes);
         assert!(!format!("{:?}", got.notes).contains("alerts.example"));
+    }
+
+    #[test]
+    fn how_old_something_is_counts() {
+        let color = |id: &str| import(&json!({ "scene_order": [{ "name": "A" }], "sources": [
+            { "name": "A", "id": "scene", "settings": { "items": [{ "name": "Wall", "id": 1 }] } },
+            { "name": "Wall", "id": "color_source", "versioned_id": id, "settings": {}, "filters": [
+                { "id": "color_filter", "versioned_id": "color_filter_v2", "name": "New", "settings": { "opacity": 0.5, "color_multiply": 4_278_190_335u32 } },
+                { "id": "color_filter", "versioned_id": "color_filter", "name": "Old", "settings": { "opacity": 50 } }] }] }));
+        let new = color("color_source_v3");
+        let wall = new.project.inputs.iter().find(|i| i.name == "Wall").unwrap();
+        assert_eq!(wall.source, Source::Color { rgb: [0xD1; 3], seen: 1.0 });
+        assert_eq!(new.project.scenes[0].layers[0].place.w, new.project.canvas.0 as f32);
+        for filter in &wall.filters {
+            let Kind::Color { opacity, multiply, .. } = filter.kind else { panic!() };
+            assert_eq!((opacity, multiply), (0.5, if filter.name == "New" { [255, 0, 0] } else { [255; 3] }), "{}", filter.name);
+        }
+        let old = color("color_source");
+        assert_eq!((old.project.inputs.iter().find(|i| i.name == "Wall").unwrap().source.clone(), old.project.scenes[0].layers[0].place.w), (Source::Color { rgb: [255; 3], seen: 1.0 }, 400.0));
+    }
+
+    #[test]
+    fn a_transition_with_a_name_of_another_language_keeps_its_time() {
+        let got = import(&json!({ "scene_order": [{ "name": "A" }], "current_transition": "Schnitt", "transition_duration": 700,
+            "quick_transitions": [{ "name": "\u{dc}berblende", "duration": 450, "fade_to_black": true }],
+            "sources": [{ "name": "A", "id": "scene", "private_settings": { "transition": "Schnitt", "transition_duration": 120 } }] }));
+        let fade = got.project.transitions.iter().find(|t| t.way == Way::Fade).unwrap().id;
+        assert_eq!(got.project.transition, Timed { transition: fade, millis: 700 });
+        assert_eq!(got.project.scenes[0].transition, Some(Timed { transition: fade, millis: 120 }));
+        assert_eq!((got.project.quick.len(), got.project.quick[0].timed.millis), (1, 450));
+        assert_eq!(got.notes[&About::Other].len(), 2, "{:?}", got.notes);
+    }
+
+    #[test]
+    fn groups_without_an_end_do_no_harm() {
+        // Each in the one before, and scenes that show the next one four times.
+        let mut sources: Vec<Value> = (0..3000).map(|n| json!({ "name": format!("g{n}"), "id": "group", "settings": { "items": [{ "name": format!("g{}", n + 1), "id": 1 }] } })).collect();
+        sources.extend((0..40).map(|n| json!({ "name": format!("s{n}"), "id": "scene", "settings": { "items": vec![json!({ "name": if n == 39 { "g0".into() } else { format!("s{}", n + 1) }, "id": 1 }); 4] } })));
+        let begun = std::time::Instant::now();
+        let got = import(&json!({ "scene_order": [{ "name": "s0" }], "sources": sources }));
+        assert_eq!(got.project.scenes.len(), 40);
+        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
     }
 
     #[test]

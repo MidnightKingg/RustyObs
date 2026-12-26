@@ -1,5 +1,7 @@
 //! Layers that are moved as one, and scenes in scenes.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Point, Rect, Turned};
@@ -73,14 +75,15 @@ impl<'a> Within<'a> {
     }
 
     /// Whether the scene `to` is in the scene `from`, or is the same.
-    fn leads(&self, from: Id, to: Id, deep: usize) -> bool {
-        from == to || deep > DEEPEST || {
+    fn leads(&self, from: Id, to: Id, seen: &mut HashSet<Id>) -> bool {
+        // One that was looked at already leads nowhere new.
+        from == to || seen.insert(from) && {
             let layers = self.scenes.iter().filter(|s| s.id == from).flat_map(|s| &s.layers);
             let inner = layers.flat_map(|l| match self.inner(l.input) {
                 Some(Inner::Group(group)) => group.layers.iter().map(|l| l.input).collect(),
                 _ => vec![l.input],
             });
-            inner.filter_map(|id| if let Some(Inner::Scene(scene)) = self.inner(id) { Some(scene.id) } else { None }).any(|next| self.leads(next, to, deep + 1))
+            inner.filter_map(|id| if let Some(Inner::Scene(scene)) = self.inner(id) { Some(scene.id) } else { None }).any(|next| self.leads(next, to, seen))
         }
     }
 }
@@ -140,7 +143,7 @@ impl Project {
 
     /// Whether the scene that is on can be given this scene: not if it is in it already the other way round.
     pub fn can_hold(&self, scene: Id) -> bool {
-        self.scenes.iter().any(|s| s.id == scene) && !self.within().leads(scene, self.scene().id, 0)
+        self.scenes.iter().any(|s| s.id == scene) && !self.within().leads(scene, self.scene().id, &mut HashSet::new())
     }
 
     /// Whether the scene that is on can be given this.
@@ -329,7 +332,7 @@ impl Project {
             let circle = self.inputs.iter().find(|i| {
                 let Source::Scene { scene } = i.source else { return false };
                 // From what it shows back to where it is.
-                self.scenes.iter().any(|s| self.within().holds(&s.layers, i.id) && self.within().leads(scene, s.id, 0))
+                self.scenes.iter().any(|s| self.within().holds(&s.layers, i.id) && self.within().leads(scene, s.id, &mut HashSet::new()))
             });
             let Some(id) = circle.map(|i| i.id) else { return };
             self.remove_input(id);

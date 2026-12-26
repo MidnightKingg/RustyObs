@@ -65,6 +65,27 @@ pub(super) struct Moving {
     keys: bool,
 }
 
+/// Scenes from a file that open something, until the user says that they are wanted.
+pub(super) struct Arrival {
+    name: String,
+    project: Project,
+    notes: Notes,
+    opens: Vec<String>,
+}
+
+/// What these scenes open that can know something about the user, or tell somebody.
+fn opens(project: &Project) -> Vec<String> {
+    let count = |is: fn(&Source) -> bool| project.inputs.iter().filter(|i| is(&i.source)).count();
+    let all = [
+        (count(|s| matches!(s, Source::Browser(_))), "web page"),
+        (count(|s| matches!(s, Source::Webcam { .. })), "camera"),
+        (count(|s| matches!(s, Source::Microphone { .. })), "microphone"),
+        (count(|s| matches!(s, Source::Display { .. })), "picture of a whole display"),
+    ];
+    let many = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {}s", one.replacen("picture", "pictures", 1).replace("a whole display", "whole display")) };
+    all.into_iter().filter(|(n, _)| *n > 0).map(|(n, one)| many(n, one)).collect()
+}
+
 impl Desk {
     /// Looks for an OBS in a folder, and asks what of it is wanted.
     pub(super) fn look_for_obs(&mut self, folder: PathBuf) {
@@ -144,6 +165,9 @@ impl Desk {
 
     /// Adds what was chosen of an OBS, and uses what OBS used.
     fn import_obs(&mut self, moving: Moving) {
+        if let Err(why) = self.not_now() {
+            return self.notice(why);
+        }
         let Moving { found, program, keys, .. } = moving;
         let (mut told, mut canvas) = (Vec::new(), self.project.canvas);
         let (mut profiles, mut scenes, mut decay) = (Vec::new(), Vec::new(), None);
@@ -192,7 +216,7 @@ impl Desk {
     }
 
     /// Writes one that came from elsewhere, beside those there are, and says what it is called now.
-    fn keep(&self, shelf: Shelf, name: &str, what: &impl Serialize) -> String {
+    pub(super) fn keep(&self, shelf: Shelf, name: &str, what: &impl Serialize) -> String {
         let name = library::clean(name).unwrap_or_else(|| library::FIRST.into());
         let name = shelf.free(self.saver.home(), &name, self.name_on(shelf));
         self.saver.write(shelf.file(self.saver.home(), &name), what);
@@ -216,7 +240,31 @@ impl Desk {
         let Some((name, project, notes)) = read else {
             return self.notice(format!("{} holds no scenes of RustyObs or OBS.", file.display()));
         };
-        let name = self.keep(Shelf::Scenes, &library::clean(&name).unwrap_or_else(stem), &project);
+        let new = Arrival { name: library::clean(&name).unwrap_or_else(stem), opens: opens(&project), project, notes };
+        if new.opens.is_empty() { self.arrived(new) } else { self.dialogs.arrival = Some(new) }
+    }
+
+    pub(super) fn show_arrival(&mut self, ui: &mut Ui) {
+        let Some(new) = self.dialogs.arrival.take() else { return };
+        let mut answer = None;
+        let left = modal(ui, "Import These Scenes?", 440.0, |ui| {
+            ui.label(format!("\"{}\" has {}. RustyObs opens them as soon as it uses these scenes.", new.name, new.opens.join(", ")));
+            ui.add_space(4.0);
+            ui.label("Import it only if you trust who made it.");
+            answer = answers(ui, true, &["Import", "Cancel"]);
+        });
+        match answer {
+            Some(0) => match self.not_now() {
+                Ok(()) => self.arrived(new),
+                Err(why) => self.notice(why),
+            },
+            None if !left => self.dialogs.arrival = Some(new),
+            _ => {}
+        }
+    }
+
+    fn arrived(&mut self, Arrival { name, project, notes, .. }: Arrival) {
+        let name = self.keep(Shelf::Scenes, &name, &project);
         self.switch(Shelf::Scenes, name.clone());
         if !notes.is_empty() {
             self.dialogs.told = Some(Told { title: "Scenes Imported", done: format!("\"{name}\" is a scene collection of its own now."), notes: vec![(name, notes)] });

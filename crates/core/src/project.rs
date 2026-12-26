@@ -674,12 +674,16 @@ impl Project {
         self.inputs.iter_mut().filter(|i| i.id == id).for_each(|i| i.name.clone_from(&name));
     }
 
-    /// Takes over what is no step that can be undone: which scene is on, how sounds are heard, how scenes
-    /// follow each other, and hotkeys. An undo while live changes the picture that was edited, not these.
+    /// Takes over what is no step that can be undone: which scene is on, which sounds are heard in all of them and how,
+    /// how scenes follow each other or a window, and hotkeys. An undo while live changes the picture that was edited, not these.
     pub fn keep_from(&mut self, now: &Self) {
         if self.number_of(now.current).is_some() {
             self.current = now.current;
         }
+        // Or a microphone that was taken away would listen again.
+        self.inputs.retain(|i| !i.global || now.input(i.id).is_some());
+        let new = now.inputs.iter().filter(|i| i.global && self.input(i.id).is_none()).cloned().collect::<Vec<_>>();
+        self.inputs.extend(new);
         for input in &mut self.inputs {
             if let Some(same) = now.input(input.id) {
                 (input.volume, input.muted) = (same.volume, same.muted);
@@ -688,6 +692,7 @@ impl Project {
         }
         self.transitions.clone_from(&now.transitions);
         self.quick.clone_from(&now.quick);
+        self.switcher.clone_from(&now.switcher);
         self.hotkeys.clone_from(&now.hotkeys);
         (self.transition, self.last) = (now.transition, now.last);
     }
@@ -927,6 +932,15 @@ mod tests {
         history.redo(&mut p, false);
         assert_eq!((p.inputs.len(), p.inputs[0].volume, p.current), (2, 0.5, other));
         assert!(history.can_undo() && !history.can_redo());
+        // Nobody is listened to again because something else is undone, and no scene changes by itself.
+        let mic = p.add_global("Mic/Aux", Source::Microphone { device: None });
+        p.switcher.on = true;
+        history.push(p.clone());
+        p.remove_input(mic);
+        p.switcher.on = false;
+        let extra = p.add_global("Mic/Aux 2", Source::Microphone { device: None });
+        history.undo(&mut p, false);
+        assert!(p.input(mic).is_none() && p.input(extra).is_some() && !p.switcher.on);
         let new = p.add_scene();
         assert!(p.scenes.iter().filter(|s| s.id == new).count() == 1 && p.inputs.iter().all(|i| i.id != new));
     }

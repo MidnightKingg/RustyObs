@@ -11,7 +11,8 @@ mod youtube;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::Duration;
@@ -127,10 +128,29 @@ impl fmt::Display for Trouble {
     }
 }
 
+/// What is in the file of the logins; nothing if it says nothing to this user of this computer.
+fn kept_in(file: &Path) -> std::io::Result<Option<Kept>> {
+    // Another program can have it for a moment, as while it is backed up.
+    let mut tries = if cfg!(test) { 1 } else { 40 };
+    let found = loop {
+        match std::fs::read(file) {
+            Err(e) if e.kind() != ErrorKind::NotFound && tries > 1 => (tries, _) = (tries - 1, thread::sleep(Duration::from_millis(50))),
+            found => break found,
+        }
+    };
+    match found {
+        Ok(sealed) => Ok(String::from_utf8(sealed).ok().and_then(|sealed| secret::open(sealed.trim())).and_then(|text| serde_json::from_str(&text).ok())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(Kept::default())),
+        Err(e) => Err(e),
+    }
+}
+
 pub struct Accounts {
     web: Arc<dyn Web>,
     file: PathBuf,
     kept: Mutex<Kept>,
+    /// The file is there and could not be read: it is not written over before it was.
+    unread: AtomicBool,
     /// With a number each, so that one that was cancelled finds out.
     logins: Mutex<HashMap<Platform, (u32, Option<Login>)>>,
     /// One at a time gets new tokens: the old ones are good for that only once.
@@ -144,18 +164,17 @@ impl Accounts {
     pub const PLATFORMS: [Platform; 3] = [Platform::Twitch, Platform::YouTube, Platform::Kick];
 
     pub fn open(file: PathBuf, web: Arc<dyn Web>, trouble: &mut Vec<String>) -> Arc<Self> {
-        let kept = match std::fs::read_to_string(&file) {
-            Ok(sealed) => secret::open(sealed.trim()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| {
-                trouble.push("Your logins at the platforms were saved by another user or on another computer, or the file is damaged. Log in again: Settings, Stream.".into());
-                Kept::default()
-            }),
-            Err(e) if e.kind() == ErrorKind::NotFound => Kept::default(),
-            Err(e) => {
-                trouble.push(format!("Your logins at the platforms cannot be read: {e}"));
-                Kept::default()
-            }
-        };
-        let this = Arc::new(Self { web, file, kept: Mutex::new(kept), logins: Mutex::default(), renewing: Mutex::default(), near: Mutex::default(), looked_after: Once::new() });
+        let read = kept_in(&file);
+        let unread = read.is_err();
+        let kept = read.unwrap_or_else(|why| {
+            trouble.push(format!("Your logins at the platforms cannot be read now: {why}. They are still there: start RustyObs again."));
+            Some(Kept::default())
+        });
+        let kept = kept.unwrap_or_else(|| {
+            trouble.push("Your logins at the platforms were saved by another user or on another computer, or the file is damaged. Log in again: Settings, Stream.".into());
+            Kept::default()
+        });
+        let this = Arc::new(Self { web, file, kept: Mutex::new(kept), unread: unread.into(), logins: Mutex::default(), renewing: Mutex::default(), near: Mutex::default(), looked_after: Once::new() });
         this.look_after();
         this
     }
@@ -180,6 +199,10 @@ impl Accounts {
     /// Changes what is kept, and writes it.
     fn change(&self, how: impl FnOnce(&mut Kept)) -> Result<(), String> {
         let mut kept = self.kept.lock().unwrap();
+        if self.unread.load(Ordering::Relaxed) {
+            *kept = kept_in(&self.file).map_err(|why| format!("Your login could not be saved: {why}"))?.unwrap_or_default();
+            self.unread.store(false, Ordering::Relaxed);
+        }
         how(&mut kept);
         let text = serde_json::to_string(&*kept).map_err(|e| e.to_string())?;
         let sealed = secret::seal(&text).ok_or("Windows could not encrypt your login, so it is only known until RustyObs is closed.")?;
@@ -332,7 +355,7 @@ impl Accounts {
 
     /// Where a stream to `destination` goes, if the platform has to be asked for it.
     pub fn door(self: &Arc<Self>, destination: &Destination) -> Option<Arc<dyn stream::Door>> {
-        let nearest = destination.platform == Platform::Twitch && destination.server.trim().is_empty();
+        let nearest = destination.platform == Platform::Twitch && destination.own().is_none();
         (destination.account || nearest).then(|| Arc::new(Door { accounts: self.clone(), destination: destination.clone(), made: Mutex::default() }) as _)
     }
 }
@@ -363,8 +386,7 @@ impl stream::Door for Door {
         } else {
             (None, secret::open(&to.sealed).ok_or("the stream key cannot be read. Enter it again.")?)
         };
-        let own = to.address().filter(|_| !to.server.trim().is_empty());
-        let address = own.or_else(|| match server {
+        let address = to.own().or_else(|| match server {
             // It was not the user who wrote it: an unencrypted one is a mistake.
             Some(server) => Address::parse(&server).filter(|a| a.encrypted),
             None if to.platform == Platform::Twitch => accounts.nearest().or_else(|| to.address()),

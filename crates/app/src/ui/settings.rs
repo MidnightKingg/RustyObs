@@ -245,10 +245,21 @@ impl Desk {
                 (None, None) => {}
             }
         }
+        // One that had ended begins again, if it was put right.
+        let same = |id: u64| self.settings.destinations.iter().find(|d| d.id == id) == sheet.settings.destinations.iter().find(|d| d.id == id);
+        if let Some(broadcast) = &mut self.broadcast {
+            let ended = broadcast.channels.iter().filter(|c| c.status.lock().unwrap().phase == Phase::Off).map(|c| c.id);
+            ended.filter(|id| !same(*id)).collect::<Vec<_>>().into_iter().for_each(|id| broadcast.remove(id));
+        }
         if sheet.prefs.ffmpeg != self.prefs.ffmpeg {
             ffmpeg::choose(&sheet.prefs.ffmpeg);
             self.devices.look_again();
         }
+        // These have other ways, which may have been used since it was opened: hotkeys, or a program that controls.
+        let (now, new) = (&self.prefs, &mut sheet.prefs);
+        new.studio.on = now.studio.on;
+        (new.camera, new.window, new.met_chat) = (now.camera, now.window, now.met_chat);
+        (new.remote, new.timers, new.layout) = (now.remote.clone(), now.timers.clone(), now.layout.clone());
         (self.settings, self.prefs) = (sheet.settings, sheet.prefs);
         self.go_where_set();
     }
@@ -325,13 +336,13 @@ impl Desk {
                 if saved && ui.button("Forget It").clicked() {
                     destination.sealed.clear();
                 }
-                if !typed.has_focus() {
-                    // It would still know the key, to undo the typing.
-                    ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(typed.id));
-                }
+                look::forget(ui, &typed);
                 typed
             }));
-            self.edit_server(ui, destination);
+            // Of an account, the platform itself says where to. Twitch has many places.
+            if by_key || destination.platform == Platform::Twitch {
+                self.edit_server(ui, destination);
+            }
             let (platform, now) = (destination.platform, destination.way.clone());
             let best = format!("Best for {}", platform.name());
             let ways = [(Way::Best, best.as_str()), (Way::Shared, "As set on the page Output"), (Way::Own(Coding::default()), "Its own")];
@@ -366,6 +377,9 @@ impl Desk {
             Some(address) if !address.encrypted && !address.is_here() => {
                 ui.colored_label(tone().warn, "This server is not encrypted: others on the way can read your key and your stream. Use rtmps:// if the platform has it.");
                 ui.add_enabled_ui(!live, |ui| ui.checkbox(&mut destination.unencrypted, "Stream to it all the same"));
+            }
+            Some(_) if destination.account && destination.own().is_none() && !destination.server.trim().is_empty() && destination.platform == Platform::Twitch => {
+                _ = ui.colored_label(tone().warn, "This is not an encrypted server of Twitch. The key of your account only goes to those, so the nearest one is used.");
             }
             Some(_) => {}
         }

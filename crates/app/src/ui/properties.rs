@@ -62,7 +62,10 @@ impl Desk {
         let before = source.clone();
         let (mut open, mut answer) = (true, None);
         window(ui, &format!("Properties for \"{}\"", input.name), "properties", 460.0).open(&mut open).show(ui.ctx(), |ui| {
-            if !source.is_sound() {
+            let tall = ui.ctx().content_rect().height();
+            // In a low window, the settings are more important than the picture.
+            let seen = !source.is_sound() && tall > 560.0;
+            if seen {
                 let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
                 self.input_picture(ui, &input, room);
                 ui.add_space(4.0);
@@ -71,7 +74,7 @@ impl Desk {
                 ui.add(egui::Label::new(RichText::new(why).color(tone().warn)).wrap());
             }
             // As high as it can be at once: without `min_scrolled_height`, it would grow a little with every frame.
-            let high = (ui.ctx().content_rect().height() - 420.0).max(160.0);
+            let high = (tall - if seen { 420.0 } else { 216.0 }).max(80.0);
             egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| self.edit_source(ui, input.id, &mut source));
             ui.add_space(4.0);
             ui.separator();

@@ -3,6 +3,7 @@
 use egui::{CornerRadius, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rusty_core::project::Id;
 
+use super::dialogs::Sure;
 use super::docks::with_tools;
 use super::{Desk, Named, context_menu, show_picture};
 use crate::look::{self, Icon, tone};
@@ -42,7 +43,7 @@ impl Desk {
                 self.add_scene();
             }
             if ui.add_enabled_ui(scenes.len() > 1, |ui| look::icon_button(ui, Icon::Remove, "Remove Scene")).inner.clicked() {
-                self.project.remove_scene(on);
+                self.dialogs.sure = Some(Sure::RemoveScene(on));
             }
             for (icon, tip, can, to) in [(Icon::Up, "Move Scene Up", at > 0, at.saturating_sub(1)), (Icon::Down, "Move Scene Down", at + 1 < scenes.len(), at + 1)] {
                 if ui.add_enabled_ui(can, |ui| look::icon_button(ui, icon, tip)).inner.clicked() {
@@ -118,7 +119,7 @@ impl Desk {
                 self.choose(None);
             }
             if ui.add_enabled(self.project.scenes.len() > 1, egui::Button::new("Remove")).clicked() {
-                self.project.remove_scene(id);
+                self.dialogs.sure = Some(Sure::RemoveScene(id));
             }
             ui.separator();
             let at = self.project.scenes.iter().position(|s| s.id == id).unwrap_or(0);

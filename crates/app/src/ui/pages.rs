@@ -43,6 +43,7 @@ impl Typed {
         let changed = field(ui, name, |ui| {
             let text = TextEdit::singleline(&mut self.text).password(!self.shown).hint_text("https://").char_limit(2000);
             let typed = ui.add(text.desired_width(ui.available_width() - 66.0));
+            look::forget(ui, &typed);
             if ui.add(Button::new(if self.shown { "Hide" } else { "Show" }).min_size(vec2(60.0, 24.0))).clicked() {
                 self.shown = !self.shown;
             }
@@ -216,6 +217,8 @@ impl Desk {
             if text != was {
                 let Some(sealed) = secret::seal(text) else {
                     self.notice(format!("{}: Windows could not encrypt the address, so it was not saved.", web.name));
+                    // It stays as it was, if it was.
+                    pages.extend(Some(web).filter(|web| !web.sealed.is_empty()));
                     continue;
                 };
                 web.sealed = sealed;

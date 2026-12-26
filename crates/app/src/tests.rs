@@ -490,7 +490,8 @@ fn a_platform_is_asked_where_the_stream_goes() {
     // Where it would go without being asked, nobody is.
     let goals = doors.iter().zip(1..).map(|(door, id)| Goal { key: String::new(), door: Some(door.clone()), ..Server::goal(id, 9, encoding.clone()) }).collect();
     let broadcast = Broadcast::start(signal.studio.kit(), goals);
-    for _ in 0..3 {
+    // It begins with a key picture, and there is one every two seconds.
+    for _ in 0..5 {
         signal.flash(Duration::from_millis(700));
     }
     let status = |n: usize| broadcast.channels[n].status.lock().unwrap().clone();

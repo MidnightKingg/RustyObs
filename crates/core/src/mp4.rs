@@ -169,7 +169,6 @@ impl<W: Write + Seek> Mp4<W> {
             let last = run[count - 1].time;
             long.push(after.map_or(*long.last().unwrap_or(&writing.usual), |after| (after - last).max(0) as u32));
             writing.usual = *long.last().unwrap_or(&writing.usual);
-            writing.end = last + i64::from(writing.usual);
             runs.push((n, run, long));
         }
         if runs.is_empty() {
@@ -207,15 +206,20 @@ impl<W: Write + Seek> Mp4<W> {
         let body = from - head.len();
         u32s(&mut head, &[body as u32]);
         head.extend(b"mdat");
-        if let Some((_, run, _)) = runs.iter().find(|(n, run, _)| matches!(self.tracks[*n].track, Track::Video(_)) && run[0].key) {
-            self.index.push((run[0].time, self.at));
-        }
         for packet in runs.iter().flat_map(|(_, run, _)| run) {
             head.extend(&*packet.data);
         }
-        self.at += head.len() as u64;
         self.out.write_all(&head)?;
-        self.out.flush()
+        self.out.flush()?;
+        // Only what is there whole counts: a disk can be full in the middle.
+        if let Some((_, run, _)) = runs.iter().find(|(n, run, _)| matches!(self.tracks[*n].track, Track::Video(_)) && run[0].key) {
+            self.index.push((run[0].time, self.at));
+        }
+        for (n, run, long) in &runs {
+            self.tracks[*n].end = run[run.len() - 1].time + i64::from(long[long.len() - 1]);
+        }
+        self.at += head.len() as u64;
+        Ok(())
     }
 
     /// How large the file is so far.
@@ -223,9 +227,10 @@ impl<W: Write + Seek> Mp4<W> {
         self.at
     }
 
-    /// Ends the file: with what still waits, an index, and its length in the head.
+    /// Ends the file: with what still waits, an index, and its length in the head. On a full disk there may be no room
+    /// for the first two, but the head is there already.
     pub fn finish(mut self) -> io::Result<W> {
-        self.write_piece(None)?;
+        let written = self.write_piece(None);
         let mut foot = Vec::new();
         if let Some(n) = self.tracks.iter().position(|t| matches!(t.track, Track::Video(_))) {
             boxed(&mut foot, b"mfra", |b| {
@@ -243,7 +248,14 @@ impl<W: Write + Seek> Mp4<W> {
                 full(b, b"mfro", 0, 0, |b| u32s(b, &[long]));
             });
         }
-        self.out.write_all(&foot)?;
+        // The index goes over what a full disk cut off. What is left of that is passed over.
+        let left = self.out.seek(SeekFrom::End(0))?.saturating_sub(self.at + foot.len() as u64);
+        self.out.seek(SeekFrom::Start(self.at))?;
+        if left >= 8 {
+            self.out.write_all(&[&(left as u32).to_be_bytes()[..], b"free"].concat())?;
+            self.out.seek(SeekFrom::Start(self.at + left))?;
+        }
+        let written = written.and(self.out.write_all(&foot));
         let long: Vec<u32> = self.tracks.iter().map(|t| (t.end * i64::from(CLOCK) / i64::from(t.track.clock())) as u32).collect();
         for (at, track) in std::mem::take(&mut self.lengths) {
             let value = track.map_or(long.iter().copied().max().unwrap_or(0), |n| long[n]);
@@ -256,7 +268,7 @@ impl<W: Write + Seek> Mp4<W> {
         }
         self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
-        Ok(self.out)
+        written.map(|()| self.out)
     }
 }
 
@@ -376,7 +388,7 @@ fn sound_entry(b: &mut Vec<u8>, a: &AudioFormat) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
 
@@ -407,6 +419,42 @@ mod tests {
 
     fn int(data: &[u8], at: usize) -> u32 {
         u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+    }
+
+    /// A disk that has room for so many bytes.
+    pub struct Full(pub Cursor<Vec<u8>>, pub u64);
+
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let room = self.1.saturating_sub(self.0.position()) as usize;
+            if room == 0 { Err(io::ErrorKind::StorageFull.into()) } else { self.0.write(&bytes[..bytes.len().min(room)]) }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Full {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn on_a_full_disk_everything_before_can_be_played() {
+        let mut disk = Full(Cursor::new(Vec::new()), 40_000);
+        let mut file = Mp4::new(&mut disk, formats()).unwrap();
+        let failed = (0..300i64).find(|n| file.push(0, packet(n * 3000, n % 30 == 0, &[1; 500])).is_err());
+        let whole = file.pieces as usize - 1;
+        assert_eq!((failed, whole), (Some(whole as i64 * 30 + 30), 1));
+        file.finish().unwrap();
+        // Boxes from the first to the last byte, and an index at the end that knows the whole pieces.
+        let data = &disk.0.get_ref()[..];
+        assert_eq!(data.len(), 40_000);
+        assert_eq!(boxes(data).iter().map(|(name, _)| &name[..]).collect::<Vec<_>>(), ["ftyp", "moov", "moof", "mdat", "free", "mfra"]);
+        assert_eq!(int(inside(data, &["moov", "mvhd"]), 16), 1000);
+        assert_eq!(int(inside(data, &["mfra", "tfra"]), 12), 1);
     }
 
     /// Three seconds with a key picture each, and their sound.

@@ -474,6 +474,7 @@ impl Desk {
         let Some(broadcast) = &self.broadcast else { return };
         let mut ended = Vec::new();
         let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
+        self.paces.retain(|id, _| all.iter().any(|(one, _)| one == id));
         for (id, status) in &all {
             let pace = self.paces.entry(*id).or_insert(Pace { at: Instant::now(), bytes: status.bytes, rate: 0.0 });
             let passed = pace.at.elapsed().as_secs_f32();

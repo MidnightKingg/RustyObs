@@ -34,7 +34,7 @@ use rusty_core::keys::Held;
 use rusty_win::desk::Begin;
 use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
-use rusty_win::{ask, desk, keys, say};
+use rusty_win::{ask, desk, keys, power, say};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
@@ -48,6 +48,9 @@ use crate::window::{Pane, no_card};
 
 const TITLE: &str = "RustyObs";
 
+/// Everything is finished: the program can be ended.
+static OVER: AtomicBool = AtomicBool::new(false);
+
 /// Set for the one that takes over after the graphics card was lost: to what the user has to know.
 const AGAIN: &str = "RUSTYOBS_AGAIN";
 
@@ -60,6 +63,8 @@ enum Event {
     Key(u16, bool, Held),
     /// A program asks for something.
     Asked,
+    /// Windows shuts down, or the user logs off.
+    End,
 }
 
 impl From<Access> for Event {
@@ -116,6 +121,11 @@ impl Open {
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
         let asked = proxy.clone();
         desk.listen(Arc::new(move || _ = asked.send_event(Event::Asked)));
+        let end = proxy.clone();
+        power::at_the_end(main.handle, move || {
+            _ = end.send_event(Event::End);
+            power::go_on(Duration::from_secs(20), || OVER.load(Ordering::Relaxed));
+        });
         main.window.set_visible(true);
         if begin == Begin::Minimized {
             main.window.set_minimized(true);
@@ -183,6 +193,7 @@ impl Open {
     fn end(&mut self, events: &ActiveEventLoop) {
         self.keep_size();
         self.desk.finish();
+        OVER.store(true, Ordering::Relaxed);
         events.exit();
     }
 
@@ -281,6 +292,7 @@ impl ApplicationHandler<Event> for App {
                 open.desk.serve();
                 open.main.window.request_redraw();
             }
+            Event::End => open.end(events),
             Event::Access(Access { window_id, window_event }) => {
                 let pane = std::iter::once(&mut open.main).chain(open.projectors.iter_mut().map(|(.., pane)| pane)).find(|pane| pane.window.id() == window_id);
                 let Some(pane) = pane else { return };

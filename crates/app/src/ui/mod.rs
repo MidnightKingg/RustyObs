@@ -449,7 +449,7 @@ impl Desk {
             return;
         }
         if pressed(Modifiers::NONE, Key::Delete) {
-            self.remove_chosen();
+            self.dialogs.sure = Some(Sure::RemoveSources);
             return;
         }
         for (key, change) in menus::CHANGE_KEYS {
@@ -523,12 +523,9 @@ impl Desk {
         }
     }
 
-    fn remove_chosen(&mut self) {
-        for id in self.all_chosen() {
-            if self.project.layer(id).is_some_and(|l| !l.locked) {
-                self.remove_layer(id);
-            }
-        }
+    /// Those that are chosen, without what is locked.
+    fn removable(&self) -> Vec<Id> {
+        self.all_chosen().into_iter().filter(|id| self.project.layer(*id).is_some_and(|l| !l.locked)).collect()
     }
 
     /// Undo or redo.

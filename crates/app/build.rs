@@ -1,4 +1,6 @@
 fn main() {
+    // Windows' own files are taken from Windows, and not from beside the program.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rerun-if-changed=../../assets/logo.ico");
     println!("cargo:rerun-if-changed=app.manifest");
     let mut resource = winresource::WindowsResource::new();

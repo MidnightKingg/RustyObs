@@ -7,7 +7,7 @@ use rusty_core::geometry::{Rect as Room, Turned};
 use rusty_core::project::{Crop, History, Id, Layer, Project};
 use rusty_win::ask;
 
-use super::dialogs::{Act, Question};
+use super::dialogs::{Act, Question, Sure};
 use super::docks::Dock;
 use super::settings::Sheet;
 use super::{Desk, Named, Purpose};
@@ -250,15 +250,24 @@ impl Desk {
     }
 
     /// Writes what is used now, even if nothing in it was ever changed: without a file it would be gone.
-    fn keep_present(&mut self) {
+    fn keep_present(&mut self) -> Result<(), String> {
         self.saver.save(&self.prefs, &self.project, &self.settings);
         self.save();
-        self.saver.wait();
+        self.saver.done().map_err(|why| format!("Nothing was changed, or what is only here would be lost. {why}"))
+    }
+
+    /// A dialog can have been open since before it began.
+    pub(super) fn not_now(&self) -> Result<(), String> {
+        if self.busy() { Err("Not while something is streamed or recorded.".into()) } else { Ok(()) }
     }
 
     /// Uses another one, which is saved already.
     pub(super) fn switch(&mut self, shelf: Shelf, name: String) {
-        self.keep_present();
+        if let Err(why) = self.keep_present() {
+            return self.notice(why);
+        }
+        // What it shows is of the other one.
+        self.dialogs.sheet = None;
         let (home, mut trouble) = (self.saver.home().to_owned(), Vec::new());
         let read = match shelf {
             Shelf::Scenes => load_scenes(&home, &name, &mut trouble).map(|project| self.show_scenes(project)),
@@ -276,6 +285,8 @@ impl Desk {
         (self.settled, self.project, self.history) = (project.clone(), project, History::default());
         self.choose(None);
         (self.drag, self.naming) = (None, None);
+        // What was copied means something else here, or nothing.
+        (self.copied, self.copied_place, self.copied_filters) = Default::default();
         // Its numbers mean something else now: there is no way from the old scene to the new one.
         (self.program, self.left, self.bar) = (crate::stage::whole(&self.project), None, Default::default());
         self.dialogs.leave_scenes();
@@ -288,6 +299,7 @@ impl Desk {
 
     /// Does what was asked for, or says why not: then the question stays.
     pub(super) fn arrange(&mut self, question: &Question) -> Result<(), String> {
+        self.not_now()?;
         let Question { shelf, act, .. } = *question;
         let current = self.name_on(shelf).to_owned();
         let name = library::clean(&question.name).ok_or("This name cannot be used for a file.")?;
@@ -296,7 +308,7 @@ impl Desk {
         if act != Act::Remove && !mine && (file(&name).exists() || library::same(&name, &current)) {
             return Err(format!("There is a {} with this name already.", shelf.one().to_lowercase()));
         }
-        self.keep_present();
+        self.keep_present()?;
         let (old, new) = (shelf.file(self.saver.home(), &current), shelf.file(self.saver.home(), &name));
         match act {
             Act::New => {
@@ -325,18 +337,20 @@ impl Desk {
     }
 
     pub(super) fn import(&mut self, shelf: Shelf, file: &Path) {
+        if let Err(why) = self.not_now() {
+            return self.notice(why);
+        }
         if shelf == Shelf::Scenes {
             return self.import_scenes(file);
         }
-        let named = file.file_stem().and_then(|n| library::clean(&n.to_string_lossy())).unwrap_or_else(|| library::FIRST.into());
-        let name = shelf.free(self.saver.home(), &named, self.name_on(shelf));
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) => return self.notice(format!("{} cannot be read: {e}", file.display())),
         };
         match parse_profile(&bytes) {
             Some(settings) => {
-                self.saver.write(shelf.file(self.saver.home(), &name), &settings);
+                let name = self.keep(shelf, &file.file_stem().unwrap_or_default().to_string_lossy(), &settings.of_somebody_else(&self.settings));
+                self.notice(format!("\"{name}\" is a profile of its own now. Its platforms are switched off and have no stream keys. The folder for recordings is still yours, and hotkeys that start something were left out."));
                 self.switch(shelf, name);
             }
             None => self.notice(format!("{} is not a profile of RustyObs.", file.display())),
@@ -347,10 +361,7 @@ impl Desk {
         match shelf {
             Shelf::Scenes => self.saver.write(file.to_owned(), &self.project),
             Shelf::Profiles => {
-                // The keys stay here: the file is made to be given away.
-                let mut settings = self.settings.clone();
-                settings.destinations.iter_mut().for_each(|d| d.sealed.clear());
-                self.saver.write(file.to_owned(), &settings);
+                self.saver.write(file.to_owned(), &self.settings.clone().for_others());
             }
         }
     }
@@ -467,7 +478,7 @@ impl Desk {
             self.rename(Named::Input(input.id), &input.name);
         }
         if ui.add_enabled(!layer.locked, Button::new("Remove")).clicked() {
-            self.remove_chosen();
+            self.dialogs.sure = Some(Sure::RemoveSources);
         }
         ui.separator();
         if self.project.group(input.id).is_some() {

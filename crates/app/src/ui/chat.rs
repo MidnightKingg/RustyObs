@@ -176,7 +176,9 @@ impl Desk {
             let text = TextEdit::singleline(&mut self.writing).id_salt("chat").hint_text(hint).desired_width(ui.available_width() - 56.0).char_limit(most);
             let typed = ui.add(text);
             let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let can = !self.writing.trim().is_empty();
+            // Written before a platform was switched on that takes less.
+            let over = self.writing.chars().count().saturating_sub(most);
+            let can = !self.writing.trim().is_empty() && over == 0;
             let sent = ui.add_enabled(can, Button::new("Send").min_size(vec2(50.0, 24.0))).clicked();
             if can && (entered || sent) {
                 self.chat.say(&to, &std::mem::take(&mut self.writing));
@@ -343,10 +345,7 @@ impl Desk {
         if guide.has_secret {
             field(ui, "Client Secret", |ui| {
                 let typed = ui.add(TextEdit::singleline(&mut setup.ids.secret).password(true).desired_width(ui.available_width()).char_limit(200));
-                if !typed.has_focus() {
-                    // It would still know it, to undo the typing.
-                    ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(typed.id));
-                }
+                look::forget(ui, &typed);
                 typed
             });
         }

@@ -224,7 +224,7 @@ impl Desk {
         } else if response.dragged_by(egui::PointerButton::Middle) {
             self.sight.pan += response.drag_delta();
         }
-        let most = (size * scale + inner.size()) / 2.0 - vec2(40.0, 40.0);
+        let most = ((size * scale + inner.size()) / 2.0 - vec2(40.0, 40.0)).max(Vec2::ZERO);
         self.sight.pan = self.sight.pan.clamp(-most, most);
         Sight { rect: Rect::from_center_size(inner.center() + self.sight.pan, size * scale), scale, lens: None }
     }

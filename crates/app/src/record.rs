@@ -504,7 +504,8 @@ fn keep(kit: &Kit, take: &Arc<Take>, replays: &Replays, folder: &Path, status: &
     let mut writing: Vec<JoinHandle<()>> = Vec::new();
     let (long, most) = (i64::from(replays.seconds) * i64::from(PICTURE_CLOCK), u64::from(replays.megabytes) * 1_000_000);
     let mut ended = Ok(());
-    while !asked.stop.load(Ordering::Relaxed) {
+    // One that is wanted is still written.
+    while !asked.stop.load(Ordering::Relaxed) || asked.save.lock().unwrap().is_some() {
         match items.recv_timeout(Duration::from_millis(50)) {
             Ok(item) => {
                 let ready = match cue.next(item) {

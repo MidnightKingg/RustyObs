@@ -1144,6 +1144,7 @@ impl Desk {
                 if ui.button(if serving.seen { "Hide" } else { "Show" }).clicked() {
                     serving.seen = !serving.seen;
                 }
+                look::forget(ui, &typed);
                 typed
             });
             ui.horizontal(|ui| {
@@ -1151,7 +1152,7 @@ impl Desk {
                     serving.password = new_password();
                 }
                 if ui.button("Copy Password").clicked() {
-                    ui.copy_text(serving.password.clone());
+                    desk::copy_secret(&serving.password);
                 }
             });
             if !good {

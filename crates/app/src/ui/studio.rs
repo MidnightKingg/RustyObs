@@ -31,8 +31,8 @@ pub(super) struct Setting {
     id: Id,
     name: String,
     was: Way,
-    /// It was added just now: cancelled, it is gone again.
-    new: bool,
+    /// It was added just now: cancelled, it is gone again, and the one before is used.
+    new: Option<Timed>,
 }
 
 fn there(project: &Project, scene: Id) -> bool {
@@ -306,8 +306,9 @@ impl Desk {
             Popup::menu(&add).show(|ui| {
                 for way in Way::others() {
                     if ui.button(way.label()).clicked() {
+                        let before = self.project.transition;
                         let id = self.project.add_transition(way);
-                        self.set_transition(id, true);
+                        self.set_transition(id, Some(before));
                     }
                 }
             });
@@ -315,7 +316,7 @@ impl Desk {
                 self.project.remove_transition(mine);
             }
             if ui.add_enabled_ui(!fixed, |ui| look::icon_button(ui, Icon::Settings, "Transition Properties")).inner.clicked() {
-                self.set_transition(mine, false);
+                self.set_transition(mine, None);
             }
         });
         if let Way::Stinger { file, .. } = &way
@@ -336,7 +337,7 @@ impl Desk {
         self.studio.sources.open().films.get(file)?.trouble()
     }
 
-    fn set_transition(&mut self, id: Id, new: bool) {
+    fn set_transition(&mut self, id: Id, new: Option<Timed>) {
         let one = self.project.transitions.iter().find(|t| t.id == id);
         self.dialogs.transition = one.map(|Transition { name, way, .. }| Setting { id, name: name.clone(), was: way.clone(), new });
     }
@@ -372,7 +373,8 @@ impl Desk {
             answer = answers(ui, true, &["OK", "Cancel", "Defaults"]);
         });
         let cancelled = answer == Some(1) || !open || leaves(ui);
-        if cancelled && setting.new {
+        if let (true, Some(before)) = (cancelled, setting.new) {
+            self.project.transition = before;
             return self.project.remove_transition(setting.id);
         }
         if cancelled || answer == Some(2) {

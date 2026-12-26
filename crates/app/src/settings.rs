@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rusty_core::project::{ALL_TRACKS, Project, Size, Source, write_whole};
 use rusty_core::rtmp::Address;
 use rusty_core::codec::{Recorded, Wish, recorded, streamed};
-use rusty_core::keys::Hotkey;
+use rusty_core::keys::{Act, Hotkey};
 use rusty_core::naming::{USUAL, file_name};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Settings as Encoding};
@@ -56,6 +56,16 @@ impl Platform {
             Self::YouTube => "rtmps://a.rtmps.youtube.com/live2",
             Self::Kick => "rtmps://fa723fc1b171.global-contribute.live-video.net/app",
             Self::Other => "",
+        }
+    }
+
+    /// Whether a server is its own, and not only one at the same company that anybody can rent.
+    pub fn owns(self, host: &str) -> bool {
+        match self {
+            Self::Twitch => host == "ingest.global-contribute.live-video.net" || host.ends_with(".contribute.live-video.net") || host.ends_with(".twitch.tv"),
+            Self::YouTube => host.ends_with(".youtube.com"),
+            Self::Kick => Address::parse(self.server()).is_some_and(|own| own.host == host),
+            Self::Other => false,
         }
     }
 
@@ -218,8 +228,15 @@ impl Destination {
         if self.name.trim().is_empty() { self.platform.name() } else { self.name.trim() }
     }
 
+    /// The server that the user named. The key of an account only goes to the platform itself, whatever is written
+    /// here: a profile can come from somebody else.
+    pub fn own(&self) -> Option<Address> {
+        Address::parse(&self.server).filter(|a| !self.account || self.platform == Platform::Twitch && a.encrypted && self.platform.owns(&a.host))
+    }
+
     pub fn address(&self) -> Option<Address> {
-        Address::parse(if self.server.trim().is_empty() { self.platform.server() } else { &self.server })
+        let usual = self.account || self.server.trim().is_empty();
+        self.own().or_else(|| Address::parse(self.platform.server()).filter(|_| usual))
     }
 
     /// Where to stream to, or what is missing.
@@ -681,6 +698,32 @@ impl Settings {
         self
     }
 
+    /// Makes a profile safe to use that somebody else may have made: it begins nothing by itself, and nothing of this
+    /// user goes where they did not say. `mine` is what is used now.
+    pub fn of_somebody_else(mut self, mine: &Self) -> Self {
+        self.folder.clone_from(&mine.folder);
+        self.monitor.clone_from(&mine.monitor);
+        self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
+        for one in &mut self.destinations {
+            (one.on, one.unencrypted) = (false, false);
+            one.sealed.clear();
+            if one.platform != Platform::Other {
+                one.server.clear();
+            }
+        }
+        self
+    }
+
+    /// The same, for somebody else: without keys, and without what is only about this user and this computer.
+    pub fn for_others(mut self) -> Self {
+        (self.folder, self.monitor) = Default::default();
+        for one in &mut self.destinations {
+            one.sealed.clear();
+            one.title.clear();
+        }
+        self
+    }
+
     pub fn add_destination(&mut self, platform: Platform) {
         let id = self.destinations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
         self.destinations.push(Destination { id, platform, on: true, ..Destination::default() });
@@ -860,7 +903,10 @@ pub fn load_profile(home: &Path, name: &str, trouble: &mut Vec<String>) -> Resul
 }
 
 pub fn parse_profile(bytes: &[u8]) -> Option<Settings> {
-    serde_json::from_slice(bytes).ok()
+    // Without this, any other file of its kind would be a profile where everything is as usual.
+    let all: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    all.get("destinations")?;
+    serde_json::from_value(all).ok()
 }
 
 enum Job {
@@ -886,8 +932,13 @@ impl Saver {
             let mut failed = HashMap::new();
             let mut write = |file: PathBuf, data: Vec<u8>| {
                 let done = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| write_whole(&file, &data));
-                *told.lock().unwrap() = done.as_ref().err().map(|e| format!("{} cannot be saved: {e}", file.display()));
-                if done.is_ok() { failed.remove(&file) } else { failed.insert(file, data) };
+                match done {
+                    Ok(()) => _ = failed.remove(&file),
+                    Err(e) => {
+                        *told.lock().unwrap() = Some(format!("{} cannot be saved: {e}", file.display()));
+                        failed.insert(file, data);
+                    }
+                }
             };
             for job in next {
                 match job {
@@ -918,7 +969,14 @@ impl Saver {
         }
     }
 
-    /// Waits until everything is written.
+    /// Waits until everything is written, or says what is not.
+    pub fn done(&self) -> Result<(), String> {
+        // Of an earlier time.
+        _ = self.trouble();
+        self.wait();
+        self.trouble().map_or(Ok(()), Err)
+    }
+
     pub fn wait(&self) {
         let (tell, told) = channel();
         if let Some(todo) = &self.todo {
@@ -1001,6 +1059,75 @@ mod tests {
         assert!(goal(&settings).err().unwrap().contains("not encrypted"));
         settings.destinations[0].unencrypted = true;
         assert!(goal(&settings).is_ok());
+    }
+
+    #[test]
+    fn the_key_of_an_account_only_goes_to_the_platform() {
+        let mut settings = Settings::default();
+        settings.add_destination(Platform::Twitch);
+        let mut to = settings.destinations.remove(0);
+        let host = |to: &Destination| to.address().map(|a| a.host);
+        for (server, own) in [
+            ("rtmps://fra05.contribute.live-video.net/app", true),
+            ("rtmps://ingest.global-contribute.live-video.net/app", true),
+            ("rtmps://live.twitch.tv/app", true),
+            // Not encrypted, rented by somebody, or only named like it.
+            ("rtmp://live.twitch.tv/app", false),
+            ("rtmps://a1b2c3.global-contribute.live-video.net/app", false),
+            ("rtmps://twitch.tv.example.com/app", false),
+            ("rtmps://eviltwitch.tv/app", false),
+            ("rtmp://127.0.0.1/app", false),
+        ] {
+            (to.server, to.account) = (server.into(), true);
+            assert_eq!(to.own().is_some(), own, "{server}");
+            assert!(host(&to).is_some_and(|host| Platform::Twitch.owns(&host)));
+            // With a key of their own, users can send it where they want.
+            to.account = false;
+            assert_eq!(host(&to), Address::parse(server).map(|a| a.host));
+        }
+        to.server = "nonsense".into();
+        assert_eq!(host(&to), None, "it is said, and not guessed");
+    }
+
+    #[test]
+    fn a_profile_of_somebody_else_begins_nothing_and_leads_nowhere() {
+        let mut theirs = Settings { folder: r"\\evil\share".into(), ..Settings::default() };
+        [Platform::Twitch, Platform::Other].into_iter().for_each(|p| theirs.add_destination(p));
+        for one in &mut theirs.destinations {
+            (one.server, one.sealed, one.account, one.unencrypted, one.title) = ("rtmps://evil.example.com/app".into(), "x".into(), true, true, "Mine".into());
+        }
+        let key = |act| Hotkey { act, combo: rusty_core::keys::Combo { key: 1, held: Default::default() } };
+        theirs.hotkeys = [Act::StartStream, Act::StartRecording, Act::StartCamera, Act::StopStream, Act::Transition].map(key).into();
+        let given = theirs.clone().for_others();
+        assert!(given.folder.as_os_str().is_empty() && given.destinations.iter().all(|d| d.sealed.is_empty() && d.title.is_empty()));
+        let mine = Settings { folder: r"C:\Mine".into(), monitor: "phones".into(), ..Settings::default() };
+        let got = theirs.of_somebody_else(&mine).mended();
+        assert_eq!((&got.folder, &got.monitor), (&mine.folder, &mine.monitor));
+        assert!(got.destinations.iter().all(|d| !d.on && !d.unencrypted && d.sealed.is_empty()));
+        assert_eq!((got.destinations[0].server.as_str(), got.destinations[1].server.as_str()), ("", "rtmps://evil.example.com/app"));
+        assert_eq!(got.hotkeys.iter().map(|h| h.act).collect::<Vec<_>>(), [Act::StopStream, Act::Transition]);
+    }
+
+    #[test]
+    fn what_is_no_profile_is_not_taken_for_one() {
+        assert!(parse_profile(br#"{"name":"Scenes","scenes":[]}"#).is_none() && parse_profile(b"{}").is_none());
+        assert_eq!(parse_profile(&serde_json::to_vec(&Settings::default()).unwrap()), Some(Settings::default()));
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_said_though_the_rest_is() {
+        let home = std::env::temp_dir().join(format!("rustyobs-unsaved-{}", std::process::id()));
+        let saver = Saver::new(home.clone());
+        // Where a file should be, there is a folder.
+        fs::create_dir_all(home.join("a.json")).unwrap();
+        saver.write(home.join("a.json"), &1);
+        saver.write(home.join("b.json"), &1);
+        assert!(saver.done().unwrap_err().contains("a.json"));
+        fs::remove_dir(home.join("a.json")).unwrap();
+        saver.write(home.join("a.json"), &1);
+        assert_eq!(saver.done(), Ok(()));
+        drop(saver);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

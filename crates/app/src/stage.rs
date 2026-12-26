@@ -356,7 +356,7 @@ impl Stage {
             let on = |(scene, within): &(&Scene, Within)| within.shows(&scene.layers, *id);
             live.seen(is_seen(*id), seen.iter().take(1 + usize::from(passing.is_some())).any(on), looked);
         }
-        self.dress(&now, &|id| small || is_seen(id))?;
+        let trouble = self.dress(&now, &|id| small || is_seen(id))?;
         self.roll(&open, passing.and_then(|(p, _)| if let Way::Stinger { file, .. } = &p.way { Some((file.clone(), p.pace.begun)) } else { None }));
 
         // The window may still show the canvas of the program. When a transition begins, it becomes the one for
@@ -424,7 +424,7 @@ impl Stage {
         self.inner.retain(|_, (made, _)| *made == time);
         self.give(&picture, time, frame)?;
         let mut view = self.shared.view.lock().unwrap();
-        view.trouble = None;
+        view.trouble = trouble;
         (view.program, view.preview, view.full) = (Some(picture.picture), preview, full);
         view.inputs = self.looks.iter().filter_map(|(id, look)| if let Look::Picture(p) | Look::Plain(p) = look { Some((*id, p.clone())) } else { None }).collect();
         view.sizes = self.looks.iter().filter_map(|(id, look)| if let Look::Picture(p) = look { Some((*id, p.size)) } else { None }).collect();
@@ -459,9 +459,10 @@ impl Stage {
         self.film = film;
     }
 
-    /// Finds out what each input looks like after its filters. Those that are not `wanted` stay as they were.
-    fn dress(&mut self, now: &Moment, wanted: &dyn Fn(Id) -> bool) -> Result<()> {
-        let mut old = std::mem::take(&mut self.looks);
+    /// Finds out what each input looks like after its filters. Those that are not `wanted` stay as they were. One
+    /// that cannot be drawn is left out, and it says why.
+    fn dress(&mut self, now: &Moment, wanted: &dyn Fn(Id) -> bool) -> Result<Option<String>> {
+        let (mut old, mut trouble) = (std::mem::take(&mut self.looks), None);
         for (id, live) in &now.open.inputs {
             let filters = now.project.filters(*id);
             let look = if !filters.iter().any(for_pictures) {
@@ -469,21 +470,32 @@ impl Stage {
             } else if let Some(old) = old.remove(id).filter(|_| !wanted(*id)) {
                 old
             } else {
-                match live.look(now.time) {
-                    Look::Picture(picture) => Look::Picture(self.filter(now, (For::Input(*id), 0), filters, picture)?),
-                    Look::Color(rgb, seen) => {
-                        let canvas = self.canvas(((For::Input(*id), 0), false), now.time, (64, 64), false)?;
-                        self.composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color(rgb), WHOLE, seen)))?;
-                        Look::Plain(self.filter(now, (For::Input(*id), 0), filters, canvas.picture)?)
+                match self.dressed(now, *id, filters, live.look(now.time)) {
+                    Ok(look) => look,
+                    Err(e) if self.gpu.lost().is_none() => {
+                        trouble = now.project.input(*id).map(|i| format!("{} cannot be drawn with its filters: {}", i.name, say(&e)));
+                        Look::Nothing
                     }
-                    other => other,
+                    Err(e) => return Err(e),
                 }
             };
             self.looks.insert(*id, look);
         }
         // They are not open: they stay until they are drawn anew.
         self.looks.extend(old.into_iter().filter(|(id, _)| now.project.input(*id).is_some_and(|i| i.source.has_layers())));
-        Ok(())
+        Ok(trouble)
+    }
+
+    fn dressed(&mut self, now: &Moment, id: Id, filters: &[Filter], look: Look) -> Result<Look> {
+        Ok(match look {
+            Look::Picture(picture) => Look::Picture(self.filter(now, (For::Input(id), 0), filters, picture)?),
+            Look::Color(rgb, seen) => {
+                let canvas = self.canvas(((For::Input(id), 0), false), now.time, (64, 64), false)?;
+                self.composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color(rgb), WHOLE, seen)))?;
+                Look::Plain(self.filter(now, (For::Input(id), 0), filters, canvas.picture)?)
+            }
+            other => other,
+        })
     }
 
     /// What these layers show, each where it is on the canvas, or through `lens`.

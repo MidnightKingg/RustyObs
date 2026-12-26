@@ -10,6 +10,7 @@ use rusty_core::rtmp::Address;
 use rusty_win::web::Request;
 
 use super::{Accounts, clean, read};
+use crate::settings::Platform;
 
 /// A server that takes longer is not the best one.
 const PATIENCE: Duration = Duration::from_millis(1000);
@@ -80,7 +81,7 @@ impl Accounts {
         for (n, one) in given["ingests"].as_array().into_iter().flatten().enumerate() {
             let Some(url) = one["url_template_secure"].as_str().and_then(|url| url.strip_suffix("/{stream_key}")) else { continue };
             // The key goes there: only to Twitch's own, and only encrypted.
-            let Some(address) = Address::parse(url).filter(|a| a.encrypted && [".live-video.net", ".twitch.tv"].iter().any(|own| a.host.ends_with(own))) else { continue };
+            let Some(address) = Address::parse(url).filter(|a| a.encrypted && Platform::Twitch.owns(&a.host)) else { continue };
             let server = Server { name: clean(one["name"].as_str().unwrap_or(&address.host), 60), address: url.into(), time: Duration::ZERO };
             let (web, tell) = (self.web.clone(), tell.clone());
             thread::spawn(move || _ = web.reach(&address).map(|time| tell.send((n > 0, Server { time, ..server }))));

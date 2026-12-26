@@ -74,7 +74,8 @@ impl Line {
         let step = 1.0 / (1.0 + (self.behind / f64::from(RATE) * 2.0).clamp(-STRETCH, STRETCH));
         for &frame in piece {
             self.curve.rotate_left(1);
-            self.curve[3] = frame;
+            // One that is no number would stay in the filters, and nothing would be heard any more.
+            self.curve[3] = frame.map(|v| if v.is_finite() { v } else { 0.0 });
             while self.along < 1.0 {
                 self.waiting.push_back(between(&self.curve, self.along as f32));
                 self.along += step;

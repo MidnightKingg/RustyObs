@@ -520,6 +520,13 @@ pub fn wide_button(ui: &mut Ui, width: f32, text: &str, fill: Option<Color32>) -
     response
 }
 
+/// What is typed there does not stay in memory to be undone, once the user is elsewhere.
+pub fn forget(ui: &Ui, typed: &Response) {
+    if !typed.has_focus() {
+        ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(typed.id));
+    }
+}
+
 /// A switch.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());

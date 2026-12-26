@@ -224,6 +224,9 @@ fn draw_meter(painter: &egui::Painter, room: Rect, meter: Meter, muted: bool, up
 /// The numbers beside a meter.
 fn scale(painter: &egui::Painter, room: Rect, upright: bool) {
     let long = if upright { room.height() } else { room.width() };
+    if long < 24.0 {
+        return;
+    }
     let every = if long < 110.0 { 20 } else if long < 190.0 { 10 } else { 5 };
     for db in (0..=60).step_by(every) {
         let at = along(room, upright, -(db as f32), 0.0);

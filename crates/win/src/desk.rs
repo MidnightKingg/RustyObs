@@ -1,16 +1,19 @@
 //! What there is to capture: the displays and the windows.
 
 use rusty_core::project::Size;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use crate::{narrow, wide};
 
@@ -203,6 +206,34 @@ pub fn hide_from_capture(handle: isize, hide: bool) {
     _ = unsafe { SetWindowDisplayAffinity(HWND(handle as _), if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
 }
 
+/// Puts a secret where the user can paste it from. Windows neither keeps it in its history nor sends it to other
+/// computers of the user, and programs that follow what is copied are asked not to look.
+pub fn copy_secret(text: &str) {
+    let put = |format: u32, bytes: &[u8]| unsafe {
+        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return };
+        let there = GlobalLock(memory).cast::<u8>();
+        if !there.is_null() {
+            there.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            _ = GlobalUnlock(memory);
+        }
+        // Windows owns it from here on, unless it does not want it.
+        if SetClipboardData(format, Some(HANDLE(memory.0))).is_err() {
+            _ = GlobalFree(Some(memory));
+        }
+    };
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        _ = EmptyClipboard();
+        for keep_out in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+            put(RegisterClipboardFormatW(keep_out), &0u32.to_le_bytes());
+        }
+        put(u32::from(CF_UNICODETEXT.0), &wide(text).iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>());
+        _ = CloseClipboard();
+    }
+}
+
 /// Whether this is the first RustyObs with this `name`; it is until it ends.
 pub fn only_one(name: &str) -> bool {
     let Ok(first) = (unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }) else { return false };
@@ -260,6 +291,29 @@ mod tests {
         let apps = [window(4, "ApplicationFrameHost.exe", "Mail"), window(5, "ApplicationFrameHost.exe", "Calculator")];
         assert_eq!(find_window(&apps, "ApplicationFrameHost.exe", "Calculator"), Some(5));
         assert_eq!(find_window(&apps[..1], "ApplicationFrameHost.exe", "Calculator"), None, "mail is nobody's business");
+    }
+
+    /// Only alone: it gives this program a place of its own first, so that the user's clipboard stays as it is.
+    #[test]
+    #[ignore = "only alone"]
+    fn a_copied_password_can_be_pasted_and_asks_not_to_be_kept() {
+        use windows::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, SetProcessWindowStation, SetThreadDesktop};
+        let all = 0x1000_0000;
+        unsafe {
+            let station = CreateWindowStationW(None, 0, all, None).unwrap();
+            SetProcessWindowStation(station).unwrap();
+            let desktop = CreateDesktopW(w!("RustyObs test"), None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+            copy_secret("pass wörd");
+            for asks in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+                IsClipboardFormatAvailable(RegisterClipboardFormatW(asks)).unwrap();
+            }
+            OpenClipboard(None).unwrap();
+            let there = GetClipboardData(CF_UNICODETEXT.0.into()).unwrap();
+            let text = PCWSTR(GlobalLock(windows::Win32::Foundation::HGLOBAL(there.0)).cast()).to_string().unwrap();
+            assert_eq!(text, "pass wörd");
+        }
     }
 
     #[test]

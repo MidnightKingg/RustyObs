@@ -226,6 +226,10 @@ impl Shared {
             }
             "BroadcastCustomEvent" => {
                 let what = data.get("eventData").filter(|d| d.is_object()).ok_or((code::MISSING, "eventData is missing.".to_owned()))?;
+                // Each program that is connected gets it.
+                if what.to_string().len() > 64 << 10 {
+                    return Err((code::OUT_OF_RANGE, "eventData is too long.".to_owned()));
+                }
                 self.tell("CustomEvent", group::GENERAL, &json!({ "eventData": what }));
                 return Ok(Value::Null);
             }
@@ -385,11 +389,28 @@ fn serve(shared: &Arc<Shared>, socket: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// A program that has not said the password yet gets no more time by saying something else.
+struct Knocking<'a> {
+    socket: TcpStream,
+    session: &'a Session,
+    until: Instant,
+}
+
+impl Read for Knocking<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if !self.session.known.load(Ordering::Relaxed) {
+            let left = self.until.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?;
+            self.socket.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        }
+        self.socket.read(bytes)
+    }
+}
+
 fn talk(shared: &Shared, session: &Session, socket: TcpStream) {
     let riddle = base64(&random());
     session.tell(0, &json!({ "obsStudioVersion": VERSION.0, "obsWebSocketVersion": VERSION.1, "rpcVersion": 1, "authentication": { "challenge": riddle, "salt": shared.salt } }));
     let waits = socket.try_clone();
-    let mut ear = Ear::new(io::BufReader::new(socket), LARGEST);
+    let mut ear = Ear::new(io::BufReader::new(Knocking { socket, session, until: Instant::now() + PATIENCE }), LARGEST);
     while let Ok(heard) = ear.hear() {
         let message = match heard {
             Heard::Text(bytes) if !session.packed => serde_json::from_slice::<Value>(&bytes).ok(),
@@ -433,6 +454,25 @@ fn talk(shared: &Shared, session: &Session, socket: TcpStream) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn who_does_not_say_the_password_gets_no_more_time_by_talking() {
+        let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut deck = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let socket = door.accept().unwrap().0;
+        let session = Session { out: sync_channel(1).0, takes: 0.into(), known: false.into(), packed: false, socket: socket.try_clone().unwrap(), count: Default::default() };
+        let mut ear = Knocking { socket, session: &session, until: Instant::now() + Duration::from_millis(300) };
+        let talks = thread::spawn(move || while deck.write_all(&[0]).is_ok() { thread::sleep(Duration::from_millis(20)) });
+        let begun = Instant::now();
+        while ear.read(&mut [0; 9]).is_ok_and(|n| n > 0) {}
+        assert!((250..600).contains(&begun.elapsed().as_millis()), "{:?}", begun.elapsed());
+        // Let in, it can take as long as it wants.
+        session.known.store(true, Ordering::Relaxed);
+        ear.socket.set_read_timeout(None).unwrap();
+        assert!((0..20).all(|_| ear.read(&mut [0]).is_ok_and(|n| n > 0)));
+        ear.socket.shutdown(Shutdown::Both).unwrap();
+        talks.join().unwrap();
+    }
 
     /// A program that controls.
     pub struct Deck {

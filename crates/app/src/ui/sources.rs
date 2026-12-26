@@ -3,6 +3,7 @@
 use egui::{CornerRadius, Rect, Response, RichText, Sense, Ui, pos2, vec2};
 use rusty_core::project::{Id, Layer, Source};
 
+use super::dialogs::Sure;
 use super::docks::{hint, with_tools};
 use super::menus::Order;
 use super::{Desk, Named, context_menu};
@@ -83,7 +84,7 @@ impl Desk {
             let settings = there && !self.project.input(input).is_some_and(|i| i.source.has_layers());
             let button = |ui: &mut Ui, can: bool, icon: Icon, tip: &str| ui.add_enabled_ui(can, |ui| look::icon_button(ui, icon, tip)).inner.clicked();
             if button(ui, there && !locked, Icon::Remove, "Remove Source") {
-                self.remove_chosen();
+                self.dialogs.sure = Some(Sure::RemoveSources);
             }
             if button(ui, settings, Icon::Settings, "Source Properties") {
                 self.open_properties(input);

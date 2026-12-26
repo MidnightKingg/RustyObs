@@ -104,6 +104,25 @@ impl Pretend {
     }
 }
 
+#[test]
+fn logins_that_cannot_be_read_for_a_moment_are_not_lost() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (web, file) = (Arc::new(Pretend::default()), file("held"));
+    Pretend::log_in(&Accounts::open(file.clone(), web.clone(), &mut Vec::new()), Platform::Kick, "7", "Ann");
+    // As while it is backed up.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let mut trouble = Vec::new();
+    let accounts = Accounts::open(file.clone(), web.clone(), &mut trouble);
+    assert!(trouble.len() == 1 && trouble[0].contains("still there") && accounts.name(Platform::Kick).is_none(), "{trouble:?}");
+    assert!(accounts.change(|kept| kept.accounts.clear()).is_err());
+    drop(held);
+    // The next change begins with what is in the file.
+    Pretend::log_in(&accounts, Platform::Twitch, "8", "Bob");
+    let again = Accounts::open(file.clone(), web, &mut Vec::new());
+    assert_eq!([Platform::Kick, Platform::Twitch].map(|p| again.name(p).unwrap().0), ["Ann", "Bob"]);
+    std::fs::remove_file(file).unwrap();
+}
+
 fn file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rustyobs-accounts-{name}-{}.dat", std::process::id()))
 }
@@ -257,17 +276,17 @@ fn twitch_gets_the_stream_at_the_nearest_server() {
     Pretend::log_in(&accounts, Platform::Twitch, "42", "streamer");
     web.answer("GET https://api.twitch.tv/helix/streams/key?broadcaster_id=42", 200, json!({ "data": [{ "stream_key": "live_1" }] }));
     let ingest = |name: &str, host: &str| json!({ "name": name, "url_template_secure": format!("rtmps://{host}/app/{{stream_key}}") });
-    web.answer("GET https://ingest.twitch.tv/ingests", 200, json!({ "ingests": [ingest("Default", "all.live-video.net"), ingest("Far", "far.live-video.net"), ingest("Near", "near.live-video.net"), ingest("Gone", "gone.live-video.net"), ingest("Evil", "live-video.net.evil.example")] }));
-    for (host, time) in [("all.live-video.net", 22), ("far.live-video.net", 90), ("near.live-video.net", 12), ("live-video.net.evil.example", 1)] {
+    web.answer("GET https://ingest.twitch.tv/ingests", 200, json!({ "ingests": [ingest("Default", "ingest.global-contribute.live-video.net"), ingest("Far", "far.contribute.live-video.net"), ingest("Near", "near.contribute.live-video.net"), ingest("Gone", "gone.contribute.live-video.net"), ingest("Evil", "rented.global-contribute.live-video.net")] }));
+    for (host, time) in [("ingest.global-contribute.live-video.net", 22), ("far.contribute.live-video.net", 90), ("near.contribute.live-video.net", 12), ("rented.global-contribute.live-video.net", 1)] {
         web.near.lock().unwrap().insert(host.into(), Duration::from_millis(time));
     }
     let (address, key) = accounts.door(&to(Platform::Twitch)).unwrap().open().unwrap();
-    assert_eq!((address.host.as_str(), address.encrypted, address.app.as_str(), key.as_str()), ("near.live-video.net", true, "app", "live_1"));
+    assert_eq!((address.host.as_str(), address.encrypted, address.app.as_str(), key.as_str()), ("near.contribute.live-video.net", true, "app", "live_1"));
     let names: Vec<String> = accounts.servers().into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["Near", "Default", "Far"]);
     // A server that the user chose is what they want.
-    let own = Destination { server: "rtmps://far.live-video.net/app".into(), ..to(Platform::Twitch) };
-    assert_eq!(accounts.door(&own).unwrap().open().unwrap().0.host, "far.live-video.net");
+    let own = Destination { server: "rtmps://far.contribute.live-video.net/app".into(), ..to(Platform::Twitch) };
+    assert_eq!(accounts.door(&own).unwrap().open().unwrap().0.host, "far.contribute.live-video.net");
     // With a key of the user's own, only the server is looked for.
     let by_key = Destination { account: false, sealed: secret::seal("own").unwrap(), ..to(Platform::Twitch) };
     assert_eq!(accounts.door(&by_key).unwrap().open().unwrap().1, "own");

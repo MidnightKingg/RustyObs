@@ -322,17 +322,9 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
         return told(About::Unknown, format!("the service {kind} that OBS streams to"));
     }
     let address = Address::parse(server);
-    let host = address.as_ref().map_or("", |a| a.host.as_str());
-    let kick = Address::parse(Platform::Kick.server()).is_some_and(|a| a.host == host);
-    let platform = if name.starts_with("Twitch") || host.ends_with(".twitch.tv") || host.ends_with(".contribute.live-video.net") || host == "ingest.global-contribute.live-video.net" {
-        Platform::Twitch
-    } else if name.starts_with("YouTube") || host.ends_with(".youtube.com") {
-        Platform::YouTube
-    } else if name.starts_with("Kick") || kick {
-        Platform::Kick
-    } else {
-        Platform::Other
-    };
+    // The name alone says nothing if the server is another.
+    let is = |p: &Platform| address.as_ref().map_or(name.starts_with(p.name()), |a| p.owns(&a.host));
+    let platform = Platform::ALL.into_iter().find(is).unwrap_or(Platform::Other);
     settings.add_destination(platform);
     let Some(new) = settings.destinations.last_mut() else { return };
     // As it was in OBS, and not as RustyObs would choose it.
@@ -540,11 +532,12 @@ mod tests {
             ("", "rtmps://fa723fc1b171.global-contribute.live-video.net/app", Platform::Kick, true),
             ("", "rtmp://live-fra.twitch.tv/app", Platform::Twitch, false),
             ("Trovo", "rtmp://livepush.trovo.live/live/", Platform::Other, true),
+            ("Twitch", "rtmps://live.example.com/app", Platform::Other, true),
         ] {
             let (new, notes) = to(&service(json!({ "service": service_name, "server": server, "key": "k" })));
             let new = new.unwrap();
             assert_eq!((new.platform, new.server.as_str()), (platform, if kept { server } else { "" }), "{server}");
-            assert_eq!(notes.len(), usize::from(platform == Platform::Other), "{notes:?}");
+            assert_eq!(notes.len(), usize::from(platform == Platform::Other && server.starts_with("rtmp:")), "{notes:?}");
         }
         let (none, notes) = to(&json!({ "type": "whip_custom", "settings": { "bearer_token": "whip_secret" } }).to_string());
         assert!(none.is_none() && notes[&About::Unknown].len() == 1 && !format!("{notes:?}").contains("whip_secret"));

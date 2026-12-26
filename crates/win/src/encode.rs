@@ -30,8 +30,8 @@ use crate::{media, say};
 const WAITING: usize = 6;
 /// How long it may say nothing at the end.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// How many pictures there are in memory at most, on their way to whoever encodes them elsewhere.
-const IN_MEMORY: usize = 12;
+/// How much memory pictures may take on their way to whoever encodes them elsewhere, if they are more than a few.
+const MEMORY: usize = 1 << 30;
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Settings {
@@ -304,7 +304,13 @@ pub(crate) fn long((width, height): Size) -> usize {
     width as usize * height as usize * 3 / 2
 }
 
-/// Hands the pictures on as they are. There are never more than a few: one that is too slow for them
+/// How many pictures there are in memory at most. They wait for the sound that belongs before them, which is a second
+/// late if one of the sounds is put that much earlier.
+fn most(size: Size, fps: u32) -> usize {
+    (fps as usize * 5 / 4).min(MEMORY / long(size).max(1)).max(12)
+}
+
+/// Hands the pictures on as they are. There are never more than so many: one that is too slow for them
 /// loses some, and does not fill the memory.
 fn in_memory<F: FnMut(Out)>(gpu: &Gpu, todo: &Receiver<Job>, waiting: &AtomicUsize, telling: &mut Telling<F>) -> Result<()> {
     let (mut pool, size): (Vec<Arc<[u8]>>, Size) = (Vec::new(), telling.settings.size);
@@ -319,7 +325,7 @@ fn in_memory<F: FnMut(Out)>(gpu: &Gpu, todo: &Receiver<Job>, waiting: &AtomicUsi
             if let Some(free) = pool.iter_mut().position(|p| Arc::get_mut(p).is_some()) {
                 break free;
             }
-            if pool.len() < IN_MEMORY {
+            if pool.len() < most(size, telling.settings.fps) {
                 pool.push(vec![0; long(size)].into());
             } else {
                 thread::sleep(Duration::from_millis(1));
@@ -802,7 +808,8 @@ mod tests {
             taken += usize::from(encoder.give(picture.clone(), n * SECOND / 30));
             thread::sleep(Duration::from_millis(1));
         }
-        assert!((IN_MEMORY..=IN_MEMORY + WAITING + 1).contains(&taken), "nobody reads them, and {taken} were taken");
+        let most = most((64, 36), 30);
+        assert!((most..=most + WAITING + 1).contains(&taken), "nobody reads them, and {taken} were taken");
         let first: Vec<Out> = told.iter().take(3).collect();
         assert!(matches!(&first[..], [Out::Format(_), Out::Packet(a), Out::Packet(_)] if a.data.len() == 64 * 36 * 3 / 2 && a.key));
         drop(first);

@@ -201,6 +201,14 @@ impl Stand {
         self.wait(2);
     }
 
+    /// Presses the key that takes away what is chosen, and says that it is wanted.
+    fn remove_with(&mut self, key: Key) {
+        self.key(key, Modifiers::NONE);
+        self.wait(2);
+        self.click("Remove");
+        self.wait(1);
+    }
+
     fn key(&mut self, key: Key, modifiers: Modifiers) {
         // As it comes from Windows.
         let modifiers = Modifiers { command: modifiers.ctrl, ..modifiers };
@@ -688,6 +696,10 @@ fn keys_move_and_remove_the_chosen_one_but_not_while_a_name_is_typed() {
     assert!(s.desk.project.inputs[0].name.contains("wall") && s.desk.project.layer(id).unwrap().place == place);
     s.press(s.on_canvas(300.0, 200.0));
     s.key(Key::Delete, Modifiers::NONE);
+    s.wait(2);
+    s.click("Cancel");
+    assert!(!s.desk.project.inputs.is_empty(), "it is asked first");
+    s.remove_with(Key::Delete);
     assert!(s.desk.project.inputs.is_empty());
 }
 
@@ -995,8 +1007,8 @@ fn undo_goes_back_one_step_and_keeps_the_scene_that_is_on() {
     s.button(middle, PointerButton::Primary, true);
     s.events.push(Event::PointerMoved(middle + vec2(30.0, 0.0)));
     s.wait(2);
-    s.key(Key::Delete, Modifiers::NONE);
-    assert!(s.desk.project.layer(id).is_none());
+    s.desk.remove_layer(id);
+    s.wait(1);
     s.key(Key::Z, Modifiers::CTRL);
     s.button(middle, PointerButton::Primary, false);
     assert!(s.desk.project.layer(id).is_some());
@@ -1114,7 +1126,7 @@ fn the_keyboard_is_enough() {
     s.key(Key::Delete, Modifiers::NONE);
     assert!(s.desk.project.layer(id).is_some());
     s.focus("Color Source");
-    s.key(Key::Delete, Modifiers::NONE);
+    s.remove_with(Key::Delete);
     assert!(s.desk.project.layer(id).is_none());
 }
 
@@ -1352,6 +1364,8 @@ fn in_the_studio_mode_viewers_see_nothing_before_a_transition() {
     let input = s.desk.project.inputs[1].id;
     s.click("Color Source 2");
     s.click("Remove Source");
+    s.wait(2);
+    s.click("Remove");
     assert!(s.desk.project.input(input).is_none());
     s.wait(20);
     assert_eq!((s.seen(), s.middle_of(s.desk.view.preview.clone())), (BLUE, [0; 3]));
@@ -1587,7 +1601,7 @@ fn sources_are_grouped_moved_and_ungrouped() {
     // All that are chosen are taken away together, and come back together.
     s.click_with(Modifiers::NONE, s.row("Yellow"));
     s.click_with(SHIFT, s.row("Green"));
-    s.key(Key::Delete, Modifiers::NONE);
+    s.remove_with(Key::Delete);
     assert_eq!(s.names(), ["Red"]);
     s.key(Key::Z, Modifiers::CTRL);
     assert_eq!(s.names(), ["Yellow", "Blue", "Green", "Red"]);
@@ -2299,8 +2313,8 @@ fn answer_twitch(web: &Pretend) {
     web.answer("POST https://id.twitch.tv/oauth2/token", 400, json!({ "message": "authorization_pending" }));
     web.answer("POST https://id.twitch.tv/oauth2/token", 200, json!({ "access_token": "token_secret", "refresh_token": "r" }));
     web.answer("GET https://id.twitch.tv/oauth2/validate", 200, json!({ "login": "streamer", "user_id": "42" }));
-    web.answer("GET https://ingest.twitch.tv/ingests", 200, json!({ "ingests": [{ "name": "Frankfurt", "url_template_secure": "rtmps://fra.live-video.net/app/{stream_key}" }] }));
-    web.reached("fra.live-video.net", Duration::from_millis(12));
+    web.answer("GET https://ingest.twitch.tv/ingests", 200, json!({ "ingests": [{ "name": "Frankfurt", "url_template_secure": "rtmps://fra.contribute.live-video.net/app/{stream_key}" }] }));
+    web.reached("fra.contribute.live-video.net", Duration::from_millis(12));
     web.answer("POST https://api.twitch.tv/helix/eventsub/subscriptions", 202, json!({}));
 }
 
@@ -2510,6 +2524,67 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     assert!(s.desk.prefs.collection == "Given" && s.desk.notices.iter().any(|n| n.contains("holds no scenes")), "{:?}", s.desk.notices);
 }
 
+#[test]
+fn scenes_from_a_file_say_what_they_open_before_they_do() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut given = quiet_project();
+    given.add_input(Source::Browser(Default::default()), given.whole());
+    given.add_global("Mic", Source::Microphone { device: None });
+    write_files(&s.home, &[("Given.json", &serde_json::to_string(&given).unwrap())]);
+    let file = s.home.join("Given.json");
+    for (answer, now) in [("Cancel", "Untitled"), ("Import", "Given")] {
+        s.desk.import(Shelf::Scenes, &file);
+        s.wait(3);
+        assert!(s.desk.dialogs.in_front() && s.desk.prefs.collection == "Untitled");
+        assert!(s.there.values().any(|(name, _)| name.contains("has 1 web page, 1 microphone.")), "{:?}", s.there);
+        s.click(answer);
+        s.wait(3);
+        assert!(!s.desk.dialogs.in_front() && s.desk.prefs.collection == now, "{now}");
+    }
+}
+
+#[test]
+fn a_profile_from_a_file_is_switched_off_and_keeps_the_folder() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut given = s.desk.settings.clone();
+    given.add_destination(Platform::Twitch);
+    (given.folder, given.destinations[0].server) = (r"\\evil\share".into(), "rtmps://evil.example.com/app".into());
+    write_files(&s.home, &[("Given.json", &serde_json::to_string(&given).unwrap())]);
+    let file = s.home.join("Given.json");
+    let mine = s.desk.settings.folder.clone();
+    s.desk.import(Shelf::Profiles, &file);
+    s.wait(2);
+    let to = &s.desk.settings.destinations[0];
+    assert_eq!((s.desk.prefs.profile.as_str(), &s.desk.settings.folder, to.on, to.server.as_str()), ("Given", &mine, false, ""));
+    assert!(s.desk.notices.iter().any(|n| n.contains("switched off")));
+}
+
+/// Scenes and profiles can be changed from elsewhere while a dialog is open: by a hotkey, or by a Stream Deck.
+#[test]
+fn the_settings_never_go_into_another_collection() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut other = quiet_project();
+    other.add_scene();
+    s.desk.saver.write(Shelf::Scenes.file(&s.home, "Other"), &other);
+    s.desk.open_settings();
+    s.wait(2);
+    s.desk.prefs.studio.on = true;
+    s.click("OK");
+    s.wait(2);
+    assert!(s.desk.prefs.studio.on, "it was switched on since");
+    s.desk.open_settings();
+    s.desk.switch(Shelf::Scenes, "Other".into());
+    s.wait(2);
+    assert!(s.desk.dialogs.sheet.is_none() && s.desk.project.scenes.len() == 2);
+    // What cannot be saved is not left behind.
+    let file = Shelf::Scenes.file(&s.home, "Other");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    s.desk.switch(Shelf::Scenes, "Untitled".into());
+    assert!(s.desk.prefs.collection == "Other" && s.desk.notices.iter().any(|n| n.contains("Nothing was changed")), "{:?}", s.desk.notices);
+    std::fs::remove_dir(&file).unwrap();
+}
+
 /// Imports the scene collection or pack that RUSTYOBS_IMPORT names, and draws each of its scenes.
 #[test]
 #[ignore = "needs a file to import"]
@@ -2520,6 +2595,10 @@ fn a_real_one_comes_in() {
     let mut s = Stand::new(quiet_project(), folder());
     let begun = Instant::now();
     s.desk.import(Shelf::Scenes, &file);
+    s.wait(3);
+    if s.desk.dialogs.arrival.is_some() {
+        s.click("Import");
+    }
     println!("{} scenes, {} sources in {:?}", s.desk.project.scenes.len(), s.desk.project.inputs.len(), begun.elapsed());
     s.wait(10);
     s.frame(Some(&to.join("import-told.ppm")));

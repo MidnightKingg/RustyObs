@@ -17,6 +17,7 @@ pub mod keys;
 mod media;
 pub mod page;
 pub mod player;
+pub mod power;
 pub mod secret;
 pub mod show;
 pub mod sound;

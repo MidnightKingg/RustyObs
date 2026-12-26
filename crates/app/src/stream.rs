@@ -14,7 +14,7 @@ use rusty_core::rtmp::{Address, Kind, Publisher};
 use rusty_core::{Codec, flv};
 use rusty_win::encode::Settings;
 
-use crate::feed::{Cue, Item, millis, since};
+use crate::feed::{Cue, Feed, Item, millis, since};
 use crate::reel::{Kit, Phase, Told, tell};
 
 /// How long a platform may take to answer or to take what it is sent.
@@ -90,7 +90,7 @@ impl Broadcast {
                 if stop.load(Ordering::Relaxed) { Err(String::new()) } else { kit.reel(&goal.encoding, 1 << goal.track) }
             });
             match ready {
-                Ok((_reel, items)) => Sender { items, goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
+                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
                 Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why).filter(|why| !why.is_empty()))),
             }
             door.iter().for_each(|door| door.close());
@@ -206,6 +206,8 @@ fn seal(host: &str, wire: Wire) -> io::Result<native_tls::TlsStream<Wire>> {
 /// What goes to one platform.
 struct Sender {
     items: Receiver<Item>,
+    /// Where they come from. It goes on for as long as the stream does.
+    feed: Arc<Feed>,
     goal: Goal,
     status: Told,
     stop: Arc<AtomicBool>,
@@ -244,8 +246,13 @@ impl Sender {
         let trouble = loop {
             let end = match self.connect() {
                 Ok(publisher) => {
-                    (pause, was_live) = (Duration::from_secs(1), true);
+                    was_live = true;
+                    let begun = Instant::now();
                     let end = self.publish(publisher);
+                    // One that takes a stream and ends it at once is not asked every second.
+                    if begun.elapsed() > LONGEST {
+                        pause = Duration::from_secs(1);
+                    }
                     asked = Instant::now();
                     end
                 }
@@ -278,6 +285,15 @@ impl Sender {
 
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Nothing more comes. If nobody wanted that, too much had waited for too long, and it listens anew.
+    fn over(&mut self) -> Result<(), End> {
+        if self.stopped() || self.leave.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.items = self.feed.listen(1 << self.goal.track);
+        Err(End::Lost(io::Error::new(ErrorKind::TimedOut, "the connection is too slow")))
     }
 
     /// What went wrong, without the key: some servers repeat it.
@@ -343,7 +359,8 @@ impl Sender {
             match self.receive(Duration::from_millis(50)) {
                 Ok(item) => _ = self.cue.next(item).map_err(End::Failed)?,
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(End::Over),
+                Err(RecvTimeoutError::Disconnected) if self.over().is_ok() => return Err(End::Over),
+                Err(RecvTimeoutError::Disconnected) => {}
             }
         }
         Ok(())
@@ -373,7 +390,7 @@ impl Sender {
             let mut next = match self.receive(Duration::from_millis(20)) {
                 Ok(item) => Some(item),
                 Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => return self.over(),
             };
             while let Some(item) = next {
                 for (track, p) in self.cue.next(item).map_err(End::Failed)? {
@@ -472,11 +489,11 @@ mod tests {
     }
 
     /// A sender to a server at this computer, that does with the connection what `server` says.
-    fn sender(feed: &Feed, key: &str, server: impl FnOnce(TcpStream) + Send + 'static) -> Sender {
+    fn sender(feed: &Arc<Feed>, key: &str, server: impl FnOnce(TcpStream) + Send + 'static) -> Sender {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(1), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
+        Sender { items: feed.listen(1), feed: feed.clone(), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
     }
 
     fn greet(client: &mut TcpStream) {
@@ -486,22 +503,49 @@ mod tests {
         client.read_exact(&mut greeting[1..]).unwrap();
     }
 
+    /// All answers at once: it does not look at what is asked.
+    fn agree(client: &mut TcpStream) {
+        use rusty_core::amf::{Value, write_all};
+        let ok = |n: f64| vec![Value::text("_result"), Value::Number(n), Value::Null, Value::Number(1.0)];
+        let start = Value::Object(vec![("code".into(), Value::text("NetStream.Publish.Start"))]);
+        for values in [ok(1.0), ok(4.0), vec![Value::text("onStatus"), Value::Number(0.0), Value::Null, start]] {
+            let body = write_all(&values);
+            client.write_all(&[&[3, 0, 0, 0, 0, 0, body.len() as u8, 20, 0, 0, 0, 0], &body[..]].concat()).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_that_fell_too_far_behind_tries_again_and_says_so() {
+        let feed = Arc::new(Feed::default());
+        let sender = sender(&feed, "key", |mut client| {
+            greet(&mut client);
+            agree(&mut client);
+            _ = client.read_to_end(&mut Vec::new());
+        });
+        // More than waits for anyone.
+        (0..10_000).for_each(|n| feed.sound(0, &rusty_core::Packet { data: [].into(), time: n, key: true }));
+        let (status, stop) = (sender.status.clone(), sender.stop.clone());
+        let worker = thread::spawn(move || sender.run());
+        let until = Instant::now() + Duration::from_secs(5);
+        while status.lock().unwrap().phase != Phase::Again && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let told = status.lock().unwrap().clone();
+        assert_eq!((told.phase, told.trouble.as_deref()), (Phase::Again, Some("the connection is too slow")));
+        assert!(feed.wants(0), "it listens again");
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+    }
+
     #[test]
     fn a_platform_that_is_too_slow_misses_pictures_instead_of_filling_the_memory() {
-        use rusty_core::amf::{Value, write_all};
         use rusty_core::{AudioFormat, Packet, VideoFormat};
-        let feed = Feed::default();
+        let feed = Arc::new(Feed::default());
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
         feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
         let sender = sender(&feed, "key", |mut client| {
             greet(&mut client);
-            // All answers at once: it does not look at what is asked.
-            let ok = |n: f64| vec![Value::text("_result"), Value::Number(n), Value::Null, Value::Number(1.0)];
-            let start = Value::Object(vec![("code".into(), Value::text("NetStream.Publish.Start"))]);
-            for values in [ok(1.0), ok(4.0), vec![Value::text("onStatus"), Value::Number(0.0), Value::Null, start]] {
-                let body = write_all(&values);
-                client.write_all(&[&[3, 0, 0, 0, 0, 0, body.len() as u8, 20, 0, 0, 0, 0], &body[..]].concat()).unwrap();
-            }
+            agree(&mut client);
             // About 1 MB a second.
             while client.read(&mut [0; 10_000]).is_ok_and(|n| n > 0) {
                 thread::sleep(Duration::from_millis(10));
@@ -523,7 +567,7 @@ mod tests {
 
     #[test]
     fn one_that_is_ended_while_it_connects_does_not_go_live() {
-        let feed = Feed::default();
+        let feed = Arc::new(Feed::default());
         let (tell, told) = std::sync::mpsc::channel();
         let sender = sender(&feed, "key", move |mut client| {
             greet(&mut client);
@@ -544,7 +588,7 @@ mod tests {
 
     #[test]
     fn with_a_delay_everything_comes_later_and_all_of_it() {
-        let feed = Feed::default();
+        let feed = Arc::new(Feed::default());
         let mut sender = sender(&feed, "key", |_| {});
         sender.goal.delay = Duration::from_millis(300);
         let begun = Instant::now();
@@ -562,7 +606,7 @@ mod tests {
 
     #[test]
     fn a_key_is_not_shown_even_if_a_server_repeats_a_part_of_it() {
-        let sender = sender(&Feed::default(), "live_1_secret?bandwidthtest=true", |_| {});
+        let sender = sender(&Arc::default(), "live_1_secret?bandwidthtest=true", |_| {});
         for said in ["live_1_secret?bandwidthtest=true", "live_1_secret"] {
             assert_eq!(sender.say(&io::Error::other(format!("{said} is not allowed"))), "••• is not allowed");
         }

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use rusty_win::encode::{Encoder, Out, Settings};
 use rusty_win::gpu::Gpu;
+use rusty_win::power::Awake;
 use rusty_win::say;
 
 use crate::feed::{Feed, Item};
@@ -32,8 +33,10 @@ pub struct Reel {
     kit: Kit,
     id: u64,
     settings: Settings,
-    feed: Arc<Feed>,
+    pub feed: Arc<Feed>,
     pub lost: Arc<AtomicU64>,
+    /// Nobody touches the mouse for hours in a long stream.
+    _awake: Awake,
 }
 
 impl Kit {
@@ -77,7 +80,7 @@ impl Reel {
         feed.wait_for_audio(tracks);
         let every = i64::from(kit.stage.fps() / settings.fps).max(1);
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
-        Ok((Self { kit, id, settings, feed, lost }, items))
+        Ok((Self { kit, id, settings, feed, lost, _awake: Awake::new("RustyObs streams or records") }, items))
     }
 
     /// The next picture is one that needs no other, if the encoder can do that.
