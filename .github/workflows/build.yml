@@ -30,6 +30,9 @@ jobs:
       - run: cargo test --locked -p rusty-core -p rusty-camera
       - run: build.bat
         shell: cmd
+      # Windows Server comes without what every other Windows has for sound and video.
+      - run: Install-WindowsFeature Server-Media-Foundation
+        shell: pwsh
       - name: Install it, start it, and remove it again
         shell: pwsh
         run: ./tools/try-setup.ps1 (Get-Item target/release/RustyObs-*-Setup.exe)

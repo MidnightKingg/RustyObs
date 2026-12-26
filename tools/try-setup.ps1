@@ -26,6 +26,7 @@ foreach ($i in 1..60) {
     $program.Refresh()
     if ($program.HasExited -or $program.MainWindowHandle -ne 0) { break }
 }
+if ($program.HasExited) { 'it ended with 0x{0:X8}' -f $program.ExitCode } else { "its window is '$($program.MainWindowTitle)'" }
 Expect (-not $program.HasExited -and $program.MainWindowTitle -eq 'RustyObs') 'the program shows its window'
 Expect ((Run $Setup) -ne 0) 'an open program is not replaced'
 Expect ((Run "$folder\uninstall.exe") -eq 0 -and (Test-Path "$folder\rustyobs.exe")) 'nor removed'
