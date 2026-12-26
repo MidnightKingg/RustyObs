@@ -223,7 +223,7 @@ mod tests {
             let home = Home::new(how);
             let ended = std::process::Command::new(&me).args(["--exact", "log::tests::a_crash_leaves_a_report"]).env(HOW, format!("{how}|{}", home.0.display())).output().unwrap();
             assert!(!ended.status.success());
-            let report = fs::read_to_string(files(&home.0.join("Crashes")).pop().unwrap_or_else(|| panic!("no report: {how}"))).unwrap();
+            let report = fs::read_to_string(files(&home.0.join("Crashes")).pop().unwrap_or_else(|| panic!("no report: {how}, {ended:?}"))).unwrap();
             assert!(report.contains(what) && report.contains(&format!("{}+0x", me.file_name().unwrap().to_string_lossy())) && report.ends_with("  a stream begins\n"), "{report}");
             report
         };

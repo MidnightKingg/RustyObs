@@ -32,7 +32,7 @@ pub fn watch(tell: impl Fn(&str, &str, &[String]) + Send + Sync + 'static) {
         let mut words = bytes.as_chunks::<WORD>().0.iter().map(|word| usize::from_ne_bytes(*word));
         let mut next = || words.next().unwrap_or_default();
         let what = match (next() as c_int, next() == 1) {
-            (libc::SIGSEGV, true) => "a stack is full".into(),
+            (libc::SIGSEGV | libc::SIGBUS, true) => "a stack is full".into(),
             (libc::SIGSEGV | libc::SIGBUS, _) => "it used memory that is not its own".into(),
             (libc::SIGILL, _) => "this processor does not know an instruction".into(),
             (libc::SIGABRT | libc::SIGTRAP, _) => "a part of it found an error and ended it".into(),

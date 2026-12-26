@@ -92,11 +92,12 @@ mod tests {
             let block: Vec<Frame> = (0..480u32).map(|n| [((block * 480 + n).wrapping_mul(2_654_435_761) as f32 / u32::MAX as f32 - 0.5) * 0.5; 2]).collect();
             packets.extend(aac.encode(&block).unwrap());
         }
-        while packets.len() < 43 && begun.elapsed() < Duration::from_secs(10) {
+        // FFmpeg keeps the last ones until more comes: how many depends on its version.
+        while packets.len() < 42 && begun.elapsed() < Duration::from_secs(10) {
             packets.extend(aac.encode(&[]).unwrap());
             thread::sleep(Duration::from_millis(5));
         }
-        assert!((43..=47).contains(&packets.len()), "{}", packets.len());
+        assert!((42..=47).contains(&packets.len()), "{}", packets.len());
         assert!(packets[0].time == 0 && packets.windows(2).all(|p| p[1].time - p[0].time == 1024));
         let bytes: usize = packets.iter().map(|p| p.data.len()).sum();
         assert!((16_000..24_000).contains(&bytes), "{bytes}");

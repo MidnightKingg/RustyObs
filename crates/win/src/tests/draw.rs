@@ -8,7 +8,13 @@ fn a_weight_with_a_name_of_its_own_is_found() {
     let wide = |font: &str, bold: bool| text_size(&Text { text: "Wide letters".into(), font: font.into(), bold, ..Text::default() }).unwrap().0;
     // Their own tables give 2048 units to a letter of Arial, and 1854 and 434 above and below its line; for DejaVu Sans
     // these are 2048, 1901 and 483.
-    let (usual, heavier, (known, part)) = if cfg!(windows) { ("Segoe UI", ["Segoe UI Semibold", "Segoe UI Black"], ("Arial", 2288.0)) } else { ("sans-serif", ["Noto Sans Bold"; 2], ("DejaVu Sans", 2384.0)) };
+    let (usual, heavier, (known, part)) = if cfg!(windows) {
+        ("Segoe UI", ["Segoe UI Semibold", "Segoe UI Black"], ("Arial", 2288.0))
+    } else if cfg!(target_os = "macos") {
+        ("sans-serif", ["Helvetica Neue Bold"; 2], ("Arial", 2288.0))
+    } else {
+        ("sans-serif", ["Noto Sans Bold"; 2], ("DejaVu Sans", 2384.0))
+    };
     let all = [wide(usual, false), wide(heavier[0], false), wide(heavier[1], false)];
     assert!(all[0] < all[1] && (all[1] < all[2] || cfg!(unix)), "{all:?}");
     assert!(wide(usual, true) > all[0]);
@@ -130,5 +136,5 @@ fn a_photo_stands_upright() {
 
 #[test]
 fn there_are_fonts() {
-    assert!(fonts().iter().any(|f| f == if cfg!(windows) { "Segoe UI" } else { "DejaVu Sans" }));
+    assert!(fonts().iter().any(|f| f == if cfg!(windows) { "Segoe UI" } else if cfg!(target_os = "macos") { "Helvetica Neue" } else { "DejaVu Sans" }));
 }

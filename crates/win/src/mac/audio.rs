@@ -388,7 +388,7 @@ mod tests {
     /// How loud a tone is in each hundredth of a second, from 0 to 1: on average, and where it is the least. Not in all at
     /// once, since what is played gets a little faster and slower to stay in time.
     fn loud(sound: &[Frame], tone: f64) -> (f64, f64) {
-        let all: Vec<f64> = sound.chunks_exact(480).map(|part| strength(part, tone)).collect();
+        let all: Vec<f64> = sound.as_chunks::<480>().0.iter().map(|part| strength(part, tone)).collect();
         (all.iter().sum::<f64>() / all.len() as f64, all.into_iter().fold(1.0, f64::min))
     }
 

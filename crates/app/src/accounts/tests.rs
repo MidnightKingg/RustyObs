@@ -130,8 +130,8 @@ fn logins_that_cannot_be_read_for_a_moment_are_not_lost() {
     std::fs::remove_file(file).unwrap();
 }
 
-/// This test starts itself where there is no keyring, as there is none while it is locked.
-#[cfg(unix)]
+/// This test starts itself where there is no keyring, as there is none while it is locked. Only on Linux can that be had.
+#[cfg(target_os = "linux")]
 #[test]
 fn logins_are_not_lost_while_the_keyring_is_locked() {
     const CHILD: &str = "UMBERCAST_TEST_LOCKED";

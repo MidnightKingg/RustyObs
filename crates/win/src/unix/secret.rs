@@ -129,6 +129,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "needs a keyring of its own"]
     fn the_key_stays_in_the_keyring() {
         let key = ring().unwrap().expect("a keyring that is open");
