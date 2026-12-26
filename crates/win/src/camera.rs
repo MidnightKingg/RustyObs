@@ -10,15 +10,14 @@ use rustyobs_camera::memory::{PLACE, Writer};
 pub use rustyobs_camera::memory::{Reader, fitted};
 use rustyobs_camera::{FILE, ID};
 use rusty_core::project::Size;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::Media::MediaFoundation::CLSID_VideoInputDeviceCategory;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW};
-use windows::core::{GUID, PCWSTR, Result};
+use windows::core::{GUID, Result};
 
 use crate::compose::Nv12;
 use crate::encode::{long, read};
 use crate::gpu::Gpu;
-use crate::{narrow, say, wide};
+use crate::registry::{self, get, set};
+use crate::say;
 
 /// Where Windows looks for what programs of this user can load: nothing here needs an administrator.
 const CLASSES: &str = "Software\\Classes\\CLSID";
@@ -31,18 +30,6 @@ fn braced(id: &GUID) -> String {
 fn places(root: &str) -> [String; 2] {
     let id = braced(&ID);
     [format!("{root}\\{id}"), format!("{root}\\{}\\Instance\\{id}", braced(&CLSID_VideoInputDeviceCategory))]
-}
-
-fn set(key: &str, name: &str, value: &str) -> Result<()> {
-    let value = wide(value);
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), REG_SZ.0, Some(value.as_ptr().cast()), value.len() as u32 * 2) }.ok()
-}
-
-fn get(key: &str, name: &str) -> Option<String> {
-    let mut value = [0u16; 1024];
-    let mut long = size_of_val(&value) as u32;
-    let done = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_SZ, None, Some(value.as_mut_ptr().cast()), Some(&mut long)) };
-    done.is_ok().then(|| narrow(&value))
 }
 
 fn is_told(root: &str, file: &Path) -> bool {
@@ -62,10 +49,9 @@ fn tell(root: &str, file: &Path) -> Result<()> {
 }
 
 fn forget(root: &str) -> Result<()> {
-    let gone = |error: WIN32_ERROR| if error == ERROR_FILE_NOT_FOUND { Ok(()) } else { error.ok() };
     // Out of the list first: what is in it should always be there.
     let [class, instance] = places(root);
-    [instance, class].iter().try_for_each(|key| gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr())) }))
+    [instance, class].iter().try_for_each(|key| registry::remove(key))
 }
 
 fn library() -> Option<PathBuf> {
@@ -80,6 +66,11 @@ pub fn installed() -> bool {
 /// Takes the camera out of Windows again.
 pub fn remove() -> Result<()> {
     forget(CLASSES)
+}
+
+/// The same if it is the one in `folder`, which is about to be deleted. Another RustyObs keeps its own.
+pub fn remove_from(folder: &Path) -> Result<()> {
+    if is_told(CLASSES, &folder.join(FILE)) { remove() } else { Ok(()) }
 }
 
 /// The camera, for as long as it is on.
@@ -153,7 +144,7 @@ mod tests {
         forget(&root).unwrap();
         assert!(get(&class, "").is_none() && get(&instance, "CLSID").is_none());
         forget(&root).unwrap();
-        _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide(&root).as_ptr())) };
+        _ = registry::remove(&root);
     }
 
     #[test]

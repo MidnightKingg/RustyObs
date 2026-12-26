@@ -24,6 +24,7 @@ mod sound;
 mod sources;
 mod studio;
 mod tools;
+mod updates;
 #[cfg(test)]
 mod tests;
 
@@ -173,6 +174,11 @@ pub struct Desk {
     /// Asks which keys are pressed, when hotkeys are chosen.
     any_key: fn() -> Option<Combo>,
     open_camera: camera::OpenCamera,
+    /// The newest version, while it is looked for without being asked.
+    newer: Option<updates::Found>,
+    /// Whether the setup can replace this program, and how it is started. Tests start none.
+    installed: fn() -> bool,
+    start_update: fn(PathBuf) -> std::io::Result<()>,
     /// For the programs that control RustyObs.
     remote: remote::Remote,
     wake: Option<crate::remote::Wake>,
@@ -260,6 +266,9 @@ impl Desk {
             holding: Vec::new(),
             any_key: keys::any,
             open_camera: rusty_win::camera::Camera::start,
+            newer: None,
+            installed: crate::update::installed,
+            start_update: crate::update::begin,
             remote: Default::default(),
             wake: None,
             countdowns: Default::default(),

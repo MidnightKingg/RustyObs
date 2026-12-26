@@ -36,6 +36,8 @@ pub trait Web: Send + Sync {
     fn listen(&self, url: &str) -> Result<Box<dyn Ear>, String>;
     /// Shows a page in the user's browser.
     fn browse(&self, page: &str);
+    /// Fetches a file of at most so many bytes, and tells how many there are.
+    fn fetch(&self, from: &str, most: usize, got: &mut dyn FnMut(usize)) -> Result<Vec<u8>, String>;
     /// How long it takes to reach a server.
     fn reach(&self, address: &Address) -> Option<Duration>;
 }
@@ -65,6 +67,10 @@ impl Web for Internet {
 
     fn browse(&self, page: &str) {
         web::browse(page);
+    }
+
+    fn fetch(&self, from: &str, most: usize, got: &mut dyn FnMut(usize)) -> Result<Vec<u8>, String> {
+        web::fetch(from, most, got)
     }
 
     fn reach(&self, address: &Address) -> Option<Duration> {
@@ -282,6 +288,10 @@ impl Accounts {
 
     pub fn browse(&self, page: &str) {
         self.web.browse(page);
+    }
+
+    pub fn web(&self) -> Arc<dyn Web> {
+        self.web.clone()
     }
 
     /// Forgets the tokens, and has the platform forget them too.

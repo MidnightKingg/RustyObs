@@ -20,6 +20,8 @@ pub struct Pretend {
     pub asked: Mutex<Vec<Request>>,
     /// What was shown in the browser.
     pub pages: Mutex<Vec<String>>,
+    /// What every file has in it.
+    pub file: Mutex<Vec<u8>>,
     /// The last one of each stays.
     answers: Mutex<Vec<Answers>>,
     near: Mutex<HashMap<String, Duration>>,
@@ -56,6 +58,12 @@ impl Web for Pretend {
 
     fn browse(&self, page: &str) {
         self.pages.lock().unwrap().push(page.into());
+    }
+
+    fn fetch(&self, _: &str, most: usize, got: &mut dyn FnMut(usize)) -> Result<Vec<u8>, String> {
+        let file = self.file.lock().unwrap().clone();
+        got(file.len().min(most));
+        Ok(file)
     }
 
     fn reach(&self, address: &Address) -> Option<Duration> {

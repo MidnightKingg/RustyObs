@@ -54,12 +54,14 @@ pub(super) struct Dialogs {
     pub remote: Option<super::remote::Serving>,
     pub timers: bool,
     pub switcher: bool,
+    /// About a newer version.
+    pub update: Option<super::updates::Update>,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher || self.update.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -186,6 +188,7 @@ impl Desk {
         self.show_moving(ui);
         self.show_told(ui);
         self.show_arrival(ui);
+        self.show_update(ui);
         if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
             self.dialogs.about = false;
         }
@@ -294,7 +297,13 @@ impl Desk {
                 ui.label(format!("RustyObs {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Free software under the GNU General Public License, version 3. It comes with no warranty.");
                 ui.label("It is not connected to OBS Studio or the OBS Project.");
-                ui.hyperlink_to("Source code", env!("CARGO_PKG_REPOSITORY"));
+                ui.horizontal(|ui| {
+                    for (name, page) in [("Source code", env!("CARGO_PKG_REPOSITORY")), ("Leave a tip", look::TIP)] {
+                        if ui.link(name).on_hover_text(page).clicked() {
+                            self.accounts.browse(page);
+                        }
+                    }
+                });
             });
         });
         if answers(ui, true, &["Close"]).is_some() {

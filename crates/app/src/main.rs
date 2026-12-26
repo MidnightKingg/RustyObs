@@ -21,7 +21,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod ui;
-mod window;
+mod update;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -44,7 +44,7 @@ use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::stage::Studio;
 use crate::ui::Desk;
-use crate::window::{Pane, no_card};
+use crate::look::window::{Pane, no_card};
 
 const TITLE: &str = "RustyObs";
 
@@ -117,6 +117,10 @@ impl Open {
         };
         let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(|e| no_card(&e))?;
         let mut desk = Desk::new(studio, saved, home, main.handle, notices, Arc::new(accounts::Internet));
+        update::tidy();
+        if desk.prefs.updates {
+            desk.look_for_update(false);
+        }
         let pressed = proxy.clone();
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
         let asked = proxy.clone();
@@ -135,7 +139,7 @@ impl Open {
 
     fn draw(&mut self, events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) {
         self.waiting.store(false, Ordering::Relaxed);
-        let drawn = self.main.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.show(ui));
+        let drawn = self.main.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.show(ui), |desk| &desk.pictures);
         let wanted = (self.desk.prefs.on_top, self.desk.full_screen);
         if wanted != self.shown_as {
             self.shown_as = wanted;
@@ -228,7 +232,7 @@ impl Open {
         let id = *id;
         if matches!(event, WindowEvent::RedrawRequested) {
             if pane.seen() {
-                _ = pane.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.projector(ui, id));
+                _ = pane.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.projector(ui, id), |desk| &desk.pictures);
                 pane.window.set_window_level(level(self.desk.prefs.projectors.on_top));
             }
         } else if matches!(event, WindowEvent::CloseRequested) {

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::reel::Phase;
 use crate::settings::{Decay, Destination, Platform, Way, When};
 use crate::stage::Shows;
-use crate::window::Textures;
+use crate::look::window::Textures;
 
 thread_local! {
     /// What is held on the keyboard, as far as these tests know. The real one is the user's.
@@ -297,6 +297,82 @@ fn folder() -> Settings {
 /// Where the camera of a test is: other programs do not look there.
 fn camera_place() -> String {
     format!("Local\\RustyObs-Test-Ui-{}", std::process::id())
+}
+
+#[test]
+fn a_newer_version_is_offered_fetched_and_started() {
+    let mut s = Stand::new(quiet_project(), Settings::default());
+    let until = |s: &mut Stand, name: &str| {
+        for _ in 0..200 {
+            if s.find(name).is_some() {
+                return;
+            }
+            s.frame(None);
+        }
+        s.at(name);
+    };
+    use crate::update::tests::{FROM, release};
+    s.web.answer(FROM, 200, json!([release("0.9.0", b"setup")]));
+    s.click("Help");
+    s.click("Check for Updates");
+    until(&mut s, &format!("RustyObs {} is the newest version.", env!("CARGO_PKG_VERSION")));
+    s.click("Close");
+
+    s.web.forget(FROM);
+    s.web.answer(FROM, 200, json!([release("99.0.0", b"setup"), release("98.5.0", b"setup")]));
+    s.desk.installed = || false;
+    s.desk.look_for_update(false);
+    until(&mut s, "Open the Page");
+    s.click("Skip This Version");
+    s.desk.look_for_update(false);
+    s.wait(30);
+    assert!(s.find("Open the Page").is_none(), "nobody wants to hear of this one again");
+    s.click("Help");
+    s.click("Check for Updates");
+    until(&mut s, "Open the Page");
+    s.click("Open the Page");
+    assert_eq!(*s.web.pages.lock().unwrap(), ["https://github.com/MidnightKingg/RustyObs/releases/tag/v99.0.0"]);
+
+    s.desk.installed = || true;
+    s.desk.start_update = |setup| {
+        assert_eq!(std::fs::read(setup).unwrap(), b"setup");
+        Ok(())
+    };
+    s.desk.look_for_update(true);
+    until(&mut s, "Update Now");
+    for new in ["What's New", "Version 99.0.0", "Version 98.5.0", "Better sound", "The mixer remembers its size, and mute works for all tracks at once."] {
+        s.at(new);
+    }
+    let shots = s.shots();
+    s.wait(10);
+    s.frame(Some(&shots.join("update.ppm")));
+    *s.web.file.lock().unwrap() = b"evil!".to_vec();
+    s.click("Update Now");
+    until(&mut s, "What came is not what GitHub says it should be, so it was thrown away. Try again.");
+    assert!(!s.desk.closed());
+    *s.web.file.lock().unwrap() = b"setup".to_vec();
+    s.click("Update Now");
+    for _ in 0..200 {
+        if !s.desk.closed() {
+            s.frame(None);
+        }
+    }
+    assert!(s.desk.closed(), "the setup waits for that");
+    crate::update::tidy();
+}
+
+#[test]
+fn a_tip_and_the_source_code_open_in_the_browser() {
+    let mut s = Stand::new(Project::new((1280, 720)), Settings::default());
+    s.click("Leave a tip for the maker of RustyObs");
+    s.click("Help");
+    s.click("Leave a Tip");
+    s.click("Help");
+    s.click("About");
+    s.click("Leave a tip");
+    s.click("Source code");
+    let tip = "https://streamelements.com/midnightkingg/tip";
+    assert_eq!(*s.web.pages.lock().unwrap(), [tip, tip, tip, "https://github.com/MidnightKingg/RustyObs"]);
 }
 
 #[test]
@@ -919,6 +995,45 @@ fn the_last_moments_and_a_picture_are_saved() {
     let bytes = std::fs::read(&file).unwrap();
     assert_eq!((&bytes[1..4], &bytes[16..24]), (&b"PNG"[..], &[0, 0, 7, 128, 0, 0, 4, 56][..]), "1920 x 1080");
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn the_status_bar_tells_how_the_connections_are() {
+    use crate::reel::{Phase, Status};
+    // It takes the connection and then says nothing, so what is told here is not changed by a stream.
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut settings = folder();
+    for (n, name) in ["One", "Two"].into_iter().enumerate() {
+        settings.add_destination(Platform::Other);
+        let to = &mut settings.destinations[n];
+        (to.name, to.server) = (name.into(), format!("rtmp://{}/live", nobody.local_addr().unwrap()));
+        to.sealed = rusty_win::secret::seal("test").unwrap();
+    }
+    let mut s = Stand::new(quiet_project(), settings);
+    assert!(s.find("Connection: not streaming").is_some());
+    s.click("Start Streaming");
+    let go_on = |s: &mut Stand, lost: u64| {
+        for step in 1..=8 {
+            for (n, channel) in s.desk.broadcast.as_ref().unwrap().channels.iter().enumerate() {
+                let since = Instant::now().checked_sub(Duration::from_secs(60));
+                let mut status = channel.status.lock().unwrap();
+                let (bytes, sent) = (status.bytes + 187_500, status.sent + 125);
+                *status = Status { phase: Phase::On, since, bytes, sent, lost: if n == 1 { lost * step } else { 0 }, ..Default::default() };
+            }
+            s.wait(18);
+        }
+    };
+    go_on(&mut s, 0);
+    let shots = s.shots();
+    s.frame(Some(&shots.join("connection-good.ppm")));
+    assert!(s.find("Connection: good").is_some() && s.find("Dropped Frames: 0 (0.0%)").is_some());
+    assert!(s.there.values().any(|(name, _)| name.strip_suffix(" kbps").is_some_and(|n| (6000..18000).contains(&n.parse::<u32>().unwrap()))), "both together");
+    s.events.push(Event::PointerMoved(s.at("Connection: good")));
+    go_on(&mut s, 10);
+    assert!(s.find("Connection: too slow").is_some() && s.find("Dropped Frames: 80 (2.0%)").is_some(), "{:?}", s.there.values().map(|t| &t.0).collect::<Vec<_>>());
+    s.frame(Some(&shots.join("connection-bad.ppm")));
+    let text = s.there.values().find(|(name, _)| name.contains("One: good")).unwrap().0.clone();
+    assert!(text.contains("Two: too slow") && text.contains("80 (3.8%) dropped"), "{text}");
 }
 
 #[test]

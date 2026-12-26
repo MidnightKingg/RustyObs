@@ -27,7 +27,85 @@ const TWICE: Duration = Duration::from_millis(700);
 pub(super) struct Pace {
     at: Instant,
     bytes: u64,
+    lost: u64,
+    /// In megabits a second.
     rate: f32,
+    /// By how much it was behind.
+    behind: Duration,
+    /// When pictures were left out last.
+    lost_at: Option<Instant>,
+}
+
+impl Pace {
+    fn new(status: &Status) -> Self {
+        Self { at: Instant::now(), bytes: status.bytes, lost: status.lost, rate: 0.0, behind: Duration::ZERO, lost_at: None }
+    }
+
+    /// Looks again, `passed` after the last time.
+    fn next(&self, status: &Status, passed: Duration) -> Self {
+        let rate = status.bytes.saturating_sub(self.bytes) as f32 * 8.0 / 1e6 / passed.as_secs_f32();
+        let lost_at = if status.lost > self.lost { Some(Instant::now()) } else { self.lost_at };
+        Self { rate, behind: status.behind, lost_at, ..Self::new(status) }
+    }
+}
+
+/// How well a connection takes what it is sent.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Line {
+    /// Nothing is sent, or not yet.
+    None,
+    Good,
+    /// It just manages.
+    Slow,
+    /// Viewers notice.
+    Bad,
+}
+
+impl Line {
+    fn of(status: &Status, pace: Option<&Pace>) -> Self {
+        match (status.phase, pace) {
+            (Phase::Again, _) => Self::Bad,
+            // In the first second nothing is known yet.
+            (Phase::On, Some(pace)) if status.long() > Duration::from_secs(2) => {
+                let losing = pace.lost_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+                if losing || pace.rate == 0.0 || pace.behind > Duration::from_millis(1500) {
+                    Self::Bad
+                } else if pace.behind > Duration::from_millis(500) {
+                    Self::Slow
+                } else {
+                    Self::Good
+                }
+            }
+            (Phase::On, _) => Self::Good,
+            _ => Self::None,
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Self::None => "not streaming",
+            Self::Good => "good",
+            Self::Slow => "slow",
+            Self::Bad => "too slow",
+        }
+    }
+
+    /// Bars as on a phone. How many are lit says the same as their colour.
+    fn bars(self, ui: &mut Ui) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(vec2(17.0, 14.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Connection: {}", self.says())));
+        let (lit, color) = match self {
+            Self::None => (0, tone().dim),
+            Self::Good => (4, tone().good),
+            Self::Slow => (2, tone().warn),
+            Self::Bad => (1, tone().live),
+        };
+        for n in 0..4 {
+            let bar = Rect::from_min_max(pos2(rect.left() + 4.5 * n as f32, rect.bottom() - 4.0 - 3.0 * n as f32), pos2(rect.left() + 4.5 * n as f32 + 3.0, rect.bottom()));
+            ui.painter().rect_filled(bar, CornerRadius::same(1), if n < lit { color } else { tone().hover });
+        }
+        response
+    }
 }
 
 /// What the program takes, looked at once a second.
@@ -287,6 +365,17 @@ impl Desk {
         wrong.into_iter().for_each(|why| self.notice(why));
     }
 
+    /// How near the slowest connection is to leaving pictures out: 1 is there.
+    pub(super) fn congestion(&self) -> f32 {
+        let worst = self.paces.values().map(|p| p.behind.as_secs_f32()).fold(0.0, f32::max);
+        (worst * 1000.0 / crate::stream::BEHIND as f32).min(1.0)
+    }
+
+    /// What a stream is called.
+    fn name_of(&self, id: u64) -> &str {
+        self.settings.destinations.iter().find(|d| d.id == id).map_or("Stream", |d| d.title())
+    }
+
     /// The line at the bottom of the window.
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let record = self.recording.as_ref().map(|r| r.status.lock().unwrap().clone());
@@ -305,10 +394,24 @@ impl Desk {
             let later = if delay.is_zero() { String::new() } else { format!(" (Delay {} s)", delay.as_secs()) };
             part(ui, format!("LIVE: {}{later}", time(long)), lamp(self.broadcast.is_some()));
             if let Some(broadcast) = &self.broadcast {
-                let lost: u64 = broadcast.channels.iter().map(|c| c.status.lock().unwrap().lost).sum();
-                part(ui, format!("Dropped Frames: {lost}"), if lost > 0 { tone().warn } else { tone().text });
-                part(ui, format!("{:.0} kbps", self.paces.values().map(|p| p.rate).sum::<f32>() * 1000.0), tone().text);
+                let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
+                let (lost, sent) = all.iter().fold((0, 0), |(lost, sent), (_, s)| (lost + s.lost, sent + s.sent));
+                part(ui, format!("Dropped Frames: {}", share(lost, lost + sent)), if lost > 0 { tone().warn } else { tone().text });
+                let each: Vec<(Line, String)> = all.iter().map(|(id, status)| {
+                    let pace = self.paces.get(id);
+                    let line = Line::of(status, pace);
+                    let how = if status.phase == Phase::Again { "reconnecting" } else if status.phase == Phase::On { line.says() } else { "not live" };
+                    (line, format!("{}: {how}, {:.0} kbps, {} dropped", self.name_of(*id), pace.map_or(0.0, |p| p.rate) * 1000.0, share(status.lost, status.lost + status.sent)))
+                }).collect();
+                let worst = each.iter().map(|(line, _)| *line).max().unwrap_or(Line::None);
+                let rate = ui.label(RichText::new(format!("{:.0} kbps", self.paces.values().map(|p| p.rate).sum::<f32>() * 1000.0)).font(look::numbers(12.0)).color(tone().text));
+                let bars = worst.bars(ui);
+                // With several platforms: which of them it is.
+                (rate | bars).on_hover_text(each.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n"));
+            } else {
+                Line::None.bars(ui).on_hover_text("The connection is measured while you stream");
             }
+            ui.separator();
             if let Some(room) = self.room.filter(|room| *room < 5_000_000_000) {
                 part(ui, format!("The disk is nearly full: {} free", bytes(room)), tone().warn);
             }
@@ -347,9 +450,9 @@ impl Desk {
         }
         for channel in self.broadcast.iter().flat_map(|b| &b.channels) {
             let status = channel.status.lock().unwrap();
-            let title = self.settings.destinations.iter().find(|d| d.id == channel.id).map_or("Stream", |d| d.title());
+            let title = self.name_of(channel.id);
             let rate = self.paces.get(&channel.id).map_or(0.0, |p| p.rate) * 1000.0;
-            rows.push((title.to_owned(), format!("{rate:.0} kbps, {}, {} dropped", bytes(status.bytes), status.lost), status.lost > 0));
+            rows.push((title.to_owned(), format!("{rate:.0} kbps, {}, {} dropped", bytes(status.bytes), share(status.lost, status.lost + status.sent)), status.lost > 0));
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (name, value, bad) in rows {
@@ -475,24 +578,53 @@ impl Desk {
         let mut ended = Vec::new();
         let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
         self.paces.retain(|id, _| all.iter().any(|(one, _)| one == id));
-        for (id, status) in &all {
-            let pace = self.paces.entry(*id).or_insert(Pace { at: Instant::now(), bytes: status.bytes, rate: 0.0 });
-            let passed = pace.at.elapsed().as_secs_f32();
-            if passed >= 1.0 {
-                let rate = status.bytes.saturating_sub(pace.bytes) as f32 * 8.0 / 1e6 / passed;
-                *pace = Pace { at: Instant::now(), bytes: status.bytes, rate };
+        for channel in &broadcast.channels {
+            let mut status = channel.status.lock().unwrap();
+            let pace = self.paces.entry(channel.id).or_insert_with(|| Pace::new(&status));
+            let passed = pace.at.elapsed();
+            if passed >= Duration::from_secs(1) {
+                *pace = pace.next(&status, passed);
+                status.behind = Duration::ZERO;
             }
         }
         for (id, status) in &all {
             let Some(why) = status.trouble.as_ref().filter(|_| status.phase == Phase::Off) else { continue };
             // Said once.
             broadcast.channels.iter().filter(|c| c.id == *id).for_each(|c| c.status.lock().unwrap().trouble = None);
-            let title = self.settings.destinations.iter().find(|d| d.id == *id).map_or("Stream", |d| d.title());
+            let title = self.name_of(*id);
             ended.push(format!("{title}: {why}"));
         }
         ended.into_iter().for_each(|why| self.notice(why));
         if all.iter().all(|(_, s)| s.phase == Phase::Off) {
             self.end_stream();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_is_as_good_as_what_it_takes() {
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60));
+        let mut status = Status { phase: Phase::On, since: long_ago, bytes: 1_000_000, sent: 600, ..Default::default() };
+        let mut pace = Pace::new(&Status::default()).next(&status, Duration::from_secs(1));
+        assert_eq!((pace.rate, Line::of(&status, Some(&pace))), (8.0, Line::Good));
+
+        let mut after = |change: fn(&mut Status)| {
+            change(&mut status);
+            pace = pace.next(&status, Duration::from_secs(1));
+            Line::of(&status, Some(&pace))
+        };
+        assert_eq!(after(|s| (s.bytes, s.behind) = (s.bytes + 1000, Duration::from_millis(700))), Line::Slow);
+        assert_eq!(after(|s| (s.bytes, s.behind) = (s.bytes + 1000, Duration::from_millis(2000))), Line::Bad);
+        assert_eq!(after(|s| (s.bytes, s.behind) = (s.bytes + 1000, Duration::ZERO)), Line::Good);
+        assert_eq!(after(|_| {}), Line::Bad, "nothing gets through");
+        assert_eq!(after(|s| (s.bytes, s.lost) = (s.bytes + 1000, 5)), Line::Bad, "pictures are left out");
+        assert_eq!(after(|s| s.bytes += 1000), Line::Bad, "that was just now");
+        assert_eq!(after(|s| (s.phase, s.lost) = (Phase::Again, 5)), Line::Bad);
+        assert_eq!(after(|s| s.phase = Phase::Starting), Line::None);
+        assert_eq!(after(|s| (s.phase, s.since) = (Phase::On, Some(Instant::now()))), Line::Good, "it has only just begun");
     }
 }

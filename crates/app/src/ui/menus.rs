@@ -12,6 +12,7 @@ use super::docks::Dock;
 use super::settings::Sheet;
 use super::{Desk, Named, Purpose};
 use crate::library::{self, Shelf};
+use crate::look::{self, Icon};
 use crate::settings::{home, load_profile, load_scenes, new_scenes, parse_profile};
 use crate::stage::Shows;
 
@@ -77,8 +78,19 @@ impl Desk {
                     ask::open_folder(&home());
                 }
                 ui.separator();
+                if ui.button("Check for Updates").clicked() {
+                    self.look_for_update(true);
+                }
+                if ui.button("Leave a Tip").clicked() {
+                    self.accounts.browse(look::TIP);
+                }
                 if ui.button("About").clicked() {
                     self.dialogs.about = true;
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of RustyObs", look::RUST).clicked() {
+                    self.accounts.browse(look::TIP);
                 }
             });
         });

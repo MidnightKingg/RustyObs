@@ -426,6 +426,9 @@ pub struct Prefs {
     pub camera: Shows,
     pub remote: Remote,
     pub timers: Timers,
+    /// Looks for a newer version at each start, and does not tell of this one.
+    pub updates: bool,
+    pub skipped: String,
 }
 
 /// After how long the stream and the recording end by themselves.
@@ -618,6 +621,8 @@ impl Default for Prefs {
             camera: Shows::Program,
             remote: Remote::default(),
             timers: Timers::default(),
+            updates: true,
+            skipped: String::new(),
         }
     }
 }

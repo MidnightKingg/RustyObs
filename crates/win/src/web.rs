@@ -154,26 +154,56 @@ fn why(e: &Error) -> String {
     }
 }
 
+/// Reads what is answered: at most so many bytes, in at most so long. `got` is told how many there are.
+fn read(asked: &Handle, most: usize, patience: Duration, got: &mut dyn FnMut(usize)) -> Result<Vec<u8>> {
+    let until = Instant::now() + patience;
+    let (mut bytes, mut some) = (Vec::new(), vec![0u8; 16384]);
+    loop {
+        let mut read = 0;
+        unsafe { WinHttpReadData(asked.0, some.as_mut_ptr().cast(), some.len() as u32, &mut read)? };
+        if read == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&some[..read as usize]);
+        got(bytes.len());
+        if bytes.len() > most || Instant::now() > until {
+            return Err(Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(ERROR_WINHTTP_TIMEOUT).to_hresult()));
+        }
+    }
+}
+
 /// Asks and waits for the answer, whatever its status is.
 pub fn ask(request: &Request) -> std::result::Result<Answer, String> {
     let url = parse(&request.url, "https://").ok_or("this address is not encrypted")?;
-    let until = Instant::now() + PATIENCE;
     let work = || -> Result<Answer> {
         let (asked, _there, status) = send(&url, request, false)?;
-        let (mut bytes, mut some) = (Vec::new(), vec![0u8; 16384]);
-        loop {
-            let mut read = 0;
-            unsafe { WinHttpReadData(asked.0, some.as_mut_ptr().cast(), some.len() as u32, &mut read)? };
-            if read == 0 {
-                return Ok(Answer { status, text: String::from_utf8_lossy(&bytes).into_owned() });
-            }
-            bytes.extend_from_slice(&some[..read as usize]);
-            if bytes.len() > MOST || Instant::now() > until {
-                return Err(Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(ERROR_WINHTTP_TIMEOUT).to_hresult()));
-            }
-        }
+        Ok(Answer { status, text: String::from_utf8_lossy(&read(&asked, MOST, PATIENCE, &mut |_| {})?).into_owned() })
     };
     work().map_err(|e| format!("{}: {}", url.host, why(&e)))
+}
+
+/// Where an answer sends whoever asked.
+fn elsewhere(asked: &Handle) -> Option<String> {
+    let mut place = vec![0u16; 8192];
+    let mut long = size_of_val(&place[..]) as u32;
+    unsafe { WinHttpQueryHeaders(asked.0, WINHTTP_QUERY_LOCATION, PCWSTR::null(), Some(place.as_mut_ptr().cast()), &mut long, std::ptr::null_mut()) }.ok()?;
+    Some(crate::narrow(&place))
+}
+
+/// Fetches a file of at most so many bytes. Nothing secret is sent for it, so it may be somewhere else than asked for,
+/// as those at GitHub are, but always over an encrypted connection.
+pub fn fetch(from: &str, most: usize, got: &mut dyn FnMut(usize)) -> std::result::Result<Vec<u8>, String> {
+    let mut from = from.to_owned();
+    for _ in 0..5 {
+        let url = parse(&from, "https://").ok_or("this address is not encrypted")?;
+        let (asked, _there, status) = send(&url, &Request::get(""), false).map_err(|e| format!("{}: {}", url.host, why(&e)))?;
+        match status {
+            200 => return read(&asked, most, 10 * PATIENCE, got).map_err(|e| format!("{}: {}", url.host, why(&e))),
+            301 | 302 | 303 | 307 | 308 => from = elsewhere(&asked).ok_or_else(|| format!("{}: it does not say where the file is", url.host))?,
+            _ => return Err(format!("{}: the file is not there (error {status})", url.host)),
+        }
+    }
+    Err("this address leads in circles".into())
 }
 
 /// A connection that a server says something over whenever there is something to say.
@@ -320,6 +350,22 @@ mod tests {
         // Nobody is there.
         let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert_eq!(ask(&Request::get(format!("http://127.0.0.1:{gone}/"))).unwrap_err(), "127.0.0.1: the connection failed");
+    }
+
+    #[test]
+    fn a_file_is_fetched_from_where_it_is_said_to_be() {
+        let (port, _) = server(|_, c| c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n\x00\xFFabc").unwrap());
+        let (first, _) = server(move |_, c| write!(c, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/there?a=b\r\nContent-Length: 0\r\n\r\n").unwrap());
+        let mut got = 0;
+        assert_eq!(fetch(&format!("http://127.0.0.1:{first}/"), 5, &mut |n| got = n).unwrap(), b"\x00\xFFabc");
+        assert_eq!(got, 5);
+        // Too large, not there, and sent on to where nothing is encrypted.
+        let (port, _) = server(|_, c| c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n12345").unwrap());
+        assert!(fetch(&format!("http://127.0.0.1:{port}/"), 4, &mut |_| {}).is_err());
+        let (port, _) = server(|_, c| c.write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n").unwrap());
+        assert_eq!(fetch(&format!("http://127.0.0.1:{port}/"), 9, &mut |_| {}).unwrap_err(), "127.0.0.1: the file is not there (error 404)");
+        let (port, _) = server(|_, c| c.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\nContent-Length: 0\r\n\r\n").unwrap());
+        assert_eq!(fetch(&format!("http://127.0.0.1:{port}/"), 9, &mut |_| {}).unwrap_err(), "this address is not encrypted");
     }
 
     #[test]

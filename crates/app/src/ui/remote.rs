@@ -1067,10 +1067,10 @@ impl Desk {
                     "outputReconnecting": all.iter().any(|s| s.phase == Phase::Again),
                     "outputTimecode": timecode(long),
                     "outputDuration": long.as_millis() as u64,
-                    "outputCongestion": 0.0,
+                    "outputCongestion": self.congestion(),
                     "outputBytes": sum(|s| s.bytes),
                     "outputSkippedFrames": sum(|s| s.lost),
-                    "outputTotalFrames": long.as_secs() * u64::from(self.settings.fps),
+                    "outputTotalFrames": sum(|s| s.sent + s.lost),
                 }))
             }
             "ToggleStream" => {

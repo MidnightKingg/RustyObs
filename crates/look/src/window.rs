@@ -17,9 +17,6 @@ use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, Theme, Window, WindowAttributes};
 
-use crate::Event;
-use crate::look;
-use crate::ui::Desk;
 
 /// The letters and shapes that are used again and again.
 #[derive(Default)]
@@ -76,7 +73,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>, gpu: &Gpu, look: WindowAttributes, theme: &str) -> std::result::Result<Self, String> {
+    pub fn new<E: From<egui_winit::accesskit_winit::Event> + Send>(events: &ActiveEventLoop, proxy: &EventLoopProxy<E>, gpu: &Gpu, look: WindowAttributes, theme: &str) -> std::result::Result<Self, String> {
         let icon = Icon::from_resource(1, None).ok();
         let window = events.create_window(look.with_visible(false).with_window_icon(icon)).map_err(|e| format!("The window cannot be opened: {e}"))?;
         let handle = match window.window_handle().map(|h| h.as_raw()) {
@@ -86,8 +83,8 @@ impl Pane {
         let size = window.inner_size();
         let surface = Surface::new(gpu, handle, (size.width, size.height)).map_err(|e| no_card(&e))?;
         let ctx = egui::Context::default();
-        look::letters(&ctx);
-        look::dress(&ctx, theme);
+        crate::letters(&ctx);
+        crate::dress(&ctx, theme);
         // The size is a setting, and Ctrl with plus and minus is not one.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let scale = window.scale_factor() as f32;
@@ -100,15 +97,15 @@ impl Pane {
         self.window.is_minimized() != Some(true) && self.surface.size().0 > 0
     }
 
-    /// Draws what `show` puts in the window of `desk`.
-    pub fn draw(&mut self, gpu: &Gpu, brush: &mut Brush, desk: &mut Desk, mut show: impl FnMut(&mut Desk, &mut egui::Ui)) -> rusty_win::Result<()> {
+    /// Draws what `show` puts in the window of `all`, which has the `pictures` that it shows by their numbers.
+    pub fn draw<T>(&mut self, gpu: &Gpu, brush: &mut Brush, all: &mut T, mut show: impl FnMut(&mut T, &mut egui::Ui), pictures: impl Fn(&T) -> &HashMap<u64, Picture>) -> Result<()> {
         let input = self.state.take_egui_input(&self.window);
-        let mut out = self.ctx.run_ui(input, |ui| show(desk, ui));
+        let mut out = self.ctx.run_ui(input, |ui| show(all, ui));
         self.state.handle_platform_output(&self.window, std::mem::take(&mut out.platform_output));
         let size = self.surface.size();
         let surface = &mut self.surface;
-        let background = egui::Rgba::from(look::tone().window).to_array();
-        self.textures.draw(gpu, &self.ctx, out, size, &desk.pictures, |scale, pieces| surface.draw(brush, background, scale, pieces))
+        let background = egui::Rgba::from(crate::tone().window).to_array();
+        self.textures.draw(gpu, &self.ctx, out, size, pictures(all), |scale, pieces| surface.draw(brush, background, scale, pieces))
     }
 
     /// Takes what happened to the window, and has it drawn anew if that changes it.

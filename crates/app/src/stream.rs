@@ -20,7 +20,7 @@ use crate::reel::{Kit, Phase, Told, tell};
 /// How long a platform may take to answer or to take what it is sent.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How many milliseconds may wait to be sent before pictures are left out.
-const BEHIND: u32 = 3000;
+pub const BEHIND: u32 = 3000;
 /// How long it may send before it looks at what is new.
 const TURN: Duration = Duration::from_millis(500);
 /// The longest between two tries.
@@ -423,13 +423,19 @@ impl Sender {
             if left_out > 0 {
                 tell(&self.status, |s| s.lost += left_out);
             }
-            let until = Instant::now() + TURN;
-            while Instant::now() < until && !self.stopped()
-                && let Some((kind, tag)) = in_order(&mut pictures, &mut sounds)
-            {
+            let (begun, mut all) = (Instant::now(), false);
+            while !all && begun.elapsed() < TURN && !self.stopped() {
+                let Some((kind, tag)) = in_order(&mut pictures, &mut sounds) else {
+                    all = true;
+                    continue;
+                };
                 to.send(kind, tag.time, &tag.body)?;
-                tell(&self.status, |s| s.bytes += tag.body.len() as u64);
+                tell(&self.status, |s| (s.bytes, s.sent) = (s.bytes + tag.body.len() as u64, s.sent + u64::from(kind == Kind::Video)));
             }
+            // What could not be sent yet waits longer still.
+            let waits = pictures.back().filter(|_| !all).map_or(0, |last| last.time - pictures[0].time);
+            let behind = begun.elapsed() + Duration::from_millis(waits.into());
+            tell(&self.status, |s| s.behind = s.behind.max(behind));
         }
         Ok(())
     }
@@ -601,6 +607,7 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
         assert!(told.phase == Phase::On && told.lost > 1000, "{told:?}");
+        assert!(told.sent > 0 && told.behind > Duration::from_millis(1500), "{told:?}");
     }
 
     #[test]

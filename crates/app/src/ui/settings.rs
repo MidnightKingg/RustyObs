@@ -922,6 +922,8 @@ pub(super) fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn general(ui: &mut Ui, prefs: &mut Prefs) {
+    heading(ui, "Updates");
+    ui.checkbox(&mut prefs.updates, "Automatically check for updates on startup").on_hover_text("Asks GitHub for the newest version. Nothing about you is sent.");
     heading(ui, "Output");
     ui.checkbox(&mut prefs.ask_start_stream, "Show confirmation dialog when starting streams");
     ui.checkbox(&mut prefs.ask_stop_stream, "Show confirmation dialog when stopping streams");

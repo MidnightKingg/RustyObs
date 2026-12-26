@@ -1,0 +1,22 @@
+[package]
+name = "rusty-setup"
+description = "Installs RustyObs for one user, and removes it again"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rustyobs-setup"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+egui.workspace = true
+egui-winit.workspace = true
+rusty-look.workspace = true
+rusty-win.workspace = true
+winit.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

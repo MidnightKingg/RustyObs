@@ -123,6 +123,10 @@ pub struct Status {
     pub bytes: u64,
     /// Pictures that are missing in it.
     pub lost: u64,
+    /// Pictures that a platform got.
+    pub sent: u64,
+    /// By how much the connection was behind at most, since somebody looked last.
+    pub behind: Duration,
     pub trouble: Option<String>,
 }
 
