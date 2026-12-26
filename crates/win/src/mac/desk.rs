@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Once, OnceLock};
 
 use objc2::ffi::class_addMethod;
@@ -259,8 +260,14 @@ pub fn dress(handle: isize, bar: [u8; 3], _: [u8; 3], dark: bool) {
     window.setAppearance(NSAppearance::appearanceNamed(look).as_deref());
 }
 
-/// Leaves a window of RustyObs out of what is captured, or no longer does.
+/// The program whose windows are not in our own captures, by the number of its process. 0 is none.
+pub(crate) static HIDDEN: AtomicU32 = AtomicU32::new(0);
+
+/// Leaves the windows of RustyObs out of what is captured, or no longer does. From macOS 15.4 on, other programs that capture
+/// take no notice of it, and nothing can be done about that: <https://developer.apple.com/forums/thread/792152>. So our own
+/// captures leave all of RustyObs out.
 pub fn hide_from_capture(handle: isize, hide: bool) {
+    HIDDEN.store(if hide { std::process::id() } else { 0 }, Ordering::Relaxed);
     if let Some(window) = window_of(handle) {
         window.setSharingType(if hide { NSWindowSharingType::None } else { NSWindowSharingType::ReadOnly });
     }

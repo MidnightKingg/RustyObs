@@ -1,6 +1,6 @@
 [package]
 name = "rustyobs"
-description = "A streaming and recording studio for Windows and Linux"
+description = "A streaming and recording studio for Windows, Linux and the Mac"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -39,7 +39,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
 packages, used = {}, set()
-for system in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"):
+for system in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"):
     command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", system]
     data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
     packages |= {p["id"]: p for p in data["packages"]}

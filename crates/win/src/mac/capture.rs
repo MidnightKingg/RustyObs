@@ -1,6 +1,7 @@
 //! Displays and windows. Their pictures stay on the graphics card all the way: macOS draws them into memory that RustyObs'
 //! textures are made of.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub struct Capture {
     stream: Stream,
     target: Target,
     latest: Arc<Mutex<Option<Picture>>>,
+    /// The program that is left out of it.
+    hidden: u32,
 }
 
 /// shortcut: no more pictures than this in a second, whatever is recorded. Take the number that is recorded once somebody
@@ -61,12 +64,16 @@ impl Capture {
     }
 
     fn open(gpu: &Gpu, target: Target, cursor: bool) -> Result<Self> {
-        let all = kit::content()?;
+        let (all, hidden) = (kit::content()?, desk::HIDDEN.load(Ordering::Relaxed));
         let filter = unsafe {
             match target {
                 Target::Display(display) => {
                     let display = all.displays().iter().find(|d| d.displayID() as isize == display).ok_or_else(|| wrong("this display is not connected"))?;
-                    SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new())
+                    let without: Vec<_> = all.applications().iter().filter(|app| app.processID() as u32 == hidden).collect();
+                    if hidden != 0 && without.is_empty() {
+                        return Err(wrong("macOS does not leave the windows of RustyObs out of this display yet. It is tried again, unless you switch that off in the settings, under General"));
+                    }
+                    SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), &display, &NSArray::from_retained_slice(&without), &NSArray::new())
                 }
                 Target::Window(window) => {
                     let window = all.windows().iter().find(|w| w.windowID() as isize == window).ok_or_else(|| wrong("the window is closed"))?;
@@ -100,7 +107,7 @@ impl Capture {
                 unsafe { stream.updateConfiguration_completionHandler(&how.0, None) };
             }
         })?;
-        let this = Self { stream, target, latest };
+        let this = Self { stream, target, latest, hidden };
         let until = Instant::now() + FIRST;
         while this.latest.lock().unwrap().is_none() {
             if this.stream.ended() || Instant::now() > until {
@@ -129,9 +136,9 @@ impl Capture {
     /// Has it ask them again.
     pub fn ask_again(&mut self) {}
 
-    /// The window was closed, or the display is gone.
+    /// The window was closed, the display is gone, or something else is to be left out from now on.
     pub fn ended(&self) -> bool {
-        self.stream.ended() || self.target.size().is_none()
+        self.stream.ended() || self.target.size().is_none() || self.hidden != desk::HIDDEN.load(Ordering::Relaxed)
     }
 }
 
@@ -245,6 +252,23 @@ mod tests {
         let scale = display.size.0 / objc2_core_graphics::CGDisplayBounds(display.handle as u32).size.width as u32;
         script("tell application \"TextEdit\" to set bounds of window 1 to {60, 80, 560, 480}");
         until(|| shown.picture().unwrap().size == (500 * scale, 400 * scale), "the first size");
+        // A program that is hidden is not on the display, and what is behind it is.
+        let look = || {
+            let shown = Capture::start(&gpu, Target::Display(display.handle), false).unwrap();
+            let all = gpu.pixels(&shown.picture().unwrap()).unwrap();
+            assert!(!shown.ended());
+            (shown, all[((300 * scale * display.size.0 + 300 * scale) * 4) as usize..][..4].to_vec())
+        };
+        let (seen, page_color) = look();
+        let process = Command::new("pgrep").args(["-nx", "TextEdit"]).output().unwrap();
+        desk::HIDDEN.store(String::from_utf8(process.stdout).unwrap().trim().parse().unwrap(), Ordering::Relaxed);
+        assert!(seen.ended(), "it is captured anew");
+        let (_, behind) = look();
+        desk::HIDDEN.store(1, Ordering::Relaxed);
+        assert!(Capture::start(&gpu, Target::Display(display.handle), false).is_err(), "it cannot be left out");
+        desk::HIDDEN.store(0, Ordering::Relaxed);
+        assert_ne!(page_color, behind);
+        assert_eq!(look().1, page_color);
         script("tell application \"TextEdit\" to set bounds of window 1 to {60, 80, 760, 380}");
         until(|| shown.picture().unwrap().size == (700 * scale, 300 * scale), "the second size");
         // Its lower right part is as white or dark as its page, and nothing is left of what was there before.

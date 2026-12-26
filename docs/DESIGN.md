@@ -1,6 +1,6 @@
 # How RustyObs is made
 
-A streaming and recording studio for Windows and Linux, written from scratch in Rust. It has the layout and the ideas of
+A streaming and recording studio for Windows, Linux and the Mac, written from scratch in Rust. It has the layout and the ideas of
 OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it.
 
 ## Rules
@@ -26,19 +26,23 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 | Crate | What is in it | Knows Windows |
 |---|---|---|
 | `crates/core` | The project (inputs, scenes, layers, undo), geometry, mixing and sound filters, the lists of codecs, MP4, MKV, FLV, RTMP, reading of OBS files, the remote protocol | no |
-| `crates/win` | All that is done with a system: drawing, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes, and Linux |
+| `crates/win` | All that is done with a system: drawing, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes, and the others |
 | `crates/camera` | The virtual camera of Windows: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes, but for how a picture fits into it |
 | `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | hardly |
 | `crates/app` | The studio that ties them together, the platforms, and the window | hardly |
 | `crates/setup` | Installs RustyObs for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
 
 `crates/win` is made once for each system, behind the same functions, so that `crates/app` is one for all. Files that lie in
-`src` are for all systems or for Windows, those in `src/unix` for the others, and those in `src/linux` for Linux: `lib.rs` says
-which of them stands for which part.
+`src` are for all systems or for Windows, those in `src/unix` for the others, and those in `src/linux` and `src/mac` for one
+of these: `lib.rs` says which of them stands for which part.
 
 On Linux, web pages are shown by a process of their own, which is the same program started with `--pages`: WebKitGTK wants to
 rule a thread and a display, and a page that brings it down must not take a recording along. It paints into memory that both
 share. Log-ins of pages reach the disk only sealed, by RustyObs and not by the engine.
+
+On a Mac, ScreenCaptureKit gives the pictures of displays and windows, and also what the computer and single programs play, so no
+driver has to be installed. A picture stays on the graphics card: it is memory that Metal can read as it is. FFmpeg encodes
+there, with Apple's VideoToolbox where it can.
 
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.
@@ -76,4 +80,4 @@ Enamel, the green-grey paint of old studio equipment with iron that glows where 
 | Warn | `#F2B134` | what to look out for |
 | Good | `#2E9E55` | in order |
 
-Type is Segoe UI on Windows and Noto Sans or DejaVu Sans on Linux, as in the user's other programs; Barlow stands in where it is missing.
+Type is Segoe UI on Windows, Noto Sans or DejaVu Sans on Linux and Helvetica Neue on a Mac, as in the user's other programs; Barlow stands in where it is missing.

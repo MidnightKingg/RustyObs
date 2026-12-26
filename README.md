@@ -46,7 +46,7 @@ You need:
 - Optional: [FFmpeg](https://ffmpeg.org), for the codecs that Windows does not have. It was tested with version 9. Put
   `ffmpeg.exe` on the `PATH`, beside RustyObs, or choose it in the settings. Without it those codecs are not offered.
 
-On **Linux** there is a first version that you [build yourself](#on-linux). macOS is next: see [the plan](docs/PLAN.md).
+On **Linux** and on a **Mac** there is a first version that you build yourself: [Linux](#on-linux), [Mac](#on-a-mac).
 
 This is the first version. It has been tested with automatic tests and on one computer, not yet by many people, so make a
 test recording before something that matters, and please [tell what does not work](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
@@ -151,6 +151,7 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
   `%APPDATA%\RustyObs`.
 - On Linux the key that all this is encrypted with is in your desktop's keyring, and the files are in `~/.config/RustyObs`,
   which only you can open. Without a keyring no stream key and no log-in is kept, and web pages forget theirs too.
+- On a Mac that key is in your keychain, and the files are in `~/Library/Application Support/RustyObs`.
 
 Encryption protects your keys on a stolen disk or in a backup. It does not protect them from a program that
 already runs as you on your computer: nothing that a program keeps can.
@@ -190,6 +191,26 @@ You need:
 - On Wayland, your desktop asks you what RustyObs may show: Choose Again, in the properties of the source, asks once more. It
   needs XWayland, and hotkeys only work while a window that runs through it has the keyboard.
 
+### On a Mac
+
+It records and streams with the same window, but **web pages, webcams and the virtual camera are still missing**. It was only
+tested by automatic tests on the Macs that GitHub lends; **nobody has sat in front of it yet**. So please [tell how it does on yours](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
+
+1. Install [Rust](https://rustup.rs), and FFmpeg with [Homebrew](https://brew.sh): `brew install ffmpeg`.
+2. Get the source code and run `./build.sh` in it. In `target/release` there is then a disk image: open it, and pull RustyObs into
+   the folder Applications.
+
+You need:
+- macOS 14 or newer. Only Macs with Apple's own processors were tested.
+- To allow it what it asks for, in System Settings, Privacy & Security: Screen & System Audio Recording for displays, windows and
+  what the computer plays, Microphone, and Input Monitoring for hotkeys while you use another program. Start it again after that.
+- FFmpeg with its `ffprobe`: here it encodes everything and reads the videos. H.264 and H.265 are made by the Mac's own
+  VideoToolbox, the others by the processor.
+
+The app is not signed by a member of Apple's paid programme. On the Mac that built it, it simply opens. If you copy it to another
+one, macOS stops it the first time: allow it in System Settings, Privacy & Security, with Open Anyway. After each new build macOS
+may ask for all permissions again.
+
 [docs/DESIGN.md](docs/DESIGN.md) says how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to run the tests
 and send a change.
 
@@ -205,7 +226,7 @@ warranty.
 
 It is built with the work of others, all listed with their licences in
 [THIRD-PARTY.txt](THIRD-PARTY.txt); among them [egui](https://github.com/emilk/egui) for the
-window, [windows-rs](https://github.com/microsoft/windows-rs), [wgpu](https://github.com/gfx-rs/wgpu) for Linux, [webview2-com](https://github.com/wravery/webview2-rs) for web
+window, [windows-rs](https://github.com/microsoft/windows-rs), [wgpu](https://github.com/gfx-rs/wgpu) for Linux and the Mac, [objc2](https://github.com/madsmtm/objc2) for the Mac, [webview2-com](https://github.com/wravery/webview2-rs) for web
 pages on Windows and [nnnoiseless](https://github.com/jneem/nnnoiseless) for noise suppression (BSD 3-Clause). The typeface
 [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby, under the [SIL Open Font License](assets/fonts/OFL.txt), stands in
 where Windows' own is missing.

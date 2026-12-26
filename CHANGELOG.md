@@ -10,6 +10,8 @@
 - What's New, in the menu Help: this list.
 - A first version for Linux, to build yourself. It has nearly all that the one for Windows has, but was not yet tried on a real
   desktop.
+- A first version for the Mac, to build yourself. It records and streams displays, windows and sound. Web pages, webcams and the
+  virtual camera are still missing, and it was only tested by automatic tests.
 - Fixed: in the properties of a source, the field you typed in could lose the keyboard when a message above it came or went.
 - Fixed: after a click into a page in a dock, the keyboard stayed there when you clicked somewhere else in RustyObs.
 - Fixed: a recording with an encoder of FFmpeg could lose the first pictures.

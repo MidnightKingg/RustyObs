@@ -957,6 +957,9 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
     ui.checkbox(&mut prefs.projectors.keep, "Save projectors on exit");
     heading(ui, "Window");
     ui.checkbox(&mut prefs.hidden, "Hide RustyObs windows from screen capture");
+    if cfg!(target_os = "macos") {
+        ui.label(quiet("From macOS 15.4 on, only RustyObs leaves them out. Other programs that capture this display still see them."));
+    }
     ui.checkbox(&mut prefs.on_top, "Always On Top");
 }
 
