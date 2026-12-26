@@ -118,7 +118,8 @@ fn bright([r, g, b]: [u8; 3]) -> bool {
 fn onsets(file: &Path) -> (Vec<f64>, Vec<f64>) {
     let white = pictures(file).windows(2).filter(|two| !bright(two[0].1) && bright(two[1].1)).map(|two| two[1].0).collect();
     let file = file.to_str().unwrap();
-    let first = run("ffprobe", &["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
+    // In a file with much in it the sound comes late. Whoever looks no further takes it to begin with the picture.
+    let first = run("ffprobe", &["-v", "error", "-probesize", "100M", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", file]);
     let first: f64 = String::from_utf8(first).unwrap().trim().trim_end_matches(',').parse().unwrap();
     let pcm = run("ffmpeg", &["-v", "error", "-i", file, "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
     let pcm: Vec<i16> = pcm.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
