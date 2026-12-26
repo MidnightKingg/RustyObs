@@ -51,6 +51,8 @@ pub enum Act {
     StartReplay,
     StopReplay,
     SaveReplay,
+    StartCamera,
+    StopCamera,
     StartStudioMode,
     StopStudioMode,
     Transition,
@@ -79,7 +81,7 @@ pub enum Act {
 
 impl Act {
     /// Those that belong to no scene and no source.
-    pub const GENERAL: [Self; 17] = [
+    pub const GENERAL: [Self; 19] = [
         Self::StartStream,
         Self::StopStream,
         Self::StartRecording,
@@ -91,6 +93,8 @@ impl Act {
         Self::StartReplay,
         Self::StopReplay,
         Self::SaveReplay,
+        Self::StartCamera,
+        Self::StopCamera,
         Self::StartStudioMode,
         Self::StopStudioMode,
         Self::Transition,
@@ -112,6 +116,8 @@ impl Act {
             Self::StartReplay => "Start Replay Buffer",
             Self::StopReplay => "Stop Replay Buffer",
             Self::SaveReplay => "Save Replay",
+            Self::StartCamera => "Start Virtual Camera",
+            Self::StopCamera => "Stop Virtual Camera",
             Self::StartStudioMode => "Enable Studio Mode",
             Self::StopStudioMode => "Disable Studio Mode",
             Self::Transition => "Transition",
@@ -155,6 +161,8 @@ impl Act {
             Self::Unpause => Self::Pause,
             Self::StartReplay => Self::StopReplay,
             Self::StopReplay => Self::StartReplay,
+            Self::StartCamera => Self::StopCamera,
+            Self::StopCamera => Self::StartCamera,
             Self::StartStudioMode => Self::StopStudioMode,
             Self::StopStudioMode => Self::StartStudioMode,
             Self::Show(id) => Self::Hide(id),

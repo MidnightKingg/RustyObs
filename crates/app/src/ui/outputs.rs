@@ -127,6 +127,18 @@ impl Desk {
             if self.settings.replay.on || self.replay.is_some() {
                 self.replay_buttons(ui, wide);
             }
+            let on = self.camera_on();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let text = if on { "Stop Virtual Camera" } else { "Start Virtual Camera" };
+                if look::wide_button(ui, wide - 26.0, text, on.then_some(tone().live)).clicked() && self.once(3) {
+                    if on { self.stop_camera() } else { self.start_camera() }
+                    self.done(3);
+                }
+                if look::icon_button(ui, Icon::Settings, "Configure Virtual Camera").clicked() {
+                    self.dialogs.camera = true;
+                }
+            });
             let studio = self.prefs.studio.on;
             if look::wide_button(ui, wide, "Studio Mode", studio.then_some(tone().select)).clicked() {
                 self.set_studio(!studio);

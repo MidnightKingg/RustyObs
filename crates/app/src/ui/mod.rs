@@ -2,6 +2,7 @@
 
 mod acts;
 mod audio;
+mod camera;
 mod canvas;
 mod chat;
 mod dialogs;
@@ -13,6 +14,7 @@ mod menus;
 mod outputs;
 mod pages;
 mod played;
+mod projectors;
 mod properties;
 mod scenes;
 mod settings;
@@ -58,7 +60,11 @@ const PREVIEW: u64 = 1 << 33;
 /// The web page that is clicked in.
 const TOUCHED: u64 = 1 << 34;
 
+/// Added to the numbers of the projectors for what they show.
+const FULL: u64 = 1 << 35;
+
 pub use docks::Layout;
+pub use projectors::Projector;
 
 /// What a file is asked for.
 enum Purpose {
@@ -107,6 +113,7 @@ pub struct Desk {
     pub settings: Settings,
     pub prefs: Prefs,
     pub full_screen: bool,
+    pub projectors: Vec<Projector>,
     /// Ctrl+V was pressed. The interface library only says so if there is a text to paste.
     pub pasting: bool,
     /// The pictures that the window shows, by the numbers they have in it.
@@ -149,8 +156,8 @@ pub struct Desk {
     drag: Option<canvas::Drag>,
     /// The canvas or a source in the list has the focus: arrows and Delete are for what is chosen.
     focused: bool,
-    /// When the buttons for the stream, the recording and the replay buffer were pressed last.
-    pressed: [Option<Instant>; 3],
+    /// When the buttons for the stream, the recording, the replay buffer and the camera were pressed last.
+    pressed: [Option<Instant>; 4],
     /// RustyObs is the program that the user works with, as far as the window knows.
     pub in_front: bool,
     /// Keys are for a text now, or for a hotkey that is chosen.
@@ -162,6 +169,7 @@ pub struct Desk {
     holding: Vec<(u16, Act)>,
     /// Asks which keys are pressed, when hotkeys are chosen.
     any_key: fn() -> Option<Combo>,
+    open_camera: camera::OpenCamera,
     naming: Option<Naming>,
     devices: Devices,
     asking: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
@@ -195,7 +203,7 @@ impl Desk {
         // It has to be known when the first stream begins.
         devices.backend();
         let accounts = Accounts::open(home.join("accounts.dat"), web, &mut notices);
-        Self {
+        let mut this = Self {
             studio,
             pictures: HashMap::new(),
             settled: project.clone(),
@@ -209,6 +217,7 @@ impl Desk {
             settings,
             prefs,
             full_screen: false,
+            projectors: Vec::new(),
             pasting: false,
             changed: None,
             history: History::default(),
@@ -230,13 +239,14 @@ impl Desk {
             dialogs: Default::default(),
             drag: None,
             focused: false,
-            pressed: [None; 3],
+            pressed: [None; 4],
             in_front: false,
             typing: false,
             watch: None,
             watched: Vec::new(),
             holding: Vec::new(),
             any_key: keys::any,
+            open_camera: rusty_win::camera::Camera::start,
             naming: None,
             devices,
             asking: None,
@@ -255,7 +265,9 @@ impl Desk {
             view: View::default(),
             closed: false,
             dressed: String::new(),
-        }
+        };
+        this.open_projectors();
+        this
     }
 
     /// The user wants to close the window. Returns whether it may.
@@ -274,6 +286,7 @@ impl Desk {
 
     /// While the window is minimized: what cannot wait until it is seen again.
     pub fn unseen(&mut self) {
+        self.look();
         self.answered();
         self.watch_outputs();
         self.watch_chat();
@@ -290,12 +303,7 @@ impl Desk {
 
     /// Draws the window and does what the user asks.
     pub fn show(&mut self, ui: &mut Ui) {
-        self.view = self.studio.view();
-        self.pictures.clear();
-        self.pictures.extend(self.view.program.clone().map(|p| (PROGRAM, p)));
-        self.pictures.extend(self.view.preview.clone().map(|p| (PREVIEW, p)));
-        self.pictures.extend(self.view.thumbs.iter().map(|(id, p)| (u64::from(*id), p.clone())));
-        self.pictures.extend(self.view.inputs.iter().map(|(id, p)| (INPUTS + u64::from(*id), p.clone())));
+        self.look();
         self.dress(ui.ctx());
         if self.troubles.0.elapsed() > Duration::from_millis(500) {
             self.troubles = (Instant::now(), self.studio.troubles());
@@ -325,6 +333,17 @@ impl Desk {
         }
         self.typing = ui.ctx().text_edit_focused() || self.naming.is_some() || self.dialogs.interact.is_some() || self.dialogs.sheet.as_ref().is_some_and(|s| s.choosing());
         self.settle(ui.ctx());
+    }
+
+    /// Takes the newest pictures of the stage.
+    fn look(&mut self) {
+        self.view = self.studio.view();
+        self.pictures.clear();
+        self.pictures.extend(self.view.program.clone().map(|p| (PROGRAM, p)));
+        self.pictures.extend(self.view.preview.clone().map(|p| (PREVIEW, p)));
+        self.pictures.extend(self.view.thumbs.iter().map(|(id, p)| (u64::from(*id), p.clone())));
+        self.pictures.extend(self.view.inputs.iter().map(|(id, p)| (INPUTS + u64::from(*id), p.clone())));
+        self.follow_projectors();
     }
 
     /// Puts on the theme and the size that are chosen.
@@ -362,7 +381,7 @@ impl Desk {
         });
     }
 
-    fn notice(&mut self, text: impl Into<String>) {
+    pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         if !self.notices.contains(&text) {
             self.notices.push(text);

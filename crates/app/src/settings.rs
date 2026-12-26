@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::film::{Film, Take};
 use crate::library::{self, FIRST, Shelf};
+use crate::stage::Shows;
 use crate::stream::Goal;
 use crate::ui::Layout;
 
@@ -403,6 +404,19 @@ pub struct Prefs {
     pub met_chat: bool,
     /// Where the user does not want to write to, of the chats that are connected.
     pub chat_not_to: Vec<Platform>,
+    pub projectors: Projectors,
+    /// What the virtual camera shows.
+    pub camera: Shows,
+}
+
+/// How projectors are, and those that are opened with the program: what they show, and on which display.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Projectors {
+    pub on_top: bool,
+    pub hide_pointer: bool,
+    pub keep: bool,
+    pub open: Vec<(Shows, Option<String>)>,
 }
 
 /// When hotkeys do something.
@@ -535,6 +549,8 @@ impl Default for Prefs {
             colors: Colors::default(),
             met_chat: false,
             chat_not_to: Vec::new(),
+            projectors: Projectors::default(),
+            camera: Shows::Program,
         }
     }
 }

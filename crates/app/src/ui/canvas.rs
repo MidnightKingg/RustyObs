@@ -8,6 +8,7 @@ use rusty_core::project::{Crop, Id, Layer, Project, Size};
 use super::{Desk, PREVIEW, PROGRAM, context_menu, show_picture};
 use crate::look::tone;
 use crate::settings::Snap;
+use crate::stage::Shows;
 
 /// Lines that something snapped to.
 const SNAPPED: Color32 = Color32::from_rgb(0x46, 0xD1, 0x7B);
@@ -257,6 +258,8 @@ impl Desk {
                     self.shoot(view.preview.or(view.program));
                 }
                 ui.checkbox(&mut self.sight.locked, "Lock Preview");
+                ui.separator();
+                self.projector_menu(ui, "Preview", Shows::Preview);
             }
         });
         if self.sight.locked {

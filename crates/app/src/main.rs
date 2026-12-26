@@ -32,19 +32,18 @@ use egui_winit::winit;
 use rusty_core::keys::Held;
 use rusty_win::desk::Begin;
 use rusty_win::gpu::Gpu;
-use rusty_win::show::{Brush, Surface};
+use rusty_win::show::Brush;
 use rusty_win::{ask, desk, keys, say};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::platform::windows::IconExtWindows;
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Fullscreen, Icon, Window, WindowId, WindowLevel};
+use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::stage::Studio;
 use crate::ui::Desk;
+use crate::window::{Pane, no_card};
 
 const TITLE: &str = "RustyObs";
 
@@ -71,20 +70,16 @@ struct App {
     open: Option<Open>,
 }
 
-/// The window and all that is in it.
+/// The window, those of the projectors, and all that is in them.
 struct Open {
-    window: Window,
+    main: Pane,
+    /// With the numbers and the displays of their projectors.
+    projectors: Vec<(u64, Option<String>, Pane)>,
     gpu: Gpu,
-    surface: Surface,
     brush: Brush,
-    textures: window::Textures,
-    ctx: egui::Context,
-    state: egui_winit::State,
     desk: Desk,
     /// A picture of the stage waits to be shown.
     waiting: Arc<AtomicBool>,
-    /// Where the mouse was last.
-    pointer: PhysicalPosition<f64>,
     ctrl: bool,
     /// Whether it is on top of the others, and fills the display.
     shown_as: (bool, bool),
@@ -93,37 +88,17 @@ struct Open {
 
 impl Open {
     fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) -> Result<Self, String> {
-        let cannot = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
         let home = settings::home();
         let mut notices = Vec::new();
         let saved = settings::load(&home, &mut notices)?;
         notices.extend(std::env::var(AGAIN).ok());
         let (begin, (w, h, maximized)) = (desk::begin(), saved.0.window);
-        let icon = Icon::from_resource(1, None).ok();
-        let look = Window::default_attributes().with_title(TITLE).with_visible(false).with_window_icon(icon);
-        let look = look.with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(900, 600)).with_maximized(maximized).with_active(begin == Begin::InFront);
-        let window = events.create_window(look).map_err(|e| cannot("The window cannot be opened", &e))?;
-        let handle = match window.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-            _ => return Err("The window cannot be opened.".into()),
-        };
-
-        let graphics = |e| cannot("RustyObs needs a graphics card with Direct3D 11", &say(&e));
-        let gpu = Gpu::new().map_err(graphics)?;
-        let size = window.inner_size();
-        let surface = Surface::new(&gpu, handle, (size.width, size.height)).map_err(graphics)?;
-        let brush = Brush::new(&gpu).map_err(graphics)?;
-
-        let ctx = egui::Context::default();
-        look::letters(&ctx);
-        look::dress(&ctx, &saved.0.theme);
-        // The size is a setting, and Ctrl with plus and minus is not one.
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let gpu = Gpu::new().map_err(|e| no_card(&e))?;
+        let look = Window::default_attributes().with_title(TITLE).with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(900, 600)).with_maximized(maximized).with_active(begin == Begin::InFront);
+        let main = Pane::new(events, proxy, &gpu, look, &saved.0.theme)?;
+        let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
         let later = proxy.clone();
-        ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
-        let scale = window.scale_factor() as f32;
-        let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(scale), Some(winit::window::Theme::Dark), Some(8192));
-        state.init_accesskit(events, &window, proxy.clone());
+        main.ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
 
         let waiting = Arc::new(AtomicBool::new(false));
         let (new, waits) = (proxy.clone(), waiting.clone());
@@ -132,41 +107,72 @@ impl Open {
                 _ = new.send_event(Event::Drawn);
             }
         };
-        let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(graphics)?;
-        let mut desk = Desk::new(studio, saved, home, handle, notices, Arc::new(accounts::Internet));
+        let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(|e| no_card(&e))?;
+        let mut desk = Desk::new(studio, saved, home, main.handle, notices, Arc::new(accounts::Internet));
         let pressed = proxy.clone();
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
-        window.set_visible(true);
+        main.window.set_visible(true);
         if begin == Begin::Minimized {
-            window.set_minimized(true);
+            main.window.set_minimized(true);
         }
-        Ok(Self { window, gpu, surface, brush, textures: Default::default(), ctx, state, desk, waiting, pointer: Default::default(), since: Instant::now(), ctrl: false, shown_as: (false, false) })
+        Ok(Self { main, projectors: Vec::new(), gpu, brush, desk, waiting, since: Instant::now(), ctrl: false, shown_as: (false, false) })
     }
 
-    fn seen(&self) -> bool {
-        self.window.is_minimized() != Some(true) && self.surface.size().0 > 0
-    }
-
-    fn draw(&mut self, events: &ActiveEventLoop) {
+    fn draw(&mut self, events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) {
         self.waiting.store(false, Ordering::Relaxed);
-        let input = self.state.take_egui_input(&self.window);
-        let mut out = self.ctx.run_ui(input, |ui| self.desk.show(ui));
-        self.state.handle_platform_output(&self.window, std::mem::take(&mut out.platform_output));
-        let (surface, brush) = (&mut self.surface, &mut self.brush);
-        let size = surface.size();
-        let background = egui::Rgba::from(look::tone().window).to_array();
-        let drawn = self.textures.draw(&self.gpu, &self.ctx, out, size, &self.desk.pictures, |scale, pieces| surface.draw(brush, background, scale, pieces));
+        let drawn = self.main.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.show(ui));
         let wanted = (self.desk.prefs.on_top, self.desk.full_screen);
         if wanted != self.shown_as {
             self.shown_as = wanted;
-            self.window.set_window_level(if wanted.0 { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
-            self.window.set_fullscreen(wanted.1.then_some(Fullscreen::Borderless(None)));
+            self.main.window.set_window_level(level(wanted.0));
+            self.main.window.set_fullscreen(wanted.1.then_some(Fullscreen::Borderless(None)));
         }
+        self.follow_projectors(events, proxy);
         if self.desk.closed() {
             self.end(events);
         } else if drawn.is_err() {
             self.check_card(events);
         }
+    }
+
+    /// Opens and closes the windows of the projectors, and moves them to their displays.
+    fn follow_projectors(&mut self, events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) {
+        let wanted = self.desk.projectors.clone();
+        self.projectors.retain(|(id, ..)| wanted.iter().any(|p| p.id == *id));
+        // A display that is not there any more, or not yet.
+        let fullscreen = |display: &str| events.available_monitors().find(|m| m.name().as_deref() == Some(display)).map(|m| Fullscreen::Borderless(Some(m)));
+        for projector in &wanted {
+            let full = projector.display.as_deref().and_then(fullscreen);
+            match self.projectors.iter_mut().find(|(id, ..)| *id == projector.id) {
+                Some((_, display, pane)) if *display != projector.display => {
+                    display.clone_from(&projector.display);
+                    pane.window.set_fullscreen(full);
+                }
+                Some(_) => {}
+                None => {
+                    let look = Window::default_attributes().with_title(self.desk.projector_title(projector)).with_inner_size(LogicalSize::new(960, 540)).with_min_inner_size(LogicalSize::new(160, 90)).with_fullscreen(full);
+                    match Pane::new(events, proxy, &self.gpu, look, &self.desk.prefs.theme) {
+                        Ok(pane) => {
+                            desk::hide_from_capture(pane.handle, self.desk.prefs.hidden);
+                            desk::dress(pane.handle, [0; 3], [255; 3], true);
+                            pane.window.set_window_level(level(self.desk.prefs.projectors.on_top));
+                            pane.window.set_visible(true);
+                            self.projectors.push((projector.id, projector.display.clone(), pane));
+                        }
+                        Err(why) => {
+                            self.desk.projectors.retain(|p| p.id != projector.id);
+                            self.desk.notice(why);
+                        }
+                    }
+                }
+            }
+        }
+        self.look();
+    }
+
+    /// The stage has to know whether somebody sees what it draws.
+    fn look(&self) {
+        self.desk.studio.shared.watched.store(self.main.seen() || !self.projectors.is_empty(), Ordering::Relaxed);
     }
 
     fn end(&mut self, events: &ActiveEventLoop) {
@@ -190,14 +196,35 @@ impl Open {
     }
 
     fn keep_size(&mut self) {
-        let size: LogicalSize<u32> = self.window.inner_size().to_logical(self.window.scale_factor());
-        let (maximized, seen) = (self.window.is_maximized(), self.seen());
+        let main = &self.main.window;
+        let size: LogicalSize<u32> = main.inner_size().to_logical(main.scale_factor());
+        let (maximized, seen) = (main.is_maximized(), self.main.seen());
         let window = &mut self.desk.prefs.window;
         window.2 = maximized;
         if !maximized && seen && !self.desk.full_screen {
             (window.0, window.1) = (size.width, size.height);
         }
     }
+
+    /// Something happened to the window of a projector. What is chosen in it is done with the next picture.
+    fn projected(&mut self, window: WindowId, event: &WindowEvent) {
+        let Some((id, _, pane)) = self.projectors.iter_mut().find(|(.., pane)| pane.window.id() == window) else { return };
+        let id = *id;
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if pane.seen() {
+                _ = pane.draw(&self.gpu, &mut self.brush, &mut self.desk, |desk, ui| desk.projector(ui, id));
+                pane.window.set_window_level(level(self.desk.prefs.projectors.on_top));
+            }
+        } else if matches!(event, WindowEvent::CloseRequested) {
+            self.desk.projectors.retain(|p| p.id != id);
+        } else {
+            pane.happened(event);
+        }
+    }
+}
+
+fn level(on_top: bool) -> WindowLevel {
+    if on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }
 }
 
 impl ApplicationHandler<Event> for App {
@@ -216,20 +243,25 @@ impl ApplicationHandler<Event> for App {
     fn new_events(&mut self, events: &ActiveEventLoop, cause: StartCause) {
         if let (StartCause::ResumeTimeReached { .. }, Some(open)) = (cause, &self.open) {
             events.set_control_flow(ControlFlow::Wait);
-            open.window.request_redraw();
+            open.main.window.request_redraw();
         }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         let Some(open) = &mut self.open else { return };
         match event {
-            Event::Drawn if open.seen() => open.window.request_redraw(),
             Event::Drawn => {
-                open.waiting.store(false, Ordering::Relaxed);
-                open.desk.unseen();
-                open.check_card(events);
+                if open.main.seen() {
+                    open.main.window.request_redraw();
+                } else {
+                    open.waiting.store(false, Ordering::Relaxed);
+                    open.desk.unseen();
+                    open.follow_projectors(events, &self.proxy);
+                    open.check_card(events);
+                }
+                open.projectors.iter().for_each(|(.., pane)| pane.window.request_redraw());
             }
-            Event::Repaint(Duration::ZERO) => open.window.request_redraw(),
+            Event::Repaint(Duration::ZERO) => open.main.window.request_redraw(),
             Event::Repaint(delay) => {
                 if let Some(at) = Instant::now().checked_add(delay) {
                     let sooner = !matches!(events.control_flow(), ControlFlow::WaitUntil(then) if then < at);
@@ -238,59 +270,49 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Key(key, down, held) => {
                 open.desk.key(key, down, held);
-                open.window.request_redraw();
+                open.main.window.request_redraw();
             }
-            Event::Access(Access { window_event, .. }) => {
+            Event::Access(Access { window_id, window_event }) => {
+                let pane = std::iter::once(&mut open.main).chain(open.projectors.iter_mut().map(|(.., pane)| pane)).find(|pane| pane.window.id() == window_id);
+                let Some(pane) = pane else { return };
                 match window_event {
-                    AccessEvent::InitialTreeRequested => open.ctx.enable_accesskit(),
-                    AccessEvent::ActionRequested(request) => open.state.on_accesskit_action_request(request),
-                    AccessEvent::AccessibilityDeactivated => open.ctx.disable_accesskit(),
+                    AccessEvent::InitialTreeRequested => pane.ctx.enable_accesskit(),
+                    AccessEvent::ActionRequested(request) => pane.state.on_accesskit_action_request(request),
+                    AccessEvent::AccessibilityDeactivated => pane.ctx.disable_accesskit(),
                 }
-                open.window.request_redraw();
+                pane.window.request_redraw();
             }
         }
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, events: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
         let Some(open) = &mut self.open else { return };
-        let answer = open.state.on_window_event(&open.window, &event);
-        match event {
-            WindowEvent::RedrawRequested => {
-                if open.seen() {
-                    open.draw(events);
-                }
-                return;
+        if window != open.main.window.id() {
+            return open.projected(window, &event);
+        }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if open.main.seen() {
+                open.draw(events, &self.proxy);
             }
+            return;
+        }
+        open.main.happened(&event);
+        match event {
             WindowEvent::CloseRequested => {
                 if open.desk.close() {
                     open.end(events);
                 } else {
                     // The question has to be seen.
-                    open.window.set_minimized(false);
-                    open.window.request_redraw();
+                    open.main.window.set_minimized(false);
+                    open.main.window.request_redraw();
                 }
             }
-            WindowEvent::Resized(PhysicalSize { width, height }) => {
-                open.desk.studio.shared.watched.store(width > 0, Ordering::Relaxed);
-                _ = open.surface.resize((width, height));
-                if width > 0 {
-                    open.window.request_redraw();
-                }
-            }
-            WindowEvent::CursorMoved { position, .. } => open.pointer = position,
-            // If the mouse is back where it left, as after another window was in front, winit does not say
-            // where that is, and egui would ignore clicks until it moves.
-            WindowEvent::CursorEntered { device_id } => {
-                _ = open.state.on_window_event(&open.window, &WindowEvent::CursorMoved { device_id, position: open.pointer });
-            }
+            WindowEvent::Resized(_) => open.look(),
             WindowEvent::Focused(focused) => open.desk.in_front = focused,
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
             WindowEvent::ModifiersChanged(held) => open.ctrl = held.state().control_key(),
             WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, physical_key: PhysicalKey::Code(KeyCode::KeyV), repeat: false, .. }, .. } => open.desk.pasting |= open.ctrl,
             _ => {}
-        }
-        if answer.repaint {
-            open.window.request_redraw();
         }
     }
 }

@@ -295,12 +295,12 @@ impl Work {
 }
 
 /// Writes a picture out, its rows without gaps.
-fn read(gpu: &Gpu, picture: &Nv12, wide: u32, into: &mut [u8]) -> Result<()> {
+pub(crate) fn read(gpu: &Gpu, picture: &Nv12, wide: u32, into: &mut [u8]) -> Result<()> {
     let wide = wide as usize;
     gpu.read_texture(&picture.texture, |data, pitch, _| data.chunks(pitch).zip(into.chunks_exact_mut(wide)).for_each(|(from, to)| to.copy_from_slice(&from[..wide])))
 }
 
-fn long((width, height): Size) -> usize {
+pub(crate) fn long((width, height): Size) -> usize {
     width as usize * height as usize * 3 / 2
 }
 

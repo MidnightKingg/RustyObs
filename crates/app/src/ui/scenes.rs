@@ -131,6 +131,7 @@ impl Desk {
             ui.separator();
             self.filters_menu(ui, id);
             ui.menu_button("Transition Override", |ui| self.override_menu(ui, id));
+            self.projector_menu(ui, "Scene", crate::stage::Shows::Scene(id));
             ui.separator();
             ui.checkbox(&mut self.prefs.scene_grid, "Grid Mode");
         });

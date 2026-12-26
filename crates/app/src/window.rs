@@ -1,4 +1,4 @@
-//! From what the interface library wants drawn to triangles on the graphics card.
+//! The windows, and the way from what the interface library wants drawn to triangles on the graphics card.
 
 use std::collections::HashMap;
 
@@ -7,7 +7,19 @@ use egui::{FullOutput, ImageData, TextureId};
 use rusty_core::project::Size;
 use rusty_win::Result;
 use rusty_win::gpu::{Gpu, Picture};
-use rusty_win::show::Piece;
+use rusty_win::say;
+use rusty_win::show::{Brush, Piece, Surface};
+use egui_winit::winit;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::platform::windows::IconExtWindows;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::{Icon, Theme, Window, WindowAttributes};
+
+use crate::Event;
+use crate::look;
+use crate::ui::Desk;
 
 /// The letters and shapes that are used again and again.
 #[derive(Default)]
@@ -49,4 +61,81 @@ impl Textures {
         }
         drawn
     }
+}
+
+/// A window of Windows' own, and what draws the interface in it.
+pub struct Pane {
+    pub window: Window,
+    pub handle: isize,
+    pub ctx: egui::Context,
+    pub state: egui_winit::State,
+    surface: Surface,
+    textures: Textures,
+    /// Where the mouse was last.
+    pointer: PhysicalPosition<f64>,
+}
+
+impl Pane {
+    pub fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>, gpu: &Gpu, look: WindowAttributes, theme: &str) -> std::result::Result<Self, String> {
+        let icon = Icon::from_resource(1, None).ok();
+        let window = events.create_window(look.with_visible(false).with_window_icon(icon)).map_err(|e| format!("The window cannot be opened: {e}"))?;
+        let handle = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+            _ => return Err("The window cannot be opened.".into()),
+        };
+        let size = window.inner_size();
+        let surface = Surface::new(gpu, handle, (size.width, size.height)).map_err(|e| no_card(&e))?;
+        let ctx = egui::Context::default();
+        look::letters(&ctx);
+        look::dress(&ctx, theme);
+        // The size is a setting, and Ctrl with plus and minus is not one.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let scale = window.scale_factor() as f32;
+        let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(scale), Some(Theme::Dark), Some(8192));
+        state.init_accesskit(events, &window, proxy.clone());
+        Ok(Self { window, handle, ctx, state, surface, textures: Textures::default(), pointer: Default::default() })
+    }
+
+    pub fn seen(&self) -> bool {
+        self.window.is_minimized() != Some(true) && self.surface.size().0 > 0
+    }
+
+    /// Draws what `show` puts in the window of `desk`.
+    pub fn draw(&mut self, gpu: &Gpu, brush: &mut Brush, desk: &mut Desk, mut show: impl FnMut(&mut Desk, &mut egui::Ui)) -> rusty_win::Result<()> {
+        let input = self.state.take_egui_input(&self.window);
+        let mut out = self.ctx.run_ui(input, |ui| show(desk, ui));
+        self.state.handle_platform_output(&self.window, std::mem::take(&mut out.platform_output));
+        let size = self.surface.size();
+        let surface = &mut self.surface;
+        let background = egui::Rgba::from(look::tone().window).to_array();
+        self.textures.draw(gpu, &self.ctx, out, size, &desk.pictures, |scale, pieces| surface.draw(brush, background, scale, pieces))
+    }
+
+    /// Takes what happened to the window, and has it drawn anew if that changes it.
+    pub fn happened(&mut self, event: &WindowEvent) {
+        let answer = self.state.on_window_event(&self.window, event);
+        match *event {
+            WindowEvent::Resized(PhysicalSize { width, height }) => {
+                _ = self.surface.resize((width, height));
+                if width > 0 {
+                    self.window.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => self.pointer = position,
+            // If the mouse is back where it left, as after another window was in front, winit does not say
+            // where that is, and egui would ignore clicks until it moves.
+            WindowEvent::CursorEntered { device_id } => {
+                _ = self.state.on_window_event(&self.window, &WindowEvent::CursorMoved { device_id, position: self.pointer });
+            }
+            _ => {}
+        }
+        if answer.repaint {
+            self.window.request_redraw();
+        }
+    }
+}
+
+/// What is said where nothing can be drawn.
+pub fn no_card(e: &rusty_win::Error) -> String {
+    format!("RustyObs needs a graphics card with Direct3D 11: {}", say(e))
 }

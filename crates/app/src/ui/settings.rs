@@ -928,6 +928,10 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
     ui.checkbox(&mut prefs.studio.double, "Transition to scene when double-clicked");
     ui.checkbox(&mut prefs.studio.stacked, "Enable portrait/vertical layout");
     ui.checkbox(&mut prefs.studio.names, "Show preview/program labels");
+    heading(ui, "Projectors");
+    ui.checkbox(&mut prefs.projectors.hide_pointer, "Hide cursor over projectors");
+    ui.checkbox(&mut prefs.projectors.on_top, "Make projectors always on top");
+    ui.checkbox(&mut prefs.projectors.keep, "Save projectors on exit");
     heading(ui, "Window");
     ui.checkbox(&mut prefs.hidden, "Hide RustyObs windows from screen capture");
     ui.checkbox(&mut prefs.on_top, "Always On Top");

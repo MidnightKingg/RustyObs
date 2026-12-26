@@ -13,6 +13,7 @@ use rusty_core::geometry::{Point, Rect, Turned};
 use rusty_core::group::{Inner, Lens, Within};
 use rusty_core::project::{Id, Layer, Project, Scene, Size, Source};
 use rusty_core::transition::{Program, Shot, Way};
+use rusty_win::camera::{self, Camera};
 use rusty_win::clock::{SECOND, now};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
@@ -21,6 +22,7 @@ use rusty_win::page::Pages;
 use rusty_win::gpu::{Canvas, Gpu, Picture};
 use rusty_win::player::{Order, Tools};
 use rusty_win::{Result, say};
+use serde::{Deserialize, Serialize};
 
 use crate::mixer::Mixer;
 use crate::reel::Reel;
@@ -28,6 +30,8 @@ use crate::sources::{Look, Open, Sources, which};
 
 /// How wide the small pictures of the scenes are.
 const THUMB: u32 = 384;
+/// The same where they are seen in a projector.
+const LARGE_THUMB: u32 = 640;
 /// How often they are drawn.
 const THUMBS: i64 = SECOND / 5;
 /// All of a picture.
@@ -46,6 +50,30 @@ pub struct Output {
     pub lost: Arc<AtomicU64>,
 }
 
+/// What a projector or the virtual camera shows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shows {
+    #[default]
+    Program,
+    Preview,
+    Scene(Id),
+    Source(Id),
+    /// The program, the preview and all scenes. Only for a projector.
+    Multiview,
+}
+
+impl Shows {
+    /// Whether it is there.
+    pub fn is_in(self, project: &Project) -> bool {
+        match self {
+            Self::Scene(id) => project.scenes.iter().any(|s| s.id == id),
+            Self::Source(id) => project.input(id).is_some_and(|i| !i.source.is_sound()),
+            _ => true,
+        }
+    }
+}
+
 /// What the window shows of the stage.
 #[derive(Default, Clone)]
 pub struct View {
@@ -56,8 +84,21 @@ pub struct View {
     /// How large the picture of each input is.
     pub sizes: HashMap<Id, Size>,
     pub inputs: HashMap<Id, Picture>,
+    /// The scenes and sources that somebody wants, as large as they are.
+    pub full: HashMap<Shows, Picture>,
     /// Why the stage stands still, if so.
     pub trouble: Option<String>,
+}
+
+impl View {
+    pub fn of(&self, shows: Shows) -> Option<&Picture> {
+        match shows {
+            // Outside of the Studio Mode both are the same.
+            Shows::Preview => self.preview.as_ref().or(self.program.as_ref()),
+            Shows::Program | Shows::Multiview => self.program.as_ref(),
+            Shows::Scene(_) | Shows::Source(_) => self.full.get(&shows),
+        }
+    }
 }
 
 /// What is to be drawn.
@@ -74,6 +115,10 @@ pub struct Shared {
     pub outputs: Mutex<Vec<Output>>,
     /// The encoders at work, for others that want the same.
     pub reels: Mutex<Vec<Weak<Reel>>>,
+    /// What projectors and the virtual camera show.
+    pub wanted: Mutex<Vec<Shows>>,
+    /// The virtual camera, while it is on, and what it shows.
+    pub camera: Mutex<Option<(Shows, Camera)>>,
     view: Mutex<View>,
     /// Somebody looks: the window is not minimized.
     pub watched: AtomicBool,
@@ -108,6 +153,8 @@ impl Studio {
             fps: fps.into(),
             outputs: Mutex::default(),
             reels: Mutex::default(),
+            wanted: Mutex::default(),
+            camera: Mutex::default(),
             view: Mutex::default(),
             watched: true.into(),
             frames: 0.into(),
@@ -117,7 +164,7 @@ impl Studio {
         });
         let (tools, mixer, pages) = (Tools::new(gpu)?, Mixer::start(), Pages::start(folder));
         let sources = Sources::start(&tools, pages.clone(), mixer.lines());
-        let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new(), film: None };
+        let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new(), camera: Default::default(), film: None };
         let worker = thread::spawn(move || stage.run(&drawn));
         let this = Self { gpu: gpu.clone(), shared, mixer, sources, pages, worker: Some(worker) };
         this.follow(project, &whole(project), false);
@@ -184,6 +231,8 @@ enum For {
     Preview,
     Thumb(Id),
     Input(Id),
+    /// By itself, as large as it is.
+    Full(Id),
 }
 
 /// Something in it that has layers of its own; 0 for all of it.
@@ -212,6 +261,8 @@ struct Stage {
     /// Those that have layers of their own, and when they were drawn.
     inner: HashMap<What, (i64, Picture)>,
     pools: HashMap<Size, Pool>,
+    /// Those for the virtual camera.
+    camera: (Size, Pool),
     /// The film that is played over a transition, and when that began.
     film: Option<(PathBuf, i64)>,
 }
@@ -248,7 +299,7 @@ impl Stage {
             let long = SECOND / i64::from(fps);
             // Nobody sees it: just often enough to be there at once.
             let watched = shared.watched.load(Ordering::Relaxed);
-            frame += if working || watched { 1 } else { i64::from(fps / 5).max(1) };
+            frame += if working || watched || shared.camera.lock().unwrap().is_some() { 1 } else { i64::from(fps / 5).max(1) };
             let time = |frame: i64| start + frame * SECOND / i64::from(fps);
             let wait = time(frame) - now();
             if wait > 0 {
@@ -261,7 +312,8 @@ impl Stage {
                 shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add((missed / o.every) as u64, Ordering::Relaxed));
             }
             let at = time(frame);
-            let small = watched && at >= thumbs_due;
+            let multiview = shared.wanted.lock().unwrap().contains(&Shows::Multiview);
+            let small = watched && (multiview || at >= thumbs_due);
             if small {
                 thumbs_due = at + THUMBS;
             }
@@ -293,12 +345,18 @@ impl Stage {
         let mut seen: Vec<(&Scene, Within)> = vec![(&program.on.scene, program.on.within())];
         seen.extend(passing.iter().map(|(p, _)| (&p.from.scene, p.from.within())));
         seen.extend(studio.then(|| (project.scene(), project.within())));
-        let looked = self.shared.watched.load(Ordering::Relaxed) || !self.shared.outputs.lock().unwrap().is_empty();
+        let wanted = self.shared.wanted.lock().unwrap().clone();
+        let multiview = wanted.contains(&Shows::Multiview);
+        seen.extend(project.scenes.iter().filter(|s| multiview || wanted.contains(&Shows::Scene(s.id))).map(|s| (s, project.within())));
+        let alone: Vec<Id> = wanted.iter().filter_map(|w| if let Shows::Source(id) = w { Some(*id) } else { None }).collect();
+        let within = project.within();
+        let is_seen = |id: Id| seen.iter().any(|(s, within)| within.shows(&s.layers, id)) || alone.iter().any(|one| *one == id || within.inner(*one).is_some_and(|inner| within.shows(inner.layers(), id)));
+        let looked = self.shared.watched.load(Ordering::Relaxed) || !self.shared.outputs.lock().unwrap().is_empty() || self.shared.camera.lock().unwrap().is_some();
         for (id, live) in &open.inputs {
             let on = |(scene, within): &(&Scene, Within)| within.shows(&scene.layers, *id);
-            live.seen(seen.iter().any(on), seen.iter().take(1 + usize::from(passing.is_some())).any(on), looked);
+            live.seen(is_seen(*id), seen.iter().take(1 + usize::from(passing.is_some())).any(on), looked);
         }
-        self.dress(&now, &seen, small)?;
+        self.dress(&now, &|id| small || is_seen(id))?;
         self.roll(&open, passing.and_then(|(p, _)| if let Way::Stinger { file, .. } = &p.way { Some((file.clone(), p.pace.begun)) } else { None }));
 
         // The window may still show the canvas of the program. When a transition begins, it becomes the one for
@@ -328,7 +386,8 @@ impl Stage {
         let preview = if *studio { Some(self.scene(&now, For::Preview, (project.scene(), project.within()), project.canvas)?.picture) } else { None };
         let mut thumbs = HashMap::new();
         if small {
-            let size = (THUMB, (THUMB * project.canvas.1 / project.canvas.0).max(1));
+            let wide = if multiview { LARGE_THUMB } else { THUMB };
+            let size = (wide, (wide * project.canvas.1 / project.canvas.0).max(1));
             for scene in &project.scenes {
                 thumbs.insert(scene.id, self.scene(&now, For::Thumb(scene.id), (scene, project.within()), size)?.picture);
             }
@@ -340,6 +399,25 @@ impl Stage {
                 self.looks.extend(picture.map(|p| (input.id, Look::Picture(p))));
             }
         }
+        let mut full = HashMap::new();
+        for shows in wanted.iter().filter(|w| w.is_in(project)) {
+            let picture = match *shows {
+                Shows::Scene(id) => project.scenes.iter().find(|s| s.id == id).map(|scene| self.scene(&now, For::Full(id), (scene, within), project.canvas)).transpose()?.map(|c| c.picture),
+                Shows::Source(id) if within.inner(id).is_some() => self.inside(&now, (For::Input(id), id), within, 0)?,
+                Shows::Source(id) => match self.looks.get(&id) {
+                    Some(Look::Picture(picture) | Look::Plain(picture)) => Some(picture.clone()),
+                    Some(Look::Color(rgb, seen)) => {
+                        let (rgb, seen) = (*rgb, *seen);
+                        let canvas = self.canvas(((For::Full(id), 0), false), time, project.canvas, false)?;
+                        self.composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color(rgb), WHOLE, seen)))?;
+                        Some(canvas.picture)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            full.extend(picture.map(|p| (*shows, p)));
+        }
         // What was not used for a while is not needed any more.
         self.canvases.retain(|_, (used, _)| time - *used < SECOND);
         self.slots.retain(|_, (used, _)| time - *used < SECOND);
@@ -347,11 +425,23 @@ impl Stage {
         self.give(&picture, time, frame)?;
         let mut view = self.shared.view.lock().unwrap();
         view.trouble = None;
-        (view.program, view.preview) = (Some(picture.picture), preview);
+        (view.program, view.preview, view.full) = (Some(picture.picture), preview, full);
         view.inputs = self.looks.iter().filter_map(|(id, look)| if let Look::Picture(p) | Look::Plain(p) = look { Some((*id, p.clone())) } else { None }).collect();
         view.sizes = self.looks.iter().filter_map(|(id, look)| if let Look::Picture(p) = look { Some((*id, p.size)) } else { None }).collect();
         if small {
             view.thumbs = thumbs;
+        }
+        let (on, fps) = (self.shared.camera.lock().unwrap(), self.shared.fps());
+        // Other programs take no more than 60 a second.
+        let Some((shows, on)) = on.as_ref().filter(|_| frame % i64::from(fps.div_ceil(60)) == 0) else { return Ok(()) };
+        let Some(from) = view.of(*shows).cloned() else { return Ok(()) };
+        drop(view);
+        let size = camera::fitted(from.size);
+        if self.camera.0 != size {
+            self.camera = (size, Pool::default());
+        }
+        if let Some(picture) = self.camera.1.make(&self.gpu, &self.composer, &from, size)? {
+            on.give(picture, size, fps.min(60));
         }
         Ok(())
     }
@@ -369,15 +459,14 @@ impl Stage {
         self.film = film;
     }
 
-    /// Finds out what each input looks like after its filters. Unless `all` are wanted, those that are not in
-    /// the scenes that are `seen` stay as they were.
-    fn dress(&mut self, now: &Moment, seen: &[(&Scene, Within)], all: bool) -> Result<()> {
+    /// Finds out what each input looks like after its filters. Those that are not `wanted` stay as they were.
+    fn dress(&mut self, now: &Moment, wanted: &dyn Fn(Id) -> bool) -> Result<()> {
         let mut old = std::mem::take(&mut self.looks);
         for (id, live) in &now.open.inputs {
             let filters = now.project.filters(*id);
             let look = if !filters.iter().any(for_pictures) {
                 live.look(now.time)
-            } else if let Some(old) = old.remove(id).filter(|_| !all && !seen.iter().any(|(s, within)| within.shows(&s.layers, *id))) {
+            } else if let Some(old) = old.remove(id).filter(|_| !wanted(*id)) {
                 old
             } else {
                 match live.look(now.time) {
@@ -497,7 +586,7 @@ impl Stage {
             let picture = match made.get(&output.size) {
                 Some(picture) => picture.clone(),
                 None => {
-                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, program, output.size)?;
+                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, &program.picture, output.size)?;
                     made.insert(output.size, picture.clone());
                     picture
                 }
@@ -512,7 +601,7 @@ impl Stage {
 
 impl Pool {
     /// Nothing if all are still with the encoders.
-    fn make(&mut self, gpu: &Gpu, composer: &Composer, program: &Canvas, size: Size) -> Result<Option<Arc<Nv12>>> {
+    fn make(&mut self, gpu: &Gpu, composer: &Composer, from: &Picture, size: Size) -> Result<Option<Arc<Nv12>>> {
         let free = self.pictures.iter().find(|p| Arc::strong_count(p) == 1).cloned();
         let picture = match free {
             Some(picture) => picture,
@@ -523,11 +612,11 @@ impl Pool {
                 new
             }
         };
-        if program.picture.size == size {
-            composer.convert(&program.picture, &picture)?;
+        if from.size == size && from.opaque {
+            composer.convert(from, &picture)?;
         } else {
             let scaled = fitted(gpu, &mut self.scaled, size, true)?;
-            composer.scale(&program.picture, &scaled)?;
+            composer.scale(from, &scaled)?;
             composer.convert(&scaled.picture, &picture)?;
         }
         Ok(Some(picture))

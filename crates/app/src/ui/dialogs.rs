@@ -46,12 +46,14 @@ pub(super) struct Dialogs {
     pub told: Option<Told>,
     /// The web pages in docks, while they are edited.
     pub page_docks: Option<Vec<PageDock>>,
+    /// What the virtual camera shows.
+    pub camera: bool,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.camera
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -162,6 +164,7 @@ impl Desk {
         self.show_interact(ui);
         self.show_adding(ui);
         self.show_page_docks(ui);
+        self.camera_dialog(ui);
         self.show_sheet(ui);
         self.show_question(ui);
         self.show_sure(ui);

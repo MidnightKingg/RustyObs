@@ -9,8 +9,9 @@ use rusty_win::clock::{SECOND, now};
 use super::dialogs::{answers, leaves, window};
 use super::properties::browse;
 use super::sources::field;
-use super::{Desk, PROGRAM, Purpose, quiet, show_picture};
+use super::{Desk, PROGRAM, Purpose, context_menu, quiet, show_picture};
 use crate::look::{self, Icon, tone};
+use crate::stage::Shows;
 
 /// How wide the part between the preview and the program is.
 const BETWEEN: f32 = 190.0;
@@ -156,8 +157,9 @@ impl Desk {
         let inner = two.shrink(4.0);
         let seen = Rect::from_center_size(inner.center(), vec2(w, h) * (inner.width() / w).min(inner.height() / h).max(0.01));
         show_picture(ui, seen, PROGRAM, self.view.program.is_some());
-        let response = ui.allocate_rect(two, egui::Sense::hover());
+        let response = ui.allocate_rect(two, egui::Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Program"));
+        context_menu(ui, &response).show(|ui| self.projector_menu(ui, "Program", Shows::Program));
         ui.scope_builder(egui::UiBuilder::new().id_salt("between").max_rect(middle.shrink2(vec2(8.0, 22.0))), |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.between(ui));
         });

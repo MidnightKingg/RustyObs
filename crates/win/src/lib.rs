@@ -3,6 +3,7 @@
 
 pub mod aac;
 pub mod ask;
+pub mod camera;
 pub mod capture;
 pub mod clock;
 pub mod compose;

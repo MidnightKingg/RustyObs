@@ -117,6 +117,8 @@ pub fn acts(name: &str, id: Id) -> Vec<Act> {
         "OBSBasic.StartReplayBuffer" => Act::StartReplay,
         "OBSBasic.StopReplayBuffer" => Act::StopReplay,
         "OBSBasic.SaveReplayBuffer" | "ReplayBuffer.Save" => Act::SaveReplay,
+        "OBSBasic.StartVirtualCam" => Act::StartCamera,
+        "OBSBasic.StopVirtualCam" => Act::StopCamera,
         "OBSBasic.EnablePreviewProgram" => Act::StartStudioMode,
         "OBSBasic.DisablePreviewProgram" => Act::StopStudioMode,
         "OBSBasic.TogglePreviewProgram" => return vec![Act::StartStudioMode, Act::StopStudioMode],

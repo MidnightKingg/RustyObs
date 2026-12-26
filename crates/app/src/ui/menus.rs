@@ -13,6 +13,7 @@ use super::settings::Sheet;
 use super::{Desk, Named, Purpose};
 use crate::library::{self, Shelf};
 use crate::settings::{home, load_profile, load_scenes, new_scenes, parse_profile};
+use crate::stage::Shows;
 
 /// What can be done to the place of a source.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -161,6 +162,10 @@ impl Desk {
         ui.checkbox(&mut self.prefs.scene_grid, "Scenes as a Grid");
         ui.separator();
         self.dock_switch(ui, Dock::Stats);
+        ui.separator();
+        for (what, shows) in [("Multiview", Shows::Multiview), ("Program", Shows::Program), ("Preview", Shows::Preview)] {
+            self.projector_menu(ui, what, shows);
+        }
     }
 
     fn dock_switch(&mut self, ui: &mut Ui, dock: Dock) {
@@ -273,6 +278,10 @@ impl Desk {
         // Its numbers mean something else now: there is no way from the old scene to the new one.
         (self.program, self.left, self.bar) = (crate::stage::whole(&self.project), None, Default::default());
         self.dialogs.leave_scenes();
+        self.projectors.retain(|p| !matches!(p.shows, Shows::Scene(_) | Shows::Source(_)));
+        if matches!(self.prefs.camera, Shows::Scene(_) | Shows::Source(_)) {
+            self.camera_lost();
+        }
         self.meters.clear();
     }
 
@@ -495,6 +504,9 @@ impl Desk {
         ui.separator();
         if ui.add_enabled(self.view.inputs.contains_key(&input.id), Button::new("Screenshot")).clicked() {
             self.shoot_source(id);
+        }
+        if !input.source.is_sound() {
+            self.projector_menu(ui, "Source", Shows::Source(input.id));
         }
         if self.has_sound(&input) && ui.button("Advanced Audio Properties").clicked() {
             self.dialogs.sounds = Some(Default::default());

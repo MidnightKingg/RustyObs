@@ -2193,6 +2193,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rusty-camera"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "rusty-core"
 version = "0.1.0"
 dependencies = [
@@ -2205,6 +2213,7 @@ dependencies = [
 name = "rusty-win"
 version = "0.1.0"
 dependencies = [
+ "rusty-camera",
  "rusty-core",
  "webview2-com",
  "windows",

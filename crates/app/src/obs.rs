@@ -479,8 +479,8 @@ mod tests {
     #[test]
     fn a_simple_profile_comes_along() {
         let there = std::env::temp_dir();
-        let ini = format!("[Video]\nBaseCX=2560\nBaseCY=1440\nOutputCX=1920\nOutputCY=1080\nFPSCommon=59.94\n[SimpleOutput]\nFilePath={}\nVBitrate=8000\nABitrate=320\nStreamEncoder=nvenc\nNVENCPreset2=p7\nRecQuality=Small\nRecEncoder=nvenc_hevc\nRecFormat2=hybrid_mov\nRecRB=true\nRecRBTime=45\nFileNameWithoutSpace=true\n[Output]\nFilenameFormatting=%Y-%m-%d %H.%M %CCYY 100%%\nDelayEnable=true\nDelaySec=7\n[Audio]\nMonitoringDeviceId=default\nMeterDecayRate=8.57\nSampleRate=44100\n[Hotkeys]\nOBSBasic.StartRecording={}\nReplayBuffer={}\nOBSBasic.StartVirtualCam={}\n",
-            there.display().to_string().replace('\\', "\\\\"), r#"{"bindings":[{"control":true,"key":"OBS_KEY_F9"}]}"#, r#"{"ReplayBuffer.Save":[{"key":"OBS_KEY_NUM5"}]}"#, r#"{"bindings":[{"key":"OBS_KEY_F1"}]}"#);
+        let ini = format!("[Video]\nBaseCX=2560\nBaseCY=1440\nOutputCX=1920\nOutputCY=1080\nFPSCommon=59.94\n[SimpleOutput]\nFilePath={}\nVBitrate=8000\nABitrate=320\nStreamEncoder=nvenc\nNVENCPreset2=p7\nRecQuality=Small\nRecEncoder=nvenc_hevc\nRecFormat2=hybrid_mov\nRecRB=true\nRecRBTime=45\nFileNameWithoutSpace=true\n[Output]\nFilenameFormatting=%Y-%m-%d %H.%M %CCYY 100%%\nDelayEnable=true\nDelaySec=7\n[Audio]\nMonitoringDeviceId=default\nMeterDecayRate=8.57\nSampleRate=44100\n[Hotkeys]\nOBSBasic.StartRecording={}\nReplayBuffer={}\nOBSBasic.StartVirtualCam={}\nOBSBasic.ShowContextBar={}\n",
+            there.display().to_string().replace('\\', "\\\\"), r#"{"bindings":[{"control":true,"key":"OBS_KEY_F9"}]}"#, r#"{"ReplayBuffer.Save":[{"key":"OBS_KEY_NUM5"}]}"#, r#"{"bindings":[{"key":"OBS_KEY_F1"}]}"#, r#"{"bindings":[{"key":"OBS_KEY_F2"}]}"#);
         let (got, notes) = read("simple", &ini, &[]);
         let s = &got.settings;
         assert_eq!((got.canvas, s.height, s.fps, got.decay), ((2560, 1440), 1080, 60, Decay::Slow));
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!((s.replay.on, s.replay.seconds, s.replay.prefix.as_str(), s.delay, s.monitor.as_str()), (true, 45, "Replay", 7, ""));
         assert_eq!((s.naming.pattern.as_str(), s.naming.no_spaces), ("%CCYY-%MM-%DD %hh.%mm %CCYY 100%%", true));
         let hot = |act, key, ctrl| Hotkey { act, combo: Combo { key, held: Held { ctrl, ..Held::default() } } };
-        assert_eq!(s.hotkeys, [hot(Act::SaveReplay, 0x65, false), hot(Act::StartRecording, 0x78, true)]);
+        assert_eq!(s.hotkeys, [hot(Act::SaveReplay, 0x65, false), hot(Act::StartRecording, 0x78, true), hot(Act::StartCamera, 0x70, false)]);
         // The rate of the pictures, that of the sound, its quality, and a hotkey for what is not there.
         assert_eq!((notes[&About::Other].len(), notes[&About::Unknown].len(), s.destinations.len()), (3, 1, 0), "{notes:?}");
         // One in which nothing was ever changed records what is streamed.

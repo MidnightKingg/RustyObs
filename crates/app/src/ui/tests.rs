@@ -15,6 +15,7 @@ use super::*;
 use crate::accounts::tests::Pretend;
 use crate::reel::Phase;
 use crate::settings::{Decay, Destination, Platform, Way, When};
+use crate::stage::Shows;
 use crate::window::Textures;
 
 thread_local! {
@@ -43,6 +44,8 @@ struct Stand {
     home: PathBuf,
     size: (u32, u32),
     scale: f32,
+    /// Whose window is shown in place of the main one, which is minimized then.
+    projector: Option<u64>,
     /// What there is to press, and where.
     there: HashMap<NodeId, (String, Rect)>,
     /// What of it takes keys.
@@ -74,6 +77,7 @@ impl Stand {
             textures: Textures::default(),
             size: (1280, 800),
             scale: 1.0,
+            projector: None,
             there: HashMap::new(),
             takes_keys: Vec::new(),
             events: Vec::new(),
@@ -81,6 +85,7 @@ impl Stand {
             begun: Instant::now(),
         };
         this.desk.any_key = || HELD.get();
+        this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
         this
@@ -112,7 +117,13 @@ impl Stand {
             viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(self.scale), ..Default::default() })).collect(),
             ..Default::default()
         };
-        let mut out = self.ctx.run_ui(input, |ui| self.desk.show(ui));
+        if self.projector.is_some() {
+            self.desk.unseen();
+        }
+        let mut out = self.ctx.run_ui(input, |ui| match self.projector {
+            Some(id) => self.desk.projector(ui, id),
+            None => self.desk.show(ui),
+        });
         if let Some(update) = std::mem::take(&mut out.platform_output).accesskit_update {
             self.there.clear();
             self.takes_keys = update.nodes.iter().filter(|(_, node)| node.supports_action(egui::accesskit::Action::Focus)).map(|(id, _)| *id).collect();
@@ -140,6 +151,13 @@ impl Stand {
 
     fn find(&self, name: &str) -> Option<Pos2> {
         self.there.values().find(|(n, _)| n == name).map(|(_, r)| r.center())
+    }
+
+    /// Where pictures of the window go, for those who want to look at them.
+    fn shots(&self) -> PathBuf {
+        let shots = std::env::var_os("RUSTYOBS_SHOTS").map_or_else(|| self.home.clone(), PathBuf::from);
+        std::fs::create_dir_all(&shots).unwrap();
+        shots
     }
 
     fn at(&self, name: &str) -> Pos2 {
@@ -203,7 +221,7 @@ impl Stand {
         self.wait(2);
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Desk) -> bool) {
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Desk) -> bool) {
         let until = Instant::now() + Duration::from_secs(20);
         while !done(&self.desk) {
             assert!(Instant::now() < until, "{what}: {:?}", self.desk.notices);
@@ -257,6 +275,135 @@ fn quiet_project() -> Project {
 
 fn folder() -> Settings {
     Settings { folder: std::env::temp_dir().join(format!("rustyobs-ui-films-{}", std::process::id())), ..Settings::default() }
+}
+
+/// Where the camera of a test is: other programs do not look there.
+fn camera_place() -> String {
+    format!("Local\\RustyObs-Test-Ui-{}", std::process::id())
+}
+
+#[test]
+fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [200, 200, 200], seen: 1.0 }, project.whole());
+    let first = project.current;
+    let second = project.add_scene();
+    project.current = second;
+    let dark = project.add_input(Source::Color { rgb: [0, 0, 0], seen: 1.0 }, project.whole());
+    let dark = project.layer(dark).unwrap().input;
+    project.current = first;
+    let mut s = Stand::new(project, folder());
+    // The brightness of its picture, as another program reads it.
+    let (mut reader, mut bytes) = (rusty_win::camera::Reader::new(&camera_place()), Vec::new());
+    let mut seen = move || reader.read(&mut bytes).map(|size| (size, bytes[bytes.len() / 3]));
+    let near = |is: Option<(Size, u8)>, light: u8| is.is_some_and(|(size, is)| size == (1920, 1080) && is.abs_diff(light) <= 1);
+    assert_eq!(seen(), None);
+    s.click("Start Virtual Camera");
+    assert!(s.desk.notices.iter().any(|n| n.contains("RustyObs Virtual Camera")));
+    s.desk.notices.clear();
+    s.until("the program", |_| near(seen(), 188));
+    // It also goes on while nobody looks at the window.
+    s.desk.studio.shared.watched.store(false, std::sync::atomic::Ordering::Relaxed);
+    let frames = || s.desk.studio.shared.frames.load(std::sync::atomic::Ordering::Relaxed);
+    let before = frames();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(frames() - before > 10, "{}", frames() - before);
+    s.desk.studio.shared.watched.store(true, std::sync::atomic::Ordering::Relaxed);
+
+    s.wait(4);
+    s.click("Configure Virtual Camera");
+    s.wait(4);
+    s.press(s.at("Output Type") + egui::vec2(200.0, 0.0));
+    s.wait(10);
+    s.click("Source");
+    s.wait(10);
+    s.press(s.at("Output Selection") + egui::vec2(200.0, 0.0));
+    s.wait(10);
+    let file = s.shots().join("camera.ppm");
+    s.frame(Some(&file));
+    let name = s.desk.project.input(dark).unwrap().name.clone();
+    let last = s.near(&name, egui::pos2(640.0, 480.0));
+    s.press(last);
+    s.click("Close");
+    assert_eq!(s.desk.prefs.camera, Shows::Source(dark));
+    s.until("a source of another scene", |_| near(seen(), 16));
+    // What it shows is gone: it does not show something else.
+    s.desk.project.remove_scene(second);
+    s.until("the end", |desk| !desk.camera_on());
+    assert_eq!(seen(), None);
+    assert!(s.desk.notices.iter().any(|n| n.contains("turned off")) && s.desk.prefs.camera == Shows::Program);
+}
+
+#[test]
+fn projectors_show_what_they_are_told_until_it_is_gone() {
+    let mut project = quiet_project();
+    let red = project.add_input(Source::Color { rgb: [200, 0, 0], seen: 1.0 }, project.whole());
+    let first = project.current;
+    let second = project.add_scene();
+    project.current = second;
+    project.add_input(Source::Color { rgb: [0, 0, 200], seen: 1.0 }, rusty_core::geometry::Rect::new(0.0, 0.0, 960.0, 1080.0));
+    project.current = first;
+    let red = project.layer(red).unwrap().input;
+    let mut s = Stand::new(project, folder());
+    s.desk.prefs.projectors.keep = true;
+    s.click("View");
+    s.click("Open Multiview Projector");
+    s.wait(10);
+    s.click("New Window");
+    assert_eq!(s.desk.projectors, [Projector { id: 1, shows: Shows::Multiview, display: None }]);
+    s.desk.project_on(Shows::Scene(second), Some(r"\\.\DISPLAY7".into()));
+    s.desk.project_on(Shows::Source(red), Some(r"\\.\DISPLAY7".into()));
+    s.desk.project_on(Shows::Scene(second), None);
+    let open: Vec<Shows> = s.desk.projectors.iter().map(|p| p.shows).collect();
+    assert_eq!(open, [Shows::Multiview, Shows::Source(red), Shows::Scene(second)], "a display has room for one");
+    s.wait(10);
+    assert_eq!(s.desk.prefs.projectors.open.len(), 3);
+
+    // 1280 by 800: the two large ones are above, 640 by 360, and the scenes below, 320 by 180.
+    s.projector = Some(1);
+    s.wait(10);
+    let seen = |s: &mut Stand, at: Pos2| {
+        let file = s.shots().join(format!("projector-{}.ppm", s.projector.unwrap()));
+        s.frame(Some(&file));
+        let data = std::fs::read(file).unwrap();
+        let start = data.len() - (s.size.0 * s.size.1 * 3) as usize + ((at.y as u32 * s.size.0 + at.x as u32) * 3) as usize;
+        [data[start], data[start + 1], data[start + 2]]
+    };
+    let top = (800.0 - 540.0) / 2.0;
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3);
+    for (x, y, rgb) in [(320.0, 100.0, [200, 0, 0]), (960.0, 100.0, [200, 0, 0]), (160.0, 440.0, [200, 0, 0]), (400.0, 440.0, [0, 0, 200]), (560.0, 440.0, [0; 3]), (320.0, 700.0, [0; 3])] {
+        let is = seen(&mut s, egui::pos2(x, y + if y < 600.0 { top } else { 0.0 }));
+        assert!(near(is, rgb), "{x}, {y}: {is:?}");
+    }
+    // A click on a scene shows it.
+    s.press(egui::pos2(400.0, 440.0 + top));
+    assert_eq!(s.desk.project.current, second);
+    s.desk.show_scene(first);
+
+    // A scene that is not on, and a source that is only in one that is not.
+    s.projector = Some(3);
+    s.wait(20);
+    let (left, right) = (seen(&mut s, egui::pos2(300.0, 400.0)), seen(&mut s, egui::pos2(900.0, 400.0)));
+    assert!(near(left, [0, 0, 200]) && near(right, [0; 3]), "{left:?} {right:?}");
+    s.desk.show_scene(second);
+    s.projector = Some(2);
+    s.wait(40);
+    let is = seen(&mut s, egui::pos2(640.0, 400.0));
+    assert!(near(is, [200, 0, 0]), "{is:?}");
+    // Its menu, and how it ends.
+    s.button(egui::pos2(640.0, 400.0), PointerButton::Secondary, true);
+    s.button(egui::pos2(640.0, 400.0), PointerButton::Secondary, false);
+    s.wait(4);
+    s.click("In a Window");
+    assert_eq!(s.desk.projectors[1].display, None);
+    s.key(Key::Escape, Modifiers::NONE);
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(!s.desk.projectors.iter().any(|p| p.id == 2));
+    s.desk.project.remove_scene(second);
+    s.wait(2);
+    assert_eq!(s.desk.projectors.len(), 1);
+    assert_eq!(s.desk.prefs.projectors.open, [(Shows::Multiview, None)]);
+    assert_eq!(*s.desk.studio.shared.wanted.lock().unwrap(), [Shows::Multiview]);
 }
 
 #[test]
