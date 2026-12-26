@@ -10,15 +10,14 @@ use std::sync::{Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
 use objc2_audio_toolbox::{AudioQueueAllocateBuffer, AudioQueueBufferRef, AudioQueueDispose, AudioQueueEnqueueBuffer, AudioQueueNewOutput, AudioQueueRef, AudioQueueSetProperty, AudioQueueStart, kAudioQueueProperty_CurrentDevice};
 use objc2_av_foundation::{
-    AVAuthorizationStatus, AVCaptureAudioDataOutput, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureOutput, AVCaptureSession, AVMediaTypeAudio,
+    AVCaptureAudioDataOutput, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureOutput, AVCaptureSession, AVMediaTypeAudio,
 };
 use objc2_avf_audio::{AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey, AVLinearPCMIsNonInterleaved, AVSampleRateKey};
 use objc2_core_audio::{
@@ -220,14 +219,10 @@ define_class!(
 /// Whether the user lets Umbercast hear microphones. The first time, macOS asks them.
 fn may_hear() -> Result<(), String> {
     static ASKED: Once = Once::new();
-    let sound = unsafe { AVMediaTypeAudio }.ok_or("macOS has no microphones.")?;
-    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(sound) } {
-        AVAuthorizationStatus::Authorized => Ok(()),
-        AVAuthorizationStatus::NotDetermined => {
-            ASKED.call_once(|| unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(sound, &RcBlock::new(|_: Bool| {})) });
-            Err("macOS asks you whether Umbercast may hear the microphone.".into())
-        }
-        _ => Err("macOS does not let Umbercast hear microphones. Allow it in the System Settings under Privacy & Security > Microphone.".into()),
+    match kit::may_use(unsafe { AVMediaTypeAudio }, &ASKED) {
+        Some(true) => Ok(()),
+        None => Err("macOS asks you whether Umbercast may hear the microphone.".into()),
+        Some(false) => Err("macOS does not let Umbercast hear microphones. Allow it in the System Settings under Privacy & Security > Microphone.".into()),
     }
 }
 

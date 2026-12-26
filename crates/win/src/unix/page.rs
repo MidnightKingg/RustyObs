@@ -1,17 +1,15 @@
-//! Web pages, with WebKitGTK: the engine of GNOME Web, which most desktops have. It runs in a process of its own, which is
-//! this program once more: if a page brings it down, the stream goes on, and the stream keys are not in its memory.
+//! Web pages, with the WebKit that the system has. On Linux that is WebKitGTK, the engine of GNOME Web, which most desktops
+//! have. It runs in a process of its own, which is this program once more. On a Mac it is the engine of Safari, which runs
+//! pages in processes of its own. So if a page crashes, the stream goes on, and the stream keys are not in its memory.
 //!
 //! A page shows and plays. It gets no camera, microphone or place, saves no file, and opens no window and no program.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::OwnedFd;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -21,8 +19,11 @@ use rusty_core::project::Size;
 use serde::{Deserialize, Serialize};
 
 use crate::gpu::{Gpu, Picture};
-use crate::pool::Pool;
+#[cfg(target_os = "linux")]
+pub use crate::helper::HELPER;
+use crate::helper::{Helper, Room, Shown};
 pub use crate::site::{At, Place, Seen, Site, Touch, is_open_to_others};
+#[cfg(target_os = "linux")]
 pub use crate::webkit::help;
 use crate::{Result, say, secret};
 
@@ -34,17 +35,14 @@ const CRASHED: &str = "The page stopped working.";
 /// What pages keep to know the user by, sealed: whoever has it is logged in as them.
 const COOKIES: &str = "cookies.sealed";
 
-/// What this program is begun with to be the engine: it then calls `help`. Tests are other programs.
-pub static HELPER: Mutex<&[&str]> = Mutex::new(if cfg!(test) { &["page::tests::pages_helper", "--exact", "--ignored", "--nocapture"] } else { &["--pages"] });
-
-/// What the engine is told: a line for each. The first is a `Begin`.
-#[derive(Serialize, Deserialize)]
+/// What the engine begins with. On Linux it is told it, and all that comes after, in a line for each.
+#[cfg_attr(target_os = "linux", derive(Serialize, Deserialize))]
 pub(crate) struct Begin {
     pub folder: PathBuf,
     pub cookies: Vec<Cookie>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[cfg_attr(target_os = "linux", derive(Serialize, Deserialize))]
 pub(crate) enum Ask {
     Open(u64, Opening),
     Seen(u64, bool),
@@ -60,7 +58,7 @@ pub(crate) enum Ask {
 }
 
 /// Each time a page is opened it has another number: what is told of the one before is then for nobody.
-#[derive(Serialize, Deserialize)]
+#[cfg_attr(target_os = "linux", derive(Serialize, Deserialize))]
 pub(crate) struct Opening {
     pub address: String,
     /// The file, if it is one of the user's.
@@ -71,18 +69,17 @@ pub(crate) struct Opening {
     pub mute: bool,
     pub seen: bool,
     /// Inside this window, and not as a picture.
-    pub window: Option<u32>,
+    pub window: Option<isize>,
 }
 
 /// What it answers.
-#[derive(Serialize, Deserialize)]
+#[cfg_attr(target_os = "linux", derive(Serialize, Deserialize))]
 pub(crate) enum Tell {
     /// There is no engine, and why.
     None(String),
-    /// Where its pictures will be: a file of that process, by its number.
-    Room(u64, i32),
     Loaded(u64),
-    Picture(u64),
+    /// Not before it is loaded.
+    Picture(u64, Shown),
     Failed(u64, String),
     Crashed(u64),
     /// The user clicked on something that wants a window of its own.
@@ -112,7 +109,7 @@ struct Face {
 enum To {
     Pictures(Gpu),
     /// Inside this one.
-    Window(u32),
+    Window(isize),
 }
 
 enum Order {
@@ -155,7 +152,7 @@ impl Pages {
 
     /// Opens one in a window. It is not seen before it has a place.
     pub fn dock(&self, window: isize, site: Site) -> Page {
-        let page = self.make(site, To::Window(window as u32));
+        let page = self.make(site, To::Window(window));
         page.seen(Seen { shown: true, on_air: false, looked: true });
         page
     }
@@ -229,58 +226,11 @@ impl Drop for Page {
     }
 }
 
-/// The process of the engine.
-struct Helper {
-    process: Child,
-    socket: UnixStream,
-    /// Which one it is, of all that were begun.
-    number: u64,
-}
-
-impl Drop for Helper {
-    fn drop(&mut self) {
-        // Those it has begun itself end with it.
-        _ = self.process.kill();
-        _ = self.process.wait();
-    }
-}
-
-impl Helper {
-    fn start(number: u64, begin: &Begin, heard: Sender<Order>) -> Result<Self> {
-        let (socket, other) = UnixStream::pair()?;
-        let mut order = Command::new("/proc/self/exe");
-        order.args(*HELPER.lock().unwrap()).stdin(Stdio::from(OwnedFd::from(other)));
-        if !cfg!(test) {
-            // The engine could say an address there.
-            order.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        // The main window is one of X11 too. A pixel of a page is one of the picture, whatever the displays are set to.
-        // The last one gives the pictures as they are, without a way through the graphics card.
-        order.envs([("GDK_BACKEND", "x11"), ("GDK_SCALE", "1"), ("GDK_DPI_SCALE", "1"), ("NO_AT_BRIDGE", "1"), ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1")]);
-        let (process, answers) = (order.spawn()?, BufReader::new(socket.try_clone()?));
-        thread::spawn(move || {
-            for told in answers.lines().map_while(|line| line.ok()).filter_map(|line| serde_json::from_str(&line).ok()) {
-                _ = heard.send(Order::Heard(number, Some(told)));
-            }
-            _ = heard.send(Order::Heard(number, None));
-        });
-        let mut this = Self { process, socket, number };
-        this.tell(begin);
-        Ok(this)
-    }
-
-    /// If it is not there any more, its thread says so.
-    fn tell(&mut self, what: &impl Serialize) {
-        let mut line = serde_json::to_vec(what).unwrap_or_default();
-        line.push(b'\n');
-        _ = self.socket.write_all(&line);
-    }
-}
-
 struct Engine {
     folder: PathBuf,
     heard: Sender<Order>,
-    helper: Option<Helper>,
+    /// And which one it is, of all that were begun.
+    helper: Option<(u64, Helper)>,
     /// How many helpers were begun, and how often a page was opened.
     count: u64,
     /// As they were last kept. Nothing if they could not be read, and may not be lost.
@@ -295,7 +245,6 @@ struct Open {
     face: Arc<Mutex<Face>>,
     seen: Seen,
     state: State,
-    pool: Pool,
 }
 
 enum State {
@@ -306,9 +255,7 @@ enum State {
 
 struct View {
     number: u64,
-    /// Where its pictures are, and the last of them.
-    room: Option<File>,
-    bytes: Vec<u8>,
+    room: Room,
     /// Something of it can be seen.
     there: bool,
 }
@@ -329,8 +276,8 @@ impl Engine {
         }
     }
 
-    fn tell(&mut self, what: &Ask) {
-        _ = self.helper.as_mut().map(|helper| helper.tell(what));
+    fn tell(&mut self, what: Ask) {
+        _ = self.helper.as_mut().map(|(_, helper)| helper.tell(what));
     }
 
     /// The number of a page that is open.
@@ -342,13 +289,13 @@ impl Engine {
     fn shut(&mut self, id: u64, until: Option<Instant>) {
         let number = self.number(id);
         self.pages.get_mut(&id).into_iter().for_each(|page| page.state = State::Shut(until));
-        number.into_iter().for_each(|number| self.tell(&Ask::Close(number)));
+        number.into_iter().for_each(|number| self.tell(Ask::Close(number)));
     }
 
     fn obey(&mut self, order: Order) {
         match order {
             Order::Open(id, site, to, face) => {
-                let page = Open { site: *site, to, place: Place::default(), face, seen: Seen::default(), state: State::Shut(None), pool: Pool::default() };
+                let page = Open { site: *site, to, place: Place::default(), face, seen: Seen::default(), state: State::Shut(None) };
                 self.pages.insert(id, page);
             }
             Order::Close(id) => {
@@ -364,38 +311,35 @@ impl Engine {
                 }
                 let again = page.site.refresh && seen.on_air && !was.on_air;
                 let Some(number) = self.number(id) else { return };
-                self.tell(&Ask::Seen(number, seen.shown && seen.looked));
+                self.tell(Ask::Seen(number, seen.shown && seen.looked));
                 if again {
-                    self.tell(&Ask::Reload(number, false));
+                    self.tell(Ask::Reload(number, false));
                 }
             }
             Order::Place(id, place) => {
                 self.pages.get_mut(&id).into_iter().for_each(|page| page.place = place.clone());
-                self.number(id).into_iter().for_each(|number| self.tell(&Ask::Place(number, place.clone())));
+                self.number(id).into_iter().for_each(|number| self.tell(Ask::Place(number, place.clone())));
             }
             Order::Refresh(id) => {
                 // One that waits to be tried again is tried now.
                 let Some(number) = self.number(id) else { return self.shut(id, None) };
                 // A file that is gone is found out when it is opened.
                 let there = self.pages.get(&id).is_some_and(|page| address(&page.site.at).is_ok());
-                if there { self.tell(&Ask::Reload(number, true)) } else { self.shut(id, None) }
+                if there { self.tell(Ask::Reload(number, true)) } else { self.shut(id, None) }
             }
-            Order::Touch(id, touch) => self.number(id).into_iter().for_each(|number| self.tell(&Ask::Touch(number, touch.clone()))),
+            Order::Touch(id, touch) => self.number(id).into_iter().for_each(|number| self.tell(Ask::Touch(number, touch.clone()))),
             Order::Heard(helper, told) => {
-                if self.helper.as_ref().is_some_and(|h| h.number == helper) {
+                if self.helper.as_ref().is_some_and(|(number, _)| *number == helper) {
                     self.hear(told);
                 }
             }
             #[cfg(test)]
             Order::Crash(id, all) => {
                 let number = self.number(id).unwrap();
-                if all { _ = self.helper.as_mut().unwrap().process.kill() } else { self.tell(&Ask::Crash(number)) }
+                if all { self.helper.as_mut().unwrap().1.crash() } else { self.tell(Ask::Crash(number)) }
             }
             #[cfg(test)]
-            Order::Forget => {
-                let helper = self.helper.as_ref().unwrap().process.id().to_string();
-                assert!(Command::new("pkill").args(["-KILL", "-P", &helper, "WebKitNetwork"]).status().unwrap().success());
-            }
+            Order::Forget => self.helper.as_mut().unwrap().1.forget(),
             Order::End => {}
         }
     }
@@ -403,7 +347,7 @@ impl Engine {
     fn hear(&mut self, told: Option<Tell>) {
         let now = Instant::now();
         let (number, told) = match told {
-            Some(Tell::Room(n, _) | Tell::Loaded(n) | Tell::Picture(n) | Tell::Failed(n, _) | Tell::Crashed(n)) => (n, told.unwrap()),
+            Some(Tell::Loaded(n) | Tell::Picture(n, _) | Tell::Failed(n, _) | Tell::Crashed(n)) => (n, told.unwrap()),
             Some(Tell::None(why)) => return self.lose(&why, now + AGAIN),
             None => return self.lose(CRASHED, now + SOON),
             Some(Tell::Link(address)) => return open_address(&address),
@@ -414,19 +358,18 @@ impl Engine {
         let id = *id;
         let State::There(view) = &mut page.state else { return };
         match told {
-            Tell::Room(_, file) => {
-                let process = self.helper.as_ref().map_or(0, |h| h.process.id());
-                view.room = File::open(format!("/proc/{process}/fd/{file}")).ok();
-            }
             Tell::Loaded(_) => {
                 view.there = true;
                 page.face.lock().unwrap().trouble = None;
             }
-            Tell::Picture(_) => {
-                if let Some(picture) = page.take() {
-                    page.face.lock().unwrap().picture = Some(picture);
+            Tell::Picture(_, shown) => {
+                // What comes before the page itself is none.
+                if let (true, Some((_, helper)), To::Pictures(gpu)) = (view.there, &self.helper, &page.to) {
+                    if let Some(picture) = view.room.take(helper, shown, gpu, page.site.size) {
+                        page.face.lock().unwrap().picture = Some(picture);
+                    }
                 }
-                self.tell(&Ask::Taken(number));
+                self.tell(Ask::Taken(number));
             }
             Tell::Failed(_, why) => {
                 page.fails(why);
@@ -460,10 +403,10 @@ impl Engine {
             let (number, Some(page)) = (self.count, self.pages.get_mut(&id)) else { continue };
             match begun {
                 Ok(address) => {
-                    page.state = State::There(View { number, room: None, bytes: Vec::new(), there: false });
+                    page.state = State::There(View { number, room: Room::default(), there: false });
                     let (opening, place) = (page.opening(address), page.place.clone());
-                    self.tell(&Ask::Open(number, opening));
-                    self.tell(&Ask::Place(number, place));
+                    self.tell(Ask::Open(number, opening));
+                    self.tell(Ask::Place(number, place));
                 }
                 Err(why) => {
                     page.fails(why);
@@ -483,7 +426,8 @@ impl Engine {
             self.count += 1;
             self.cookies = kept(&self.folder.join(COOKIES));
             let begin = Begin { folder: self.folder.clone(), cookies: self.cookies.clone().unwrap_or_default() };
-            self.helper = Some(Helper::start(self.count, &begin, self.heard.clone())?);
+            let (number, heard) = (self.count, self.heard.clone());
+            self.helper = Some((number, Helper::start(begin, move |told| _ = heard.send(Order::Heard(number, told)))?));
         }
         Ok(())
     }
@@ -534,18 +478,6 @@ impl Open {
             seen: self.seen.shown && self.seen.looked,
             window: if let To::Window(window) = self.to { Some(window) } else { None },
         }
-    }
-
-    /// The picture that is ready. What comes before the page itself is none.
-    fn take(&mut self) -> Option<Picture> {
-        let (State::There(view), To::Pictures(gpu), size) = (&mut self.state, &self.to, self.site.size) else { return None };
-        view.bytes.resize(size.0 as usize * size.1 as usize * 4, 0);
-        view.room.as_ref().filter(|_| view.there)?.read_exact_at(&mut view.bytes, 0).ok()?;
-        let canvas = self.pool.canvas(gpu, size, false).ok()?;
-        gpu.fill(&canvas.picture.view, &view.bytes, size.0 * 4);
-        // Otherwise they pile up in memory until somebody else has something to draw.
-        gpu.queue().submit([]);
-        Some(canvas.picture)
     }
 }
 

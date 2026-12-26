@@ -44,6 +44,10 @@ pub mod ffmpeg;
 pub mod filter;
 #[cfg(windows)]
 pub mod install;
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", path = "linux/helper.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/helper.rs")]
+mod helper;
 #[cfg_attr(target_os = "linux", path = "linux/keyboard.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/keyboard.rs")]
 mod keyboard;
@@ -59,8 +63,7 @@ mod net;
 #[cfg(unix)]
 #[path = "unix/open.rs"]
 mod open;
-#[cfg_attr(target_os = "linux", path = "linux/page.rs")]
-#[cfg_attr(target_os = "macos", path = "mac/page.rs")]
+#[cfg_attr(unix, path = "unix/page.rs")]
 pub mod page;
 pub mod player;
 mod pool;

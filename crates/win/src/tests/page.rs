@@ -3,7 +3,7 @@ use std::path::Path;
 use super::*;
 
 /// The engine, on Linux: that is this program once more.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "is begun by the others"]
 fn pages_helper() {
@@ -480,10 +480,12 @@ fn a_page_in_a_window_keeps_its_place() {
 }
 
 /// With the real pointer and keyboard of this display: only where nobody uses them.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "starts the engine, and clicks and writes on the display"]
 fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
+    use std::process::Command;
+
     use x11rb::connection::Connection;
     use x11rb::protocol::shape::SK;
     use x11rb::protocol::xfixes::ConnectionExt as _;

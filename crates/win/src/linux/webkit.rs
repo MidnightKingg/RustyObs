@@ -515,7 +515,7 @@ fn obey(ask: Ask) {
     }
 }
 
-/// Where the pictures of a page go: memory that Umbercast reads as a file.
+/// Where the pictures of a page go: memory that Umbercast reads as a file, by its number here.
 struct Easel {
     file: c_int,
     memory: Ptr,
@@ -625,7 +625,7 @@ impl View {
             (lib.gdk_display_sync)((lib.gdk_display_get_default)());
             let x = desk::x()?;
             _ = x.to.xfixes_query_version(5, 0).ok()?.reply();
-            x.to.reparent_window(own, site.window.unwrap_or(helper.hidden), 0, 0).ok()?.check().ok()?;
+            x.to.reparent_window(own, site.window.map_or(helper.hidden, |window| window as u32), 0, 0).ok()?.check().ok()?;
             let every = Duration::from_secs(1) / site.fps.max(1);
             Some(Self { number, web, window, context, easel, own, size: site.size, is_file: site.file.is_some(), every, due: Cell::new(Instant::now()), timer: Cell::default(), dirty: Cell::default(), taken: Cell::new(true), painting: Cell::default(), held: Cell::default(), focused: Cell::default(), place: RefCell::default(), there: Cell::default() })
         }
@@ -667,10 +667,7 @@ impl View {
             }
             (lib.webkit_web_view_load_uri)(web, string(&site.address).as_ptr());
         }
-        if let Some(easel) = &self.easel {
-            tell(&Tell::Room(self.number, easel.file));
-            self.is_seen(site.seen);
-        }
+        self.is_seen(site.seen);
     }
 
     fn is_seen(&self, seen: bool) {
@@ -733,7 +730,7 @@ impl View {
             (lib.cairo_surface_flush)(easel.surface);
         }
         self.painting.set(false);
-        tell(&Tell::Picture(self.number));
+        tell(&Tell::Picture(self.number, easel.file));
     }
 
     /// Hands it an event as if it came from the user, who has it only as a picture.

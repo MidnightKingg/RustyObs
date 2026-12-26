@@ -1,16 +1,18 @@
-//! ScreenCaptureKit, through which macOS gives the pictures of displays and windows, and what programs play.
+//! ScreenCaptureKit, through which macOS gives the pictures of displays and windows, and what programs play. And what else
+//! several parts need of Apple's libraries.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaType};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_foundation::NSError;
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType};
@@ -46,6 +48,18 @@ pub(crate) fn time(value: i64, parts: i32) -> CMTime {
 pub(crate) fn counter(time: CMTime) -> Option<i64> {
     let CMTime { value, timescale, flags, .. } = time;
     (flags.contains(CMTimeFlags::Valid) && timescale > 0).then(|| (i128::from(value) * i128::from(crate::clock::SECOND) / i128::from(timescale)) as i64)
+}
+
+/// Whether the user lets Umbercast use microphones or cameras. The first time macOS asks them, and there is no answer yet.
+pub(crate) fn may_use(kind: Option<&AVMediaType>, asked: &Once) -> Option<bool> {
+    let Some(kind) = kind else { return Some(false) };
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
+        AVAuthorizationStatus::NotDetermined => {
+            asked.call_once(|| unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &RcBlock::new(|_: Bool| {})) });
+            None
+        }
+        said => Some(said == AVAuthorizationStatus::Authorized),
+    }
 }
 
 /// The displays, windows and programs that there are now. The first time, macOS asks the user whether Umbercast may see them.

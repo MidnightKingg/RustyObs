@@ -185,7 +185,7 @@ fn shape(buffer: &CMSampleBuffer) -> Option<Vec<i64>> {
 }
 
 /// The picture in a buffer, which is kept for as long as somebody has the picture.
-fn picture(gpu: &Gpu, buffer: &CMSampleBuffer, opaque: bool) -> Option<Picture> {
+pub(crate) fn picture(gpu: &Gpu, buffer: &CMSampleBuffer, opaque: bool) -> Option<Picture> {
     let image = unsafe { buffer.image_buffer() }?;
     let surface = CVPixelBufferGetIOSurface(Some(&image))?;
     let size = (surface.width() as u32, surface.height() as u32);

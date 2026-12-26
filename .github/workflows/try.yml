@@ -22,7 +22,18 @@ jobs:
           persist-credentials: false
       - run: swiftc -swift-version 5 experiment/main.swift -o try-pages 2>&1 | grep -v warning | head -60; test -x try-pages
       - name: As GitHub's helper starts it
-        run: ./try-pages &  sleep 100; kill %1 || true
-      - name: As an app, which is allowed nothing
-        if: ${{ !cancelled() }}
-        run: tools/as-app.sh ./try-pages & sleep 100; kill %1 || true
+        run: ./try-pages &  sleep 85; kill %1 || true
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      - run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev libssl-dev ffmpeg
+          xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
+          fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy
+      - run: cargo clippy -p rusty-win --all-targets --locked -- -D warnings
+      - run: tools/world.sh cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 page::

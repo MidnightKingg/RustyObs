@@ -466,8 +466,12 @@ impl<'a> Import<'a> {
                 };
                 Source::Game(Game { pick, program, title, cursor: yes(of, "capture_cursor", true) })
             }
-            "dshow_input" | "v4l2_input" => {
-                let called = if kind == "v4l2_input" { word(of, "device_id").to_owned() } else { word(of, "video_device_id").replace("#3A", ":").replace("#22", "#") };
+            "dshow_input" | "v4l2_input" | "av_capture_input" | "macos-avcapture" | "macos-avcapture-fast" => {
+                let called = match kind {
+                    "v4l2_input" => word(of, "device_id").to_owned(),
+                    "dshow_input" => word(of, "video_device_id").replace("#3A", ":").replace("#22", "#"),
+                    _ => word(of, "device").to_owned(),
+                };
                 let device = self.here.webcam(&called).unwrap_or_else(|| {
                     note(&mut self.notes, About::Other, format!("{name}: its camera is not there. Choose one in its properties."));
                     // Not empty: that would be any camera.
@@ -1070,15 +1074,17 @@ mod tests {
         let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
             "DesktopAudioDevice1": { "id": "coreaudio_output_capture", "name": "Speakers", "settings": { "device_id": "BlackHole2ch_UID" } },
             "AuxAudioDevice1": { "id": "coreaudio_input_capture", "name": "Mic", "settings": { "device_id": "BuiltInMicrophoneDevice" } },
-            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Screen", "id": 1 }, { "name": "Old", "id": 2 }, { "name": "App", "id": 3 }] } },
+            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Screen", "id": 1 }, { "name": "Old", "id": 2 }, { "name": "App", "id": 3 }, { "name": "Face", "id": 4 }, { "name": "Card", "id": 5 }] } },
                 { "name": "Screen", "id": "screen_capture", "settings": { "type": 0, "display_uuid": "second", "show_cursor": false } },
                 { "name": "Old", "id": "display_capture", "settings": { "display_uuid": "second" } },
-                { "name": "App", "id": "screen_capture", "settings": { "type": 2, "application": "com.example" } }] }));
+                { "name": "App", "id": "screen_capture", "settings": { "type": 2, "application": "com.example" } },
+                { "name": "Face", "id": "macos-avcapture", "settings": { "device": "Cam:1" } }, { "name": "Card", "id": "av_capture_input_v2", "settings": { "device": "Cam:2" } }] }));
         let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).map(|i| i.source.clone());
         assert_eq!(of("Speakers"), Some(Source::Desktop { device: None }));
         assert_eq!(of("Mic"), Some(Source::Microphone { device: Some("BuiltInMicrophoneDevice".into()) }));
         let screen = |cursor| Some(Source::Display { device: "display second".into(), cursor });
         assert_eq!((of("Screen"), of("Old"), of("App")), (screen(false), screen(true), None));
+        assert_eq!([of("Face"), of("Card")], ["Cam:1", "Cam:2"].map(|device| Some(Source::Webcam { device: device.into(), off: false })));
         assert_eq!(got.notes[&About::Unknown], ["App (screen_capture)"]);
     }
 
