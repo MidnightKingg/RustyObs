@@ -220,7 +220,7 @@ pub(crate) fn picture(gpu: &Gpu, buffer: &CMSampleBuffer, opaque: bool) -> Optio
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::process::{Child, Command};
 
@@ -236,8 +236,8 @@ mod tests {
 
     /// A purple window of another program that does what it is told. One that is there already would not do: macOS first asks
     /// the user whether it may be controlled.
-    struct Other {
-        process: Child,
+    pub(crate) struct Other {
+        pub process: Child,
         told: PathBuf,
     }
 
@@ -266,13 +266,13 @@ mod tests {
                 }
             }"#;
 
-        fn start(title: &str) -> Self {
+        pub fn start(title: &str) -> Self {
             let told = std::env::temp_dir().join(format!("umbercast-told-{}.js", std::process::id()));
             let process = Command::new("osascript").args(["-l", "JavaScript", "-e", Self::SCRIPT, title]).arg(&told).spawn().unwrap();
             Self { process, told }
         }
 
-        fn tell(&self, what: &str) {
+        pub fn tell(&self, what: &str) {
             // All of it at once, as it may be read at any time.
             let new = self.told.with_extension("new");
             std::fs::write(&new, what).unwrap();

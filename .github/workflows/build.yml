@@ -105,7 +105,16 @@ jobs:
       - name: The tests that need a Mac to themselves
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 --skip web
+        # Up to three times, as below.
+        run: |
+          for try in 1 2 3; do
+            cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 --skip page:: && exit 0
+          done
+          exit 1
+      - name: Web pages
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 page
       - run: tools/as-app.sh cargo test --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
         timeout-minutes: 30

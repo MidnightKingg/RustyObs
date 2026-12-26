@@ -571,18 +571,52 @@ fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
     x.to.destroy_window(main).unwrap().check().unwrap();
 }
 
+/// As a game does it. macOS then draws only what is said to belong on every space.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts the engine, and fills the display"]
+fn a_page_goes_on_while_another_program_fills_the_display() {
+    let file = Written::new("full", "<body style='margin:0;height:100vh'><script>let n=0;(function f(){n=(n+8)%256;document.body.style.background=`rgb(${n},0,255)`;requestAnimationFrame(f)})()</script>");
+    let test = Test::new("full");
+    let page = test.open(Site { fps: 60, ..file.site() });
+    let moves = |page: &Page, when: &str| {
+        test.until(page, when, |look, _| look.is_some());
+        let (until, mut seen) = (Instant::now() + Duration::from_secs(1), std::collections::HashSet::new());
+        while Instant::now() < until {
+            seen.insert(test.look(page).unwrap()[0]);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(seen.len() > 15, "{when}: {} in 1 s", seen.len());
+    };
+    moves(&page, "on the desktop");
+    let mut other = crate::capture::tests::Other::start("Fills the display");
+    std::thread::sleep(Duration::from_secs(3));
+    other.tell("$.NSApplication.sharedApplication.activateIgnoringOtherApps(true); w.collectionBehavior = 128; w.toggleFullScreen($())");
+    std::thread::sleep(Duration::from_secs(4));
+    // It ends if it does not.
+    other.tell("if (!(w.styleMask & 16384)) throw 'it does not fill it'");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(other.process.try_wait().unwrap().is_none());
+    moves(&page, "while it is filled");
+    moves(&test.open(Site { fps: 60, ..file.site() }), "opened while it is filled");
+    drop(other);
+    std::thread::sleep(Duration::from_secs(2));
+    moves(&page, "on the desktop again");
+}
+
 /// Clicks and keys are only for this window: the pointer and the keyboard of the computer are left alone.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "starts the engine, and opens a window"]
 fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
     use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_screen_capture_kit::{SCContentFilter, SCStreamOutputType};
 
-    use crate::capture::{Capture, Target};
-    use crate::kit::{Free, tidy};
+    use crate::capture::{picture, settings, shape};
+    use crate::kit::{Free, Stream, own, tidy};
     fn on_main<T: Send>(work: impl FnOnce(MainThreadMarker) -> T + Send) -> T {
         let mut done = None;
         dispatch2::DispatchQueue::main().exec_sync(|| done = Some(tidy(|| work(MainThreadMarker::new().unwrap()))));
@@ -602,9 +636,20 @@ fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
     let view = on_main(move |_| Retained::as_ptr(&main.0.contentView().unwrap()) as isize);
     let number = on_main(move |_| main.0.windowNumber());
     let page = test.pages.dock(view, file.site());
-    let seen = Capture::start(&test.gpu, Target::Window(number), false).unwrap();
+    let latest = Arc::<Mutex<Option<Picture>>>::default();
+    let (to, gpu) = (latest.clone(), test.gpu.clone());
+    let seen = tidy(|| {
+        let main = unsafe { own().unwrap().windows() }.iter().find(|w| unsafe { w.windowID() } as isize == number).unwrap();
+        let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &main) };
+        Stream::start(&filter, &settings((600, 400), 60, false), SCStreamOutputType::Screen, move |_, buffer| {
+            if shape(buffer).is_some() {
+                *to.lock().unwrap() = picture(&gpu, buffer, false);
+            }
+        }).unwrap()
+    });
     let pixel = |x: usize, y: usize| -> [u8; 4] {
-        let (data, pitch) = pixels(&test.gpu, &seen.picture().unwrap());
+        let Some(picture) = latest.lock().unwrap().clone() else { return [0; 4] };
+        let (data, pitch) = pixels(&test.gpu, &picture);
         data[y * pitch + x * 4..][..4].try_into().unwrap()
     };
     let wait = |what: &str, at: (usize, usize), color: [u8; 4]| {

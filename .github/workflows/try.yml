@@ -9,49 +9,26 @@ concurrency:
   group: try-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  experiment:
+  mac:
     strategy:
       fail-fast: false
       matrix:
         system: [macos-15, macos-26]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swiftc -swift-version 5 experiment/main.swift -o try-pages 2>&1 | grep -v warning | head -60; test -x try-pages
-      - name: As GitHub's helper starts it
-        run: ./try-pages &  sleep 85; kill %1 || true
-  mac:
-    runs-on: macos-15
     timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Pages
-        if: always()
-        run: tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast-win -- --ignored --test-threads 1 page
       - name: Webcams
-        if: always()
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
         run: cargo test --locked --no-fail-fast -p umbercast-win -- --include-ignored --test-threads 1 webcam
-      - name: The rest
-        if: always()
-        run: tools/as-app.sh cargo test --locked --no-fail-fast
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
-      - run: >
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev libssl-dev ffmpeg
-          xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
-          fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy
-      - run: cargo clippy -p umbercast-win --all-targets --locked -- -D warnings
-      - run: tools/world.sh cargo test --locked --no-fail-fast -p umbercast-win -- --include-ignored --test-threads 1 page
+      - name: Pages
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast-win -- --include-ignored --test-threads 1 page
