@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use umbercast_core::project::Size;
+use umbercast_core::project::{Mode, Size};
 
 use crate::ffmpeg::{self, Run};
 use crate::gpu::{Gpu, Picture};
@@ -178,7 +178,9 @@ pub struct Webcam(Arc<Shared>);
 
 impl Webcam {
     /// `device`: its id, or nothing for the first.
-    pub fn start(gpu: &Gpu, device: String) -> Self {
+    ///
+    /// shortcut: it always takes the best it has. Take what is wanted once somebody misses it.
+    pub fn start(gpu: &Gpu, device: String, _: Option<Mode>) -> Self {
         let shared = Arc::new(Shared::default());
         let (mine, gpu) = (shared.clone(), gpu.clone());
         thread::spawn(move || {
@@ -202,6 +204,10 @@ impl Webcam {
     /// Why there is no picture, if so.
     pub fn trouble(&self) -> Option<String> {
         self.0.trouble.lock().unwrap().clone()
+    }
+
+    pub fn modes(&self) -> Vec<Mode> {
+        Vec::new()
     }
 }
 

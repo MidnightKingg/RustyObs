@@ -12,7 +12,7 @@ use crate::group::Group;
 use crate::keys::{Act, Hotkey};
 use crate::lua;
 use crate::obs::{acts, combos};
-use crate::project::{Align, Audio, Crop, Game, Id, Layer, Media, Monitor, Page, Pick, Project, Push, Scene, Size, Slides, Source, Text};
+use crate::project::{Align, Audio, Crop, Game, Id, Layer, Media, Mode, Monitor, Page, Pick, Project, Push, Scene, Size, Slides, Source, Text};
 use crate::source::{Frame, Gradient, Letters, Outline, Paint};
 use crate::transition::{Shape, Side, Timed, Way};
 
@@ -473,7 +473,12 @@ impl<'a> Import<'a> {
                     // Not empty: that would be any camera.
                     format!("not there: {called}")
                 });
-                Source::Webcam { device, off: !yes(of, "active", true) }
+                // Otherwise it is as the camera likes it. Of the numbers that are no time, each stands for as many pictures as it gives.
+                let mode = word(of, "resolution").split_once('x').filter(|_| whole(of, "res_type", 0) == 1).and_then(|(wide, high)| {
+                    let long = of["frame_interval"].as_i64().filter(|long| *long > 0);
+                    Some(Mode { size: (wide.parse().ok()?, high.parse().ok()?), fps: long.map_or(60, |long| ((10_000_000 + long / 2) / long) as u32) })
+                });
+                Source::Webcam { device, off: !yes(of, "active", true), mode }
             }
             "wasapi_output_capture" => Source::Desktop { device: device() },
             // It has the name of what listens to the speakers, and not theirs.
@@ -1051,6 +1056,21 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_keeps_the_size_that_was_chosen_for_it() {
+        let camera = |settings: Value| {
+            let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }], "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Face", "id": 1 }] } },
+                { "name": "Face", "id": "dshow_input", "settings": settings }] }));
+            let Source::Webcam { mode, .. } = got.project.inputs.iter().find(|i| i.name == "Face").unwrap().source.clone() else { panic!("no camera") };
+            mode
+        };
+        let of = |size, fps| Some(Mode { size, fps });
+        assert_eq!(camera(json!({ "res_type": 1, "resolution": "1280x720", "frame_interval": 333_333 })), of((1280, 720), 30));
+        assert_eq!(camera(json!({ "res_type": 1, "resolution": "1920x1080", "frame_interval": -1 })), of((1920, 1080), 60), "as many as there are");
+        assert_eq!(camera(json!({ "res_type": 1, "resolution": "nonsense" })), None);
+        assert_eq!(camera(json!({ "res_type": 0, "resolution": "1280x720", "frame_interval": 333_333 })), None, "it was not used");
+    }
+
+    #[test]
     fn what_obs_has_on_linux_comes_along() {
         let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
             "DesktopAudioDevice1": { "id": "pulse_output_capture", "name": "Speakers", "settings": { "device_id": "alsa_output.usb.monitor" } },
@@ -1060,8 +1080,8 @@ mod tests {
         let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).unwrap().source.clone();
         assert_eq!(of("Speakers"), Source::Desktop { device: Some("alsa_output.usb".into()) });
         assert_eq!(of("Mic"), Source::Microphone { device: None });
-        assert_eq!(of("Face"), Source::Webcam { device: "Cam:/dev/video0".into(), off: false });
-        assert_eq!(of("Old"), Source::Webcam { device: "not there: /dev/video9".into(), off: false });
+        assert_eq!(of("Face"), Source::Webcam { device: "Cam:/dev/video0".into(), off: false, mode: None });
+        assert_eq!(of("Old"), Source::Webcam { device: "not there: /dev/video9".into(), off: false, mode: None });
         assert_eq!(got.notes[&About::Other].iter().filter(|n| n.contains("its camera is not there")).count(), 1, "{:?}", got.notes);
     }
 

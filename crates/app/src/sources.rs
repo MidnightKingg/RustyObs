@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use umbercast_core::filter::Kind as Work;
-use umbercast_core::project::{Game, Id, Page, Pick, Project, Source, Text};
+use umbercast_core::project::{Game, Id, Mode, Page, Pick, Project, Source, Text};
 use umbercast_core::transition::Way;
 use umbercast_win::capture::{Capture, Target};
 use umbercast_win::filter::Extra;
@@ -163,7 +163,7 @@ impl Live {
                 (None, Pick::Front) => Kind::Missing("It waits for its hotkey.".into()),
             },
             Source::Webcam { off: true, .. } => Kind::Missing("The camera is switched off.".into()),
-            Source::Webcam { device, .. } => Kind::Camera(Webcam::start(gpu, device.clone())),
+            Source::Webcam { device, mode, .. } => Kind::Camera(Webcam::start(gpu, device.clone(), *mode)),
             Source::Browser(page) => site(page).map_or_else(Kind::Missing, |site| Kind::Web(pages.open(gpu, site))),
             source if source.is_played() => match List::of(source).filter(|list| !list.files.is_empty()) {
                 Some(list) => Kind::Played(Player::start(tools, list, lines.line(By::Input(id)))),
@@ -219,6 +219,11 @@ impl Live {
 
     pub fn player(&self) -> Option<&Player> {
         if let Kind::Played(player) = &self.kind { Some(player) } else { None }
+    }
+
+    /// What its camera can give, as far as it is known yet.
+    pub fn modes(&self) -> Vec<Mode> {
+        if let Kind::Camera(webcam) = &self.kind { webcam.modes() } else { Vec::new() }
     }
 
     pub fn screen(&self) -> Option<&Mutex<Capture>> {

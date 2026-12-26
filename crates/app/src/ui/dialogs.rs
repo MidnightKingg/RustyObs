@@ -133,7 +133,7 @@ fn kinds() -> Vec<Source> {
         Source::Slides(Default::default()),
         Source::Media(Default::default()),
         Source::Text(Text::default()),
-        Source::Webcam { device: String::new(), off: false },
+        Source::Webcam { device: String::new(), off: false, mode: None },
         Source::Window { program: String::new(), title: String::new(), cursor: true },
         Source::Scene { scene: 0 },
         Source::Group(Group { size: (1, 1), layers: Vec::new() }),
@@ -500,7 +500,7 @@ impl Desk {
             }
             Source::Webcam { .. } => {
                 let (w, h) = (whole.w / 3.0, whole.h / 3.0);
-                (Source::Webcam { device: first(&found.webcams), off: false }, Room::new(whole.w - w, whole.h - h, w, h))
+                (Source::Webcam { device: first(&found.webcams), off: false, mode: None }, Room::new(whole.w - w, whole.h - h, w, h))
             }
             Source::Text(text) => {
                 let place = draw::text_size(text).map_or(whole, |size| self.as_large(size));

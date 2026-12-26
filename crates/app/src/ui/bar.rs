@@ -89,11 +89,13 @@ impl Desk {
                     }
                 });
             }
-            Source::Webcam { device, off } => {
+            Source::Webcam { device, off, mode } => {
                 let mine = known.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 list(ui, "Device", mine, 100.0, |ui| {
                     for webcam in &self.devices.found().webcams {
-                        ui.selectable_value(device, webcam.id.clone(), &webcam.name);
+                        if ui.selectable_value(device, webcam.id.clone(), &webcam.name).changed() {
+                            *mode = None;
+                        }
                     }
                 });
                 if ui.button(if *off { "Activate" } else { "Deactivate" }).clicked() {

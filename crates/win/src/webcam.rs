@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use umbercast_core::project::Mode;
+use windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_BUSY, ERROR_NOT_FOUND, ERROR_SHARING_VIOLATION};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::{Error, Result};
 
@@ -56,22 +57,23 @@ struct Shared {
     #[cfg(test)]
     count: std::sync::atomic::AtomicU32,
     trouble: Mutex<Option<String>>,
+    modes: Mutex<Vec<Mode>>,
 }
 
 /// Films until it is dropped. If the camera goes away, waits until it is back.
 pub struct Webcam(Arc<Shared>);
 
 impl Webcam {
-    /// `device`: its id, or nothing for the first.
-    pub fn start(gpu: &Gpu, device: String) -> Self {
+    /// `device`: its id, or nothing for the first. `wanted`: nothing for the best it has.
+    pub fn start(gpu: &Gpu, device: String, wanted: Option<Mode>) -> Self {
         let shared = Arc::new(Shared::default());
         let (mine, gpu) = (shared.clone(), gpu.clone());
         thread::spawn(move || {
             com();
             while !mine.stop.load(Ordering::Relaxed) {
-                let ended = open(&device).and_then(|reader| mine.film(&gpu, &reader));
+                let ended = mine.open(&device, wanted).and_then(|reader| mine.film(&gpu, &reader));
                 *mine.latest.lock().unwrap() = None;
-                *mine.trouble.lock().unwrap() = ended.err().map(|e| say(&e));
+                *mine.trouble.lock().unwrap() = ended.err().map(|e| plain(&e));
                 if !mine.stop.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(700));
                 }
@@ -88,6 +90,11 @@ impl Webcam {
     pub fn trouble(&self) -> Option<String> {
         self.0.trouble.lock().unwrap().clone()
     }
+
+    /// What it can give, the largest first. It is known once the camera is open.
+    pub fn modes(&self) -> Vec<Mode> {
+        self.0.modes.lock().unwrap().clone()
+    }
 }
 
 impl Drop for Webcam {
@@ -97,30 +104,22 @@ impl Drop for Webcam {
     }
 }
 
-fn open(device: &str) -> Result<IMFSourceReader> {
-    let mut all = found()?.into_iter();
-    let camera = if device.is_empty() { all.next() } else { all.find(|d| id(d).as_deref() == Some(device)) };
-    let camera = camera.ok_or_else(|| Error::new(ERROR_NOT_FOUND.to_hresult(), "this camera is not connected"))?;
-    unsafe {
-        let source: IMFMediaSource = camera.ActivateObject()?;
-        let reader = MFCreateSourceReaderFromMediaSource(&source, &converting()?)?;
-        // The best it has: smooth first, then large, up to 1080p.
-        let mut best = None;
-        for n in 0.. {
-            let Ok(kind) = reader.GetNativeMediaType(FIRST, n) else { break };
-            let (Ok(size), Ok(rate)) = (kind.GetUINT64(&MF_MT_FRAME_SIZE), kind.GetUINT64(&MF_MT_FRAME_RATE)) else { continue };
-            let ((wide, high), (over, under)) = (media::unpair(size), media::unpair(rate));
-            let fps = over / under.max(1);
-            let score = (fps >= 24, u64::from(wide.min(1920)) * u64::from(high.min(1080)), high <= 1080, fps.min(60));
-            if best.as_ref().is_none_or(|(old, _)| score > *old) {
-                best = Some((score, kind));
-            }
-        }
-        if let Some((_, kind)) = best {
-            reader.SetCurrentMediaType(FIRST, None, &kind)?;
-        }
-        Ok(reader)
+/// What is wrong with a camera, and what helps. Windows itself only has a word for programmers.
+fn plain(e: &Error) -> String {
+    let busy = [MF_E_HW_MFT_FAILED_START_STREAMING, MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, ERROR_SHARING_VIOLATION.to_hresult(), ERROR_BUSY.to_hresult()];
+    match e.code() {
+        E_ACCESSDENIED => "Windows does not let programs use the camera. Allow it in the settings of Windows: Privacy & security, Camera.".into(),
+        code if busy.contains(&code) => "The camera does not start. Close other programs that use it, or plug it in again.".into(),
+        _ => say(e),
     }
+}
+
+fn mode(kind: &IMFMediaType) -> Option<Mode> {
+    let (size, rate) = unsafe { (kind.GetUINT64(&MF_MT_FRAME_SIZE).ok()?, kind.GetUINT64(&MF_MT_FRAME_RATE).ok()?) };
+    let (over, under) = media::unpair(rate);
+    let under = under.max(1);
+    // Such as 30000 of them in 1001 seconds.
+    Some(Mode { size: media::unpair(size), fps: over.saturating_add(under / 2) / under })
 }
 
 /// Has the reader decode and turn into colours whatever comes.
@@ -135,6 +134,26 @@ fn converting() -> Result<IMFAttributes> {
 }
 
 impl Shared {
+    fn open(&self, device: &str, wanted: Option<Mode>) -> Result<IMFSourceReader> {
+        let missing = |why| Error::new(ERROR_NOT_FOUND.to_hresult(), why);
+        let mut all = found()?.into_iter().peekable();
+        all.peek().ok_or_else(|| missing("No camera is connected to this computer"))?;
+        let camera = if device.is_empty() { all.next() } else { all.find(|d| id(d).as_deref() == Some(device)) };
+        let camera = camera.ok_or_else(|| missing("This camera is not connected"))?;
+        unsafe {
+            let source: IMFMediaSource = camera.ActivateObject()?;
+            let reader = MFCreateSourceReaderFromMediaSource(&source, &converting()?)?;
+            let (mut modes, kinds): (Vec<_>, Vec<_>) = (0..).map_while(|n| reader.GetNativeMediaType(FIRST, n).ok()).filter_map(|kind| Some((mode(&kind)?, kind))).unzip();
+            if let Some(best) = Mode::choose(&modes, wanted) {
+                reader.SetCurrentMediaType(FIRST, None, &kinds[best])?;
+            }
+            modes.sort_by_key(|m| std::cmp::Reverse((m.size.0 * m.size.1, m.size.0, m.fps)));
+            modes.dedup();
+            *self.modes.lock().unwrap() = modes;
+            Ok(reader)
+        }
+    }
+
     /// Until it should stop, or the pictures end.
     fn film(&self, gpu: &Gpu, reader: &IMFSourceReader) -> Result<()> {
         unsafe {
@@ -224,6 +243,25 @@ mod tests {
         }
         mp4.finish().unwrap();
         packets
+    }
+
+    #[test]
+    fn a_camera_says_what_it_can_and_what_is_wrong() {
+        let kind = |over, under| unsafe {
+            let kind = MFCreateMediaType().unwrap();
+            kind.SetUINT64(&MF_MT_FRAME_SIZE, media::pair(1920, 1080)).unwrap();
+            kind.SetUINT64(&MF_MT_FRAME_RATE, media::pair(over, under)).unwrap();
+            mode(&kind)
+        };
+        media::start().unwrap();
+        for (over, under, fps) in [(30, 1, 30), (30_000, 1001, 30), (60_000, 1001, 60), (10_000_000, 333_333, 30), (15, 2, 8), (5, 0, 5)] {
+            assert_eq!(kind(over, under), Some(Mode { size: (1920, 1080), fps }));
+        }
+        assert_eq!(mode(&unsafe { MFCreateMediaType() }.unwrap()), None);
+        let of = |code| plain(&Error::from_hresult(code));
+        assert!(of(E_ACCESSDENIED).contains("Privacy & security"));
+        assert!(of(MF_E_HW_MFT_FAILED_START_STREAMING).contains("other programs") && of(ERROR_BUSY.to_hresult()).contains("other programs"));
+        assert_eq!(plain(&Error::new(ERROR_NOT_FOUND.to_hresult(), "the camera stopped")), "the camera stopped");
     }
 
     #[test]

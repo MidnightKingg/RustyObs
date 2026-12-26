@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ComboBox, DragValue, RichText, Sense, TextEdit, Ui, vec2};
 use umbercast_core::geometry::Rect as Room;
-use umbercast_core::project::{Align, Game, Id, Input, Media, Page, Pick, Slides, Source, Text};
+use umbercast_core::project::{Align, Game, Id, Input, Media, Mode, Page, Pick, Slides, Source, Text};
 use umbercast_core::source::{Frame, Gradient, Letters, Outline, Paint};
 use umbercast_win::draw;
 
@@ -210,16 +210,31 @@ impl Desk {
                 field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{more}Nothing is put into the game. If it stays black, set the game to borderless window."))).wrap()));
             }
             Source::Program { program, title } => choose_window(ui, &found.programs, program, title),
-            Source::Webcam { device, off } => {
+            Source::Webcam { device, off, mode } => {
                 let mine = found.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 choose(ui, "Device", mine, &mut |ui| {
                     for webcam in &found.webcams {
-                        ui.selectable_value(device, webcam.id.clone(), &webcam.name);
+                        if ui.selectable_value(device, webcam.id.clone(), &webcam.name).changed() {
+                            *mode = None;
+                        }
                     }
                     if found.webcams.is_empty() {
                         ui.label(quiet("No webcam is connected."));
                     }
                 });
+                if cfg!(windows) {
+                    let named = |Mode { size: (wide, high), fps }: Mode| format!("{wide} × {high}, {fps} FPS");
+                    choose(ui, "Size", &mode.map_or("Best".into(), named), &mut |ui| {
+                        ui.selectable_value(mode, None, "Best");
+                        let modes = self.studio.sources.open().inputs.get(&id).map(|live| live.modes()).unwrap_or_default();
+                        for one in &modes {
+                            ui.selectable_value(mode, Some(*one), named(*one));
+                        }
+                        if modes.is_empty() {
+                            ui.label(quiet("The camera says what else it can once it is on."));
+                        }
+                    });
+                }
                 let mut on = !*off;
                 field(ui, "", |ui| ui.checkbox(&mut on, "Camera is on"));
                 *off = !on;

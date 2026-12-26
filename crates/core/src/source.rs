@@ -161,6 +161,23 @@ impl Default for Slides {
     }
 }
 
+/// How large the pictures of a camera are, and how many of them it gives a second.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Mode {
+    pub size: Size,
+    pub fps: u32,
+}
+
+impl Mode {
+    /// Which of `all` that a camera has is taken. If it does not have the size that is wanted, as when it is another camera
+    /// now, it is the best: smooth first, then large, up to 1080p. Of equal ones it is the first.
+    pub fn choose(all: &[Self], wanted: Option<Self>) -> Option<usize> {
+        let same = wanted.and_then(|wanted| (0..all.len()).filter(|n| all[*n].size == wanted.size).min_by_key(|n| all[*n].fps.abs_diff(wanted.fps)));
+        let good = |Self { size: (wide, high), fps }: Self| (fps >= 24, u64::from(wide.min(1920)) * u64::from(high.min(1080)), high <= 1080, fps.min(60));
+        same.or_else(|| (0..all.len()).rev().max_by_key(|n| good(all[*n])))
+    }
+}
+
 /// A web page.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -234,5 +251,22 @@ impl Page {
     pub(crate) fn mend(&mut self) {
         self.size = (self.size.0.clamp(16, Self::LARGEST), self.size.1.clamp(16, Self::LARGEST));
         self.fps = self.fps.clamp(1, 60);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_camera_gives_what_is_wanted_or_the_best_it_has() {
+        let all = [((640, 480), 30), ((3840, 2160), 30), ((1920, 1080), 5), ((1920, 1080), 30), ((1920, 1080), 60), ((1920, 1080), 60), ((1280, 720), 60)].map(|(size, fps)| Mode { size, fps });
+        let take = |wanted: Option<(Size, u32)>| Mode::choose(&all, wanted.map(|(size, fps)| Mode { size, fps }));
+        assert_eq!(take(None), Some(4), "smooth and no larger than 1080p, and the first of two that are the same");
+        assert_eq!(take(Some(((3840, 2160), 30))), Some(1));
+        assert_eq!(take(Some(((1920, 1080), 25))), Some(3), "the closest rate");
+        assert_eq!(take(Some(((1600, 1200), 30))), Some(4), "it does not have that size");
+        assert_eq!(Mode::choose(&all[2..3], None), Some(0), "better slow than nothing");
+        assert_eq!(Mode::choose(&[], None), None);
     }
 }

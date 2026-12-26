@@ -648,3 +648,51 @@ fn a_click_is_where_it_was() {
     let at = pcm.as_chunks().0.iter().position(|b| i16::from_le_bytes(*b).unsigned_abs() > 8000).unwrap();
     assert!(at.abs_diff(10_000) < 24, "a click at 10000 is heard at {at}");
 }
+
+/// What it costs, to compare before and after a change: how much of one processor, how many pictures did not come, and how
+/// much memory. Others that keep the computer busy make it slower, but hardly change what Umbercast itself needs.
+#[test]
+#[ignore = "takes a minute; needs ffmpeg, and to be alone"]
+fn what_it_costs() {
+    use umbercast_core::project::Text;
+    use umbercast_win::clock::used;
+    let long = Duration::from_secs(std::env::var("UMBERCAST_LONG").ok().and_then(|s| s.parse().ok()).unwrap_or(8));
+    let folder = Folder::new("costs");
+    let ports = [19_381, 19_382, 19_383];
+    let _servers: Vec<Server> = ports.map(|port| Server::start(port, folder.0.join(format!("{port}.mkv")))).into();
+    let mut project = Project::new((1920, 1080));
+    project.add_input(Source::Color { rgb: [30, 60, 90], seen: 1.0 }, project.whole());
+    project.add_input(Source::Text(Text { text: "Starting soon".into(), ..Text::default() }), project.whole());
+    let mut signal = Signal::of(project, 60);
+    let measure = |signal: &mut Signal, what: &str| {
+        signal.heard = sample(now());
+        signal.flash(Duration::from_secs(1));
+        let shared = signal.studio.shared.clone();
+        let count = || [&shared.frames, &shared.missed].map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
+        let (from, (busy, _), before) = (Instant::now(), used(), count());
+        while from.elapsed() < long {
+            signal.flash(Duration::from_secs(1));
+        }
+        let (real, (after, memory), now) = (from.elapsed(), used(), count());
+        println!("{what:<28} {:5.1} % of a processor, {:3} pictures a second, {:3} missed, {:4} MB", (after - busy).as_secs_f64() / real.as_secs_f64() * 100.0, (now[0] - before[0]) / real.as_secs().max(1), now[1] - before[1], memory >> 20);
+    };
+    measure(&mut signal, "the window is seen");
+    signal.studio.shared.watched.store(false, std::sync::atomic::Ordering::Relaxed);
+    measure(&mut signal, "it is minimized");
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, ..Take::default() }, &folder.0);
+    measure(&mut signal, "it records");
+    let encoding = Settings { quality: Quality::Steady(6_000_000), ..signal.settings(Quality::Picture(0)) };
+    let broadcast = Broadcast::start(signal.studio.kit(), ports.iter().zip(1..).map(|(port, id)| Server::goal(id, *port, encoding.clone())).collect());
+    measure(&mut signal, "and streams to three");
+    assert!(broadcast.channels.iter().all(|c| c.status.lock().unwrap().phase == Phase::On));
+    signal.studio.shared.watched.store(true, std::sync::atomic::Ordering::Relaxed);
+    measure(&mut signal, "and the window is seen");
+    drop(broadcast);
+    drop(recording);
+    for n in 0..12 {
+        drop(Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, ..Take::default() }, &folder.0));
+        if n % 4 == 3 {
+            println!("after {:2} more recordings: {} MB", n + 1, used().1 >> 20);
+        }
+    }
+}

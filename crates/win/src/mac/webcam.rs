@@ -1,5 +1,7 @@
 //! Webcams and capture cards. shortcut: none are found here yet; a source with one says so.
 
+use umbercast_core::project::Mode;
+
 use crate::gpu::{Gpu, Picture};
 
 #[derive(Clone, Debug)]
@@ -20,7 +22,7 @@ pub fn called(_: &str) -> Option<String> {
 pub struct Webcam;
 
 impl Webcam {
-    pub fn start(_: &Gpu, _: String) -> Self {
+    pub fn start(_: &Gpu, _: String, _: Option<Mode>) -> Self {
         Self
     }
 
@@ -30,5 +32,9 @@ impl Webcam {
 
     pub fn trouble(&self) -> Option<String> {
         Some("Umbercast for the Mac shows no webcams yet.".into())
+    }
+
+    pub fn modes(&self) -> Vec<Mode> {
+        Vec::new()
     }
 }

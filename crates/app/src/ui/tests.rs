@@ -5,7 +5,7 @@ use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use umbercast_core::geometry::Rect as Room;
 use umbercast_core::keys::{Held, Hotkey};
-use umbercast_core::project::{Game, Media, Monitor, Pick, Project, Source, Text};
+use umbercast_core::project::{Game, Media, Mode, Monitor, Pick, Project, Source, Text};
 use umbercast_win::gpu::Gpu;
 use umbercast_win::show::Brush;
 
@@ -2680,7 +2680,7 @@ fn pictures_of_the_bar() {
         game(Pick::Window, "chess.exe", "Chess: the game of kings"),
         game(Pick::Front, "", ""),
         Source::Display { device: "none".into(), cursor: true },
-        Source::Webcam { device: "none".into(), off: true },
+        Source::Webcam { device: "none".into(), off: true, mode: None },
         Source::Microphone { device: None },
         Source::Program { program: "chess.exe".into(), title: "Chess: the game of kings".into() },
         Source::Media(Media { files: vec![film.0.clone()], ..Media::default() }),
@@ -2737,6 +2737,28 @@ fn a_game_is_captured_in_one_of_three_ways() {
     assert!(!key(&s, "General, Start Streaming"), "only what is about this source");
 }
 
+/// There is no camera in tests, so it cannot say what it can.
+#[cfg(windows)]
+#[test]
+fn the_size_of_a_camera_is_chosen_in_its_properties() {
+    let mut project = quiet_project();
+    let hd = Mode { size: (1280, 720), fps: 30 };
+    let camera = project.add_input(Source::Webcam { device: "none".into(), off: true, mode: Some(hd) }, Room::new(100.0, 100.0, 320.0, 180.0));
+    let mut s = Stand::new(project, folder());
+    s.desk.choose(Some(camera));
+    s.wait(4);
+    s.click("Source Properties");
+    s.wait(4);
+    let mode = |s: &Stand| if let Source::Webcam { mode, .. } = &s.desk.project.inputs[0].source { *mode } else { panic!("no camera") };
+    assert_eq!(mode(&s), Some(hd));
+    s.click("1280 × 720, 30 FPS");
+    s.wait(4);
+    assert!(s.find("The camera says what else it can once it is on.").is_some());
+    s.click("Best");
+    s.wait(4);
+    assert_eq!(mode(&s), None);
+}
+
 #[test]
 fn the_bar_has_what_is_needed_most_of_each_source() {
     let mut project = quiet_project();
@@ -2746,7 +2768,7 @@ fn the_bar_has_what_is_needed_most_of_each_source() {
         let layer = project.add_input(source, place);
         (layer, project.layer(layer).unwrap().input)
     };
-    let (camera, eye) = add(Source::Webcam { device: "none".into(), off: false }, small);
+    let (camera, eye) = add(Source::Webcam { device: "none".into(), off: false, mode: None }, small);
     let (sound, ear) = add(Source::Microphone { device: Some("none".into()) }, whole);
     let (words, text) = add(Source::Text(Text { text: "Soon".into(), ..Text::default() }), small);
     let (box_, color) = add(Source::Color { rgb: [200, 0, 0], seen: 1.0 }, small);
@@ -2759,7 +2781,7 @@ fn the_bar_has_what_is_needed_most_of_each_source() {
     chosen(&mut s, camera);
     s.click("Deactivate");
     s.wait(4);
-    assert!(matches!(&s.desk.project.input(eye).unwrap().source, Source::Webcam { device, off: true } if device == "none"));
+    assert!(matches!(&s.desk.project.input(eye).unwrap().source, Source::Webcam { device, off: true, .. } if device == "none"));
     s.until("it says that it is off", |d| d.studio.sources.open().inputs.get(&eye).and_then(|l| l.trouble()).as_deref() == Some("The camera is switched off."));
     s.click("Activate");
     s.wait(4);
@@ -3355,4 +3377,33 @@ fn a_real_one_comes_in() {
         s.frame(Some(&to.join(format!("import-{n}.ppm"))));
         println!("{}: trouble {:?}", s.desk.project.scenes[n].name, s.desk.troubles.1.values().collect::<Vec<_>>());
     }
+}
+
+/// What the window costs, to compare before and after a change.
+#[test]
+#[ignore = "only alone"]
+fn what_the_window_costs() {
+    use umbercast_win::clock::used;
+    let mut project = quiet_project();
+    let whole = project.whole();
+    for n in 0..12 {
+        project.add_input(Source::Text(Text { text: format!("Text {n}"), ..Text::default() }), whole);
+    }
+    let mut s = Stand::new(project, folder());
+    s.size = (2560, 1440);
+    s.wait(30);
+    let measure = |s: &mut Stand, what: &str| {
+        let (from, before) = (Instant::now(), used().0);
+        s.wait(240);
+        println!("{what:<24} {:5.1} % of a processor, {:3.0} times a second", (used().0 - before).as_secs_f64() / from.elapsed().as_secs_f64() * 100.0, 240.0 / from.elapsed().as_secs_f64());
+    };
+    measure(&mut s, "the window");
+    s.ctx.disable_accesskit();
+    measure(&mut s, "without a screen reader");
+    s.desk.open_settings();
+    measure(&mut s, "with the settings");
+    s.desk.dialogs.sheet = None;
+    let (from, before) = (Instant::now(), used().0);
+    std::thread::sleep(Duration::from_secs(4));
+    println!("{:<24} {:5.1} % of a processor", "nobody draws it", (used().0 - before).as_secs_f64() / from.elapsed().as_secs_f64() * 100.0);
 }

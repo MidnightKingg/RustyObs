@@ -10,7 +10,7 @@ use crate::TRACKS;
 use crate::geometry::{Rect, Turned};
 use crate::group::Group;
 use crate::keys::Hotkey;
-pub use crate::source::{Align, Media, Page, Slides, Text};
+pub use crate::source::{Align, Media, Mode, Page, Slides, Text};
 use crate::transition::{LONGEST, Quick, SHORTEST, Timed, Transition, Way};
 
 pub type Id = u32;
@@ -39,6 +39,9 @@ pub enum Source {
         /// Its light is off, and there is nothing to see.
         #[serde(default)]
         off: bool,
+        /// Nothing for the best it has.
+        #[serde(default)]
+        mode: Option<Mode>,
     },
     Picture { file: PathBuf },
     Text(Text),
