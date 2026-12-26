@@ -1,9 +1,7 @@
 //! What there is to capture: the displays and the windows, as the X server knows them. On Wayland that is the one for
 //! older programs: it knows all displays, but only the windows of those programs. For the others, the desktop asks the user.
 
-use std::fs::File;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::{env, fs};
 
 use rusty_core::project::Size;
@@ -12,6 +10,9 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, Window as Id};
 use x11rb::rust_connection::RustConnection;
+
+use crate::open::fills;
+pub use crate::open::{Begin, Display, Window, begin, copy_secret, find_window, only_one};
 
 x11rb::atom_manager! {
     pub(crate) Names: NamesCookie {
@@ -108,16 +109,6 @@ pub fn system() -> String {
     format!("{name} ({}, {})", of("XDG_CURRENT_DESKTOP"), of("XDG_SESSION_TYPE"))
 }
 
-#[derive(Clone, Debug)]
-pub struct Display {
-    pub handle: isize,
-    /// `DP-1`
-    pub device: String,
-    pub label: String,
-    pub size: Size,
-    pub primary: bool,
-}
-
 /// The displays, the primary one first.
 pub fn displays() -> Vec<Display> {
     let ask = |x: &X| Some(x.to.randr_get_monitors(x.root, true).ok()?.reply().ok()?.monitors);
@@ -148,14 +139,6 @@ pub fn display_called(name: &str) -> Option<String> {
 pub fn window_size(program: &str, title: &str) -> Option<Size> {
     let window = find_window(&windows(), program, title)?;
     x()?.place(u32::try_from(window).ok()?).map(|(_, size)| size)
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Window {
-    pub handle: isize,
-    /// The file name of its program.
-    pub program: String,
-    pub title: String,
 }
 
 /// Stands for a window that the user chooses when the desktop asks. The X server gives nothing this number.
@@ -203,10 +186,6 @@ pub fn game_in_front() -> Option<isize> {
         return None;
     }
     x()?.window(front).filter(|w| is_game(&w.program)).map(|w| w.handle)
-}
-
-fn fills(at: [i32; 2], size: Size, corner: [i32; 2], display: Size) -> bool {
-    at[0] <= corner[0] && at[1] <= corner[1] && at[0] + size.0 as i32 >= corner[0] + display.0 as i32 && at[1] + size.1 as i32 >= corner[1] + display.1 as i32
 }
 
 /// Programs that also fill displays, and are no games. What is in them is nobody's business.
@@ -262,12 +241,6 @@ pub(crate) fn program(process: u32) -> Option<String> {
     }
 }
 
-/// The window of `program` with this title or, since titles change with what is open, any of its windows.
-pub fn find_window(list: &[Window], program: &str, title: &str) -> Option<isize> {
-    let mut same = list.iter().filter(|w| w.program.eq_ignore_ascii_case(program));
-    same.clone().find(|w| w.title == title).or_else(|| same.next()).map(|w| w.handle)
-}
-
 pub fn window_is_there(handle: isize) -> bool {
     handle == ASKED || x().zip(u32::try_from(handle).ok()).is_some_and(|(x, w)| x.to.get_window_attributes(w).is_ok_and(|a| a.reply().is_ok()))
 }
@@ -277,44 +250,6 @@ pub fn dress(_: isize, _: [u8; 3], _: [u8; 3], _: bool) {}
 
 /// shortcut: no desktop leaves a window out of what is captured. Do it once there is a way.
 pub fn hide_from_capture(_: isize, _: bool) {}
-
-/// Puts a secret where the user can paste it from. Programs that keep what was copied are asked not to.
-pub fn copy_secret(text: &str) {
-    use arboard::SetExtLinux;
-    // On Linux, a program itself hands out what was copied from it: for as long as this is there.
-    static KEPT: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap();
-    if kept.is_none() {
-        *kept = arboard::Clipboard::new().ok();
-    }
-    _ = kept.as_mut().map(|c| c.set().exclude_from_history().text(text));
-}
-
-/// Whether this is the first RustyObs with this `name`; it is until it ends.
-pub fn only_one(name: &str) -> bool {
-    static KEPT: Mutex<Vec<File>> = Mutex::new(Vec::new());
-    let folder = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-    // Where nothing can be written, there is no way to know.
-    let Ok(file) = File::options().create(true).append(true).open(folder.join(name)) else { return true };
-    let first = file.try_lock().is_ok();
-    if first {
-        KEPT.lock().unwrap().push(file);
-    }
-    first
-}
-
-/// How the window should begin, as another program asks for it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Begin {
-    InFront,
-    /// Seen, but what the user types still goes where it went.
-    Behind,
-    Minimized,
-}
-
-pub fn begin() -> Begin {
-    Begin::InFront
-}
 
 /// Brings the window with this title to the front.
 pub fn bring_up(title: &str) {
@@ -331,19 +266,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_is_found_again_by_title_and_then_by_program() {
-        let window = |handle, program: &str, title: &str| Window { handle, program: program.into(), title: title.into() };
-        let list = [window(2, "game", "Lobby"), window(3, "game", "Level 1"), window(4, "other", "Level 1")];
-        assert_eq!(find_window(&list, "Game", "Level 1"), Some(3));
-        assert_eq!(find_window(&list, "game", "Level 9"), Some(2));
-        assert_eq!(find_window(&list, "gone", "Level 1"), None);
-    }
-
-    #[test]
-    fn a_game_fills_its_display_and_is_no_browser() {
-        let second = ([2560, 0], (1920, 1080));
-        assert!(fills([2560, 0], (1920, 1080), second.0, second.1) && fills([2559, -1], (1922, 1082), second.0, second.1));
-        assert!(!fills([2560, 0], (1920, 1040), second.0, second.1) && !fills([2560, 30], (1920, 1080), second.0, second.1));
+    fn a_browser_is_no_game() {
         assert!(is_game("Witcher3.exe") && !is_game("Discord") && !is_game("firefox"));
     }
 
@@ -353,12 +276,6 @@ mod tests {
         assert_eq!(program(own), env::current_exe().unwrap().file_name().map(|n| n.to_string_lossy().into_owned()));
         assert_eq!(parent(own), Some(std::os::unix::process::parent_id()));
         assert_eq!((program(u32::MAX), parent(u32::MAX)), (None, None));
-    }
-
-    #[test]
-    fn the_second_one_knows_that_it_is() {
-        let name = format!("RustyObs-test-{}", std::process::id());
-        assert!(only_one(&name) && !only_one(&name));
     }
 
     /// Of a display that only the tests have.

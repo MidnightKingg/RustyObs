@@ -12,6 +12,8 @@ use x11rb::protocol::xinput::ConnectionExt as _;
 use x11rb::protocol::xproto::ConnectionExt as _;
 
 use super::desk::{X, x};
+use crate::signs::SIGNS;
+pub use crate::signs::printed;
 
 /// The pointer that all mice move.
 const POINTER: u16 = 2;
@@ -68,9 +70,6 @@ fn codes() -> &'static HashMap<u16, Vec<u8>> {
         all
     })
 }
-
-/// Signs on keys, with their numbers.
-const SIGNS: [(char, u16); 11] = [(';', 0xBA), ('=', 0xBB), (',', 0xBC), ('-', 0xBD), ('.', 0xBE), ('/', 0xBF), ('`', 0xC0), ('[', 0xDB), ('\\', 0xDC), (']', 0xDD), ('\'', 0xDE)];
 
 /// Windows' numbers for what the X server calls `sign`: of the key itself and, for one that is there twice, of both.
 /// <https://www.x.org/releases/X11R7.7/doc/xproto/x11protocol.html#keysym_encoding>
@@ -140,14 +139,6 @@ fn numbers(sign: u32) -> Option<[u16; 2]> {
         _ => SIGNS.iter().find(|(c, _)| Some(*c) == letter)?.1,
     };
     Some([one, 0])
-}
-
-/// What is printed on a key.
-pub fn printed(key: u16) -> Option<char> {
-    match key {
-        0x30..=0x39 | 0x41..=0x5A => char::from_u32(key.into()),
-        _ => SIGNS.iter().find(|(_, number)| *number == key).map(|(c, _)| *c),
-    }
 }
 
 #[cfg(test)]

@@ -442,12 +442,14 @@ impl<'a> Import<'a> {
                     refresh: yes(of, "restart_when_active", false),
                 })
             }
-            "monitor_capture" => {
-                let device = self.here.display(word(of, "monitor_id")).or_else(|| {
+            // On a Mac, the newer one is also for windows and programs, which it knows by numbers that do not last.
+            "monitor_capture" | "display_capture" | "screen_capture" if kind != "screen_capture" || whole(of, "type", 0) == 0 => {
+                let (called, cursor) = if kind == "monitor_capture" { ("monitor_id", "capture_cursor") } else { ("display_uuid", "show_cursor") };
+                let device = self.here.display(word(of, called)).or_else(|| {
                     note(&mut self.notes, About::Other, format!("{name}: its display is not there. The main one is used."));
                     self.here.display("")
                 });
-                Source::Display { device: device?, cursor: yes(of, "capture_cursor", true) }
+                Source::Display { device: device?, cursor: yes(of, cursor, true) }
             }
             "window_capture" => {
                 let (program, title) = window(of)?;
@@ -476,7 +478,10 @@ impl<'a> Import<'a> {
             "wasapi_output_capture" => Source::Desktop { device: device() },
             // It has the name of what listens to the speakers, and not theirs.
             "pulse_output_capture" => Source::Desktop { device: device().map(|d| d.strip_suffix(".monitor").unwrap_or(&d).to_owned()) },
-            "wasapi_input_capture" | "pulse_input_capture" => Source::Microphone { device: device() },
+            // A Mac gives the sound of all of them.
+            "coreaudio_output_capture" => Source::Desktop { device: None },
+            "sck_audio_capture" if whole(of, "type", 0) == 0 => Source::Desktop { device: None },
+            "wasapi_input_capture" | "pulse_input_capture" | "coreaudio_input_capture" => Source::Microphone { device: device() },
             "wasapi_process_output_capture" => {
                 let (program, title) = window(of)?;
                 Source::Program { program, title }
@@ -1058,6 +1063,23 @@ mod tests {
         assert_eq!(of("Face"), Source::Webcam { device: "Cam:/dev/video0".into(), off: false });
         assert_eq!(of("Old"), Source::Webcam { device: "not there: /dev/video9".into(), off: false });
         assert_eq!(got.notes[&About::Other].iter().filter(|n| n.contains("its camera is not there")).count(), 1, "{:?}", got.notes);
+    }
+
+    #[test]
+    fn what_obs_has_on_a_mac_comes_along() {
+        let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
+            "DesktopAudioDevice1": { "id": "coreaudio_output_capture", "name": "Speakers", "settings": { "device_id": "BlackHole2ch_UID" } },
+            "AuxAudioDevice1": { "id": "coreaudio_input_capture", "name": "Mic", "settings": { "device_id": "BuiltInMicrophoneDevice" } },
+            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Screen", "id": 1 }, { "name": "Old", "id": 2 }, { "name": "App", "id": 3 }] } },
+                { "name": "Screen", "id": "screen_capture", "settings": { "type": 0, "display_uuid": "second", "show_cursor": false } },
+                { "name": "Old", "id": "display_capture", "settings": { "display_uuid": "second" } },
+                { "name": "App", "id": "screen_capture", "settings": { "type": 2, "application": "com.example" } }] }));
+        let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).map(|i| i.source.clone());
+        assert_eq!(of("Speakers"), Some(Source::Desktop { device: None }));
+        assert_eq!(of("Mic"), Some(Source::Microphone { device: Some("BuiltInMicrophoneDevice".into()) }));
+        let screen = |cursor| Some(Source::Display { device: "display second".into(), cursor });
+        assert_eq!((of("Screen"), of("Old"), of("App")), (screen(false), screen(true), None));
+        assert_eq!(got.notes[&About::Unknown], ["App (screen_capture)"]);
     }
 
     #[test]

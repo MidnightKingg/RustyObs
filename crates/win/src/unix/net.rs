@@ -1,4 +1,4 @@
-//! The web, through OpenSSL and the certificates that the system trusts.
+//! The web, through OpenSSL or, on a Mac, what macOS has for it, and the certificates that the system trusts.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::stream::MaybeTlsStream;
@@ -45,13 +47,24 @@ fn agent() -> &'static Agent {
     })
 }
 
+/// Whether this says that somebody else could listen, or answer instead.
+#[cfg(target_os = "linux")]
+fn is_unsafe(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<native_tls::Error>() || e.is::<openssl::ssl::Error>() || e.is::<openssl::error::ErrorStack>()
+}
+
+#[cfg(target_os = "macos")]
+fn is_unsafe(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<native_tls::Error>() || e.is::<security_framework::base::Error>()
+}
+
 /// What went wrong.
 fn why(e: ureq::Error) -> String {
     use ureq::Error;
     let deepest = |e: &io::Error| {
         let mut inner: Option<&(dyn std::error::Error + 'static)> = e.get_ref().map(|e| e as _);
         while let Some(e) = inner {
-            if e.is::<native_tls::Error>() || e.is::<openssl::ssl::Error>() || e.is::<openssl::error::ErrorStack>() {
+            if is_unsafe(e) {
                 return true;
             }
             inner = e.source();
@@ -201,23 +214,21 @@ impl Talk {
 
 /// Has the desktop open something: a page in the user's browser, a folder in the file manager.
 pub(crate) fn show(what: impl AsRef<std::ffi::OsStr>) {
-    let begun = Command::new("xdg-open").arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let begun = Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" }).arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     // Somebody has to take note of its end, or it stays in the list of processes.
     _ = begun.map(|mut child| std::thread::spawn(move || child.wait()));
 }
 
 /// 32 bytes that nobody can guess.
 pub fn random() -> [u8; 32] {
-    let mut bytes = [0; 32];
-    openssl::rand::rand_bytes(&mut bytes).expect("OpenSSL has no random numbers");
-    bytes
+    crate::secret::random().expect("the system has no random numbers")
 }
 
 /// Only for the beginning of a WebSocket, which wants it: it keeps no secret.
 pub fn sha1(bytes: &[u8]) -> [u8; 20] {
-    openssl::sha::sha1(bytes)
+    Sha1::digest(bytes).into()
 }
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
-    openssl::sha::sha256(bytes)
+    Sha256::digest(bytes).into()
 }

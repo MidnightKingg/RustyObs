@@ -59,14 +59,20 @@ fn candidates(chosen: &Path) -> Vec<PathBuf> {
     }
     let own = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
     let path = std::env::var_os("PATH").unwrap_or_default();
+    // Homebrew and MacPorts put it there, and macOS does not tell programs that are not started from a terminal.
+    let brewed: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] } else { &[] };
     // Not one that lies where RustyObs happens to be started.
-    own.into_iter().chain(std::env::split_paths(&path)).filter(|folder| folder.is_absolute()).map(|folder| folder.join(NAME)).collect()
+    own.into_iter().chain(std::env::split_paths(&path)).chain(brewed.iter().map(PathBuf::from)).filter(|folder| folder.is_absolute()).map(|folder| folder.join(NAME)).collect()
 }
+
+/// How one gets it.
+#[cfg(unix)]
+pub const HELP: &str = if cfg!(target_os = "macos") { "Install it with Homebrew: brew install ffmpeg" } else { "Install the package \"ffmpeg\" of your system" };
 
 /// That there is none, and what helps.
 #[cfg(unix)]
 pub fn missing() -> crate::Error {
-    crate::wrong("RustyObs needs FFmpeg for this. Install the package \"ffmpeg\" of your system")
+    crate::wrong(format!("RustyObs needs FFmpeg for this. {HELP}"))
 }
 
 /// That program, not started yet.

@@ -121,7 +121,7 @@ pub fn strong(size: f32) -> FontId {
 
 /// The system's own fonts, which are what the user's other programs have: the usual one, the same but thicker, and those
 /// that have what these lack, such as Cyrillic in a window's title.
-const FONTS: [&str; 6] = if cfg!(windows) { ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] } else { ["sans-serif", "sans-serif bold", "Noto Sans CJK SC", "Noto Sans Symbols", "Noto Sans Symbols 2", "DejaVu Sans"] };
+const FONTS: [&str; 6] = if cfg!(windows) { ["segoeui.ttf", "seguisb.ttf", "msgothic.ttc", "malgun.ttf", "msyh.ttc", "seguisym.ttf"] } else if cfg!(target_os = "macos") { ["sans-serif", "sans-serif bold", "Hiragino Sans GB", "Apple SD Gothic Neo", "Apple Symbols", "Arial Unicode MS"] } else { ["sans-serif", "sans-serif bold", "Noto Sans CJK SC", "Noto Sans Symbols", "Noto Sans Symbols 2", "DejaVu Sans"] };
 
 #[cfg(windows)]
 fn read(file: &str) -> Option<FontData> {

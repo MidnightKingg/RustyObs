@@ -897,8 +897,13 @@ pub fn kept() -> PathBuf {
     std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
+#[cfg(target_os = "macos")]
+pub fn kept() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), |home| PathBuf::from(home).join("Library/Application Support"))
+}
+
 /// <https://specifications.freedesktop.org/basedir-spec>
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub fn kept() -> PathBuf {
     let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     own.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))).unwrap_or_else(|| PathBuf::from("."))

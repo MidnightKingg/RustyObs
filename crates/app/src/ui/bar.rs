@@ -102,7 +102,7 @@ impl Desk {
             }
             Source::Desktop { device } | Source::Microphone { device } => {
                 let speakers = matches!(input.source, Source::Desktop { .. });
-                let of = |found: &Found| if speakers { found.speakers.clone() } else { found.microphones.clone() };
+                let of = |found: &Found| found.heard(speakers).to_vec();
                 let mine = match device {
                     None => "Default".to_owned(),
                     Some(id) => of(&known).into_iter().find(|d| d.id == *id).map_or("Not connected".into(), |d| d.name),

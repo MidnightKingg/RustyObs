@@ -1,8 +1,7 @@
 //! Asks the user for a folder or a file, with the dialog of their desktop.
 
 use std::collections::HashMap;
-use std::ffi::CString;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::{env, fs, thread};
@@ -11,6 +10,7 @@ use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{net, portal};
+pub use crate::open::room;
 
 /// What is asked for.
 pub enum What {
@@ -111,13 +111,6 @@ fn videos_in(said: &str, user: &Path) -> Option<PathBuf> {
     }
 }
 
-/// How much room there is where `folder` is, in bytes.
-pub fn room(folder: &Path) -> Option<u64> {
-    let folder = CString::new(folder.as_os_str().as_bytes()).ok()?;
-    let mut about: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(folder.as_ptr(), &mut about) } == 0).then(|| about.f_bavail as u64 * about.f_frsize as u64)
-}
-
 /// Says something before there is a window to say it in.
 pub fn tell(text: &str) {
     eprintln!("RustyObs: {text}");
@@ -143,6 +136,5 @@ mod tests {
         assert_eq!(videos_in("# x\nXDG_MUSIC_DIR=\"$HOME/M\"\nXDG_VIDEOS_DIR=\"$HOME/My Films\"\n", user), Some("/home/a/My Films".into()));
         assert_eq!(videos_in("XDG_VIDEOS_DIR=\"/data/v\"", user), Some("/data/v".into()));
         assert_eq!((videos_in("", user), videos_in("XDG_VIDEOS_DIR=\"v\"", user)), (None, None));
-        assert!(room(Path::new("/")).unwrap() > 0 && room(Path::new("/no such folder")).is_none());
     }
 }

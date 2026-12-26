@@ -1,4 +1,4 @@
-//! The graphics device that everything shares, and the pictures on it, through Vulkan.
+//! The graphics device that everything shares, and the pictures on it, through Vulkan or, on a Mac, Metal.
 
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -33,8 +33,8 @@ pub struct Gpu(Arc<Parts>);
 impl Gpu {
     /// The fastest graphics card, or the processor where there is none that can.
     pub fn new() -> Result<Self> {
-        let instance = Instance::new(InstanceDescriptor { backends: Backends::VULKAN, ..InstanceDescriptor::new_without_display_handle() });
-        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions { power_preference: PowerPreference::HighPerformance, ..Default::default() })).map_err(|_| wrong("there is no Vulkan driver"))?;
+        let instance = Instance::new(InstanceDescriptor { backends: Backends::VULKAN | Backends::METAL, ..InstanceDescriptor::new_without_display_handle() });
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions { power_preference: PowerPreference::HighPerformance, ..Default::default() })).map_err(|_| wrong("there is no driver for it"))?;
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).map_err(wrong)?;
         let trouble = Arc::<Mutex<Option<String>>>::default();
         let (lost, refused) = (trouble.clone(), trouble.clone());

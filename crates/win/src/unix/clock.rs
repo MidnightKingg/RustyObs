@@ -10,10 +10,16 @@ use rusty_core::naming::{Date, USUAL, file_name};
 /// Units of a time: 100 nanoseconds.
 pub const SECOND: i64 = 10_000_000;
 
+#[cfg(target_os = "linux")]
+const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+/// The one that macOS gives sounds and pictures their times by.
+#[cfg(target_os = "macos")]
+const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+
 fn counter() -> i64 {
     let mut time: libc::timespec = unsafe { zeroed() };
     // It cannot fail for this clock.
-    _ = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    _ = unsafe { libc::clock_gettime(CLOCK, &mut time) };
     time.tv_sec * SECOND + time.tv_nsec / 100
 }
 
@@ -45,15 +51,29 @@ pub fn today() -> String {
 
 /// How long this program has kept processors busy, and how much memory it has for itself.
 pub fn used() -> (Duration, u64) {
-    let (busy, page) = unsafe {
+    let busy = unsafe {
         let mut usage: libc::rusage = zeroed();
         _ = libc::getrusage(libc::RUSAGE_SELF, &mut usage);
         let long = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
-        (long(usage.ru_utime) + long(usage.ru_stime), libc::sysconf(libc::_SC_PAGESIZE) as u64)
+        long(usage.ru_utime) + long(usage.ru_stime)
     };
+    (busy, memory())
+}
+
+#[cfg(target_os = "linux")]
+fn memory() -> u64 {
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
     // How many pages there are, are in memory, and are shared with others.
     let pages: Vec<u64> = std::fs::read_to_string("/proc/self/statm").unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
-    (busy, pages.get(1).zip(pages.get(2)).map_or(0, |(here, shared)| here.saturating_sub(*shared) * page))
+    pages.get(1).zip(pages.get(2)).map_or(0, |(here, shared)| here.saturating_sub(*shared) * page)
+}
+
+/// As the Activity Monitor counts it.
+#[cfg(target_os = "macos")]
+fn memory() -> u64 {
+    let mut about: libc::rusage_info_v2 = unsafe { zeroed() };
+    let asked = unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&raw mut about).cast()) };
+    if asked == 0 { about.ri_phys_footprint } else { 0 }
 }
 
 /// A time that the system gives for a sound or a picture, on this clock.

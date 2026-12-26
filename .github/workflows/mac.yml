@@ -1,0 +1,22 @@
+# Only while the version for the Mac is made: a short way to see what GitHub's Mac says.
+name: Mac
+on:
+  push:
+    branches: [macos]
+permissions:
+  contents: read
+concurrency:
+  group: mac
+  cancel-in-progress: true
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      - run: cargo clippy --keep-going --all-targets --locked -- -D warnings

@@ -276,14 +276,14 @@ const SCREEN: Tool = Tool { name: "flashsv", label: "FFmpeg", pixels: "bgr24", k
 const SCREEN2: Tool = Tool { name: "flashsv2", label: "FFmpeg", pixels: "bgr24", keyed: true, slow: true, ..TOOL };
 
 /// Those of a graphics card. Windows has them itself; elsewhere FFmpeg knows them.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const fn nvenc(name: &'static str, args: &'static str) -> Tool {
     Tool {
         name, label: "NVIDIA NVENC", hardware: true, pixels: "nv12", args, effort: ["-preset p1", "-preset p4", "-preset p6"],
         scale: Scale::By("-rc vbr -b:v 0 -cq", 42.0, 14.0), steady: Some("-rc cbr -b:v # -maxrate # -bufsize #"), keyed: true, ..TOOL
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const fn vaapi(name: &'static str, scale: Scale) -> Tool {
     Tool {
         name, label: "AMD or Intel, VA-API", hardware: true, pixels: "vaapi", args: "-init_hw_device vaapi=card -filter_hw_device card -vf format=nv12,hwupload -bf 0",
@@ -291,17 +291,28 @@ const fn vaapi(name: &'static str, scale: Scale) -> Tool {
     }
 }
 
+/// The part of an Apple processor that encodes. Its quality without a rate needs one of these, and no Intel.
+#[cfg(target_os = "macos")]
+const fn videotoolbox(name: &'static str, args: &'static str) -> Tool {
+    Tool { name, label: "Apple VideoToolbox", hardware: true, pixels: "nv12", args, scale: Scale::By("-q:v", 35.0, 85.0), steady: Some(ABOUT), keyed: true, ..TOOL }
+}
+
 #[cfg(windows)]
 const H264: &[Tool] = &[X264];
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const H264: &[Tool] = &[videotoolbox("h264_videotoolbox", "-profile:v high -bf 0"), X264];
+#[cfg(target_os = "linux")]
 const H264: &[Tool] = &[nvenc("h264_nvenc", "-tune hq -bf 0 -delay 0 -profile:v high"), vaapi("h264_vaapi", Scale::By("-qp", 40.0, 14.0)), X264];
 #[cfg(windows)]
 const HEVC: &[Tool] = &[X265];
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const HEVC: &[Tool] = &[videotoolbox("hevc_videotoolbox", "-profile:v main -bf 0"), X265];
+#[cfg(target_os = "linux")]
 const HEVC: &[Tool] = &[nvenc("hevc_nvenc", "-tune hq -bf 0 -delay 0"), vaapi("hevc_vaapi", Scale::By("-qp", 40.0, 14.0)), X265];
-#[cfg(windows)]
+// No Apple processor encodes it.
+#[cfg(not(target_os = "linux"))]
 const AV1: &[Tool] = &[SVT];
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const AV1: &[Tool] = &[nvenc("av1_nvenc", "-tune hq -bf 0 -delay 0"), vaapi("av1_vaapi", Scale::By("-global_quality", 200.0, 40.0)), SVT];
 
 /// What a codec is called in a stream.

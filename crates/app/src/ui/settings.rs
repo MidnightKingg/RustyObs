@@ -498,7 +498,7 @@ impl Desk {
         heading(ui, "Global Audio Devices");
         ui.label(quiet("They are heard in every scene. A sound that belongs to one scene only is added there as a source."));
         for (at, slot) in sheet.slots.iter_mut().enumerate() {
-            let list: &[Device] = if at < DESKTOPS { &found.speakers } else { &found.microphones };
+            let list = found.heard(at < DESKTOPS);
             let mine = match slot {
                 None => "Disabled",
                 Some(None) => "Default",
@@ -671,7 +671,9 @@ impl Desk {
                 let does = if cfg!(windows) { "It encodes what Windows cannot, and writes MOV, WebM and AVI" } else { "It encodes, and it writes MOV, WebM and AVI" };
                 format!("Version {}. {does}. It gets the picture and the sound, and never a stream key.", ffmpeg.version)
             }
-            (_, None) if cfg!(unix) => "Not found. RustyObs needs this free program to record and to stream. Install the package \"ffmpeg\" of your system.".to_owned(),
+            #[cfg(unix)]
+            (_, None) => format!("Not found. RustyObs needs this free program to record and to stream. {}.", rusty_win::ffmpeg::HELP),
+            #[cfg(windows)]
             (_, None) => "Not found. RustyObs records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));
     }

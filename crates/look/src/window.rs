@@ -78,6 +78,8 @@ impl Pane {
         let handle = match window.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
             Ok(RawWindowHandle::Xlib(handle)) => handle.window as isize,
+            // The view that fills it.
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr() as isize,
             // There, windows have no numbers that others know.
             Ok(RawWindowHandle::Wayland(_)) => 0,
             _ => return Err("The window cannot be opened.".into()),
@@ -150,13 +152,13 @@ fn icon() -> Option<Icon> {
     Icon::from_rgba(pixels, wide, high).ok()
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 fn known(look: WindowAttributes) -> WindowAttributes {
     look
 }
 
 /// Tells the desktop which program the window is of: that is how it finds its name and its icon.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn known(look: WindowAttributes) -> WindowAttributes {
     use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
     let look = WindowAttributesExtX11::with_name(look, "rustyobs", "rustyobs");
@@ -165,5 +167,5 @@ fn known(look: WindowAttributes) -> WindowAttributes {
 
 /// What is said where nothing can be drawn.
 pub fn no_card(e: &rusty_win::Error) -> String {
-    format!("RustyObs needs a graphics card with {}: {}", if cfg!(windows) { "Direct3D 11" } else { "Vulkan, and its driver" }, say(e))
+    format!("RustyObs needs a graphics card with {}: {}", if cfg!(windows) { "Direct3D 11" } else if cfg!(target_os = "macos") { "Metal" } else { "Vulkan, and its driver" }, say(e))
 }

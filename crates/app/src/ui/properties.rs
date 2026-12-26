@@ -261,7 +261,7 @@ impl Desk {
             Source::Browser(page) => self.edit_page(ui, id, page),
             Source::Scene { .. } | Source::Group(_) => {}
             Source::Desktop { device } | Source::Microphone { device } => {
-                let list = if let Source::Desktop { .. } = before { &found.speakers } else { &found.microphones };
+                let list = found.heard(matches!(before, Source::Desktop { .. }));
                 device_choice(ui, list, device);
             }
         }

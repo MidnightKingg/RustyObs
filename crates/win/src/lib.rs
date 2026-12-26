@@ -1,29 +1,37 @@
 //! What RustyObs needs of the system it runs on. Everything unsafe is in this crate.
 //!
 //! Where systems differ, each has a file of its own that offers the same: that of Windows is here, that of the others in
-//! `unix`, or in `linux` if it is for Linux alone.
-#![cfg(any(windows, target_os = "linux"))]
+//! `unix`, or in `linux` or `mac` if it is for one of them alone.
 
 #[cfg_attr(unix, path = "unix/aac.rs")]
 pub mod aac;
-#[cfg_attr(unix, path = "linux/ask.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/ask.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/ask.rs")]
 pub mod ask;
-#[cfg_attr(unix, path = "linux/audio.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/audio.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/audio.rs")]
 mod audio;
-#[cfg_attr(unix, path = "linux/camera.rs")]
-pub mod camera;
-#[cfg_attr(unix, path = "linux/capture.rs")]
-pub mod capture;
 #[cfg(unix)]
+#[cfg_attr(target_os = "linux", path = "linux/awake.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/awake.rs")]
+mod awake;
+#[cfg_attr(target_os = "linux", path = "linux/camera.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/camera.rs")]
+pub mod camera;
+#[cfg_attr(target_os = "linux", path = "linux/capture.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/capture.rs")]
+pub mod capture;
+#[cfg(target_os = "linux")]
 #[path = "linux/cast.rs"]
 mod cast;
 #[cfg_attr(unix, path = "unix/clock.rs")]
 pub mod clock;
 #[cfg_attr(unix, path = "unix/compose.rs")]
 pub mod compose;
-#[cfg_attr(unix, path = "linux/crash.rs")]
+#[cfg_attr(unix, path = "unix/crash.rs")]
 pub mod crash;
-#[cfg_attr(unix, path = "linux/desk.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/desk.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/desk.rs")]
 pub mod desk;
 #[cfg_attr(unix, path = "unix/draw.rs")]
 pub mod draw;
@@ -36,41 +44,57 @@ pub mod ffmpeg;
 pub mod filter;
 #[cfg(windows)]
 pub mod install;
-#[cfg_attr(unix, path = "linux/keyboard.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/keyboard.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/keyboard.rs")]
 mod keyboard;
 pub mod keys;
+#[cfg(target_os = "macos")]
+#[path = "mac/kit.rs"]
+mod kit;
 mod known;
 #[cfg(windows)]
 mod media;
 #[cfg_attr(unix, path = "unix/net.rs")]
 mod net;
-#[cfg_attr(unix, path = "linux/page.rs")]
+#[cfg(unix)]
+#[path = "unix/open.rs"]
+mod open;
+#[cfg_attr(target_os = "linux", path = "linux/page.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/page.rs")]
 pub mod page;
 pub mod player;
 mod pool;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "linux/portal.rs"]
 mod portal;
-#[cfg_attr(unix, path = "linux/power.rs")]
+#[cfg_attr(unix, path = "unix/power.rs")]
 pub mod power;
 #[cfg(windows)]
 pub mod registry;
-#[cfg_attr(unix, path = "linux/secret.rs")]
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", path = "linux/ring.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/ring.rs")]
+mod ring;
+#[cfg_attr(unix, path = "unix/secret.rs")]
 pub mod secret;
 #[cfg_attr(unix, path = "unix/show.rs")]
 pub mod show;
+#[cfg(unix)]
+#[path = "unix/signs.rs"]
+mod signs;
 mod site;
 mod slide;
 pub mod sound;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "linux/v4l.rs"]
 mod v4l;
 #[cfg_attr(unix, path = "unix/video.rs")]
 mod video;
 pub mod web;
-#[cfg_attr(unix, path = "linux/webcam.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/webcam.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/webcam.rs")]
 pub mod webcam;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "linux/webkit.rs"]
 mod webkit;
 

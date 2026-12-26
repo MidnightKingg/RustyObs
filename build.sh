@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds RustyObs for Linux, a package for Debian, Ubuntu and their relatives, and an archive for the others.
+# Builds RustyObs. On Linux it makes a package for Debian, Ubuntu and their relatives, and an archive for the others. On a
+# Mac it makes an app, and a disk image with it.
 # It changes nothing outside of this folder, apart from what Cargo downloads for itself.
 set -eu
 cd "$(dirname "$0")"
@@ -9,16 +10,45 @@ fail() {
     exit 1
 }
 command -v cargo >/dev/null || fail "Rust is not installed yet. Get it from https://rustup.rs and run this again."
-for need in clang pkg-config; do
+mac=
+[ "$(uname)" != Darwin ] || mac=1
+[ -n "$mac" ] || for need in clang pkg-config; do
     command -v $need >/dev/null || missing=1
 done
-[ -z "${missing-}" ] && pkg-config --exists libpipewire-0.3 openssl || fail "Something that the build needs is missing. On Debian and Ubuntu:
-    sudo apt install build-essential pkg-config clang libpipewire-0.3-dev libssl-dev"
+[ -n "$mac" ] || { [ -z "${missing-}" ] && pkg-config --exists libpipewire-0.3 openssl || fail "Something that the build needs is missing. On Debian and Ubuntu:
+    sudo apt install build-essential pkg-config clang libpipewire-0.3-dev libssl-dev"; }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 out=${CARGO_TARGET_DIR:-target}/release
 echo "Building RustyObs $version. The first time takes some minutes."
+# The oldest macOS that it runs with. Linux takes no notice.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo build --release --locked -p rustyobs
+
+if [ -n "$mac" ]; then
+    root=$out/image
+    app=$root/RustyObs.app/Contents
+    rm -rf "$root"
+    mkdir -p "$app/MacOS" "$app/Resources" "$out/RustyObs.iconset"
+    cp "$out/rustyobs" "$app/MacOS/"
+    cp LICENSE THIRD-PARTY.txt "$app/Resources/"
+    sed "s/VERSION/$version/" assets/mac/Info.plist >"$app/Info.plist"
+    for size in 16 32 128 256 512; do
+        sips -z $size $size assets/logo.png --out "$out/RustyObs.iconset/icon_${size}x$size.png" >/dev/null
+        [ $size = 512 ] || sips -z $((size * 2)) $((size * 2)) assets/logo.png --out "$out/RustyObs.iconset/icon_${size}x$size@2x.png" >/dev/null
+    done
+    iconutil -c icns "$out/RustyObs.iconset" -o "$app/Resources/RustyObs.icns"
+    # Signed by nobody: that needs an account that Apple is paid for. It still shows whether somebody changed it.
+    codesign --force --sign - --options runtime --entitlements assets/mac/rights.plist "$root/RustyObs.app"
+    ln -s /Applications "$root/Applications"
+    name=RustyObs-$version-Mac-$(uname -m).dmg
+    hdiutil create -quiet -ov -volname RustyObs -srcfolder "$root" -format UDZO "$out/$name"
+    echo
+    echo "Done. In the folder $out you find:"
+    echo "  image/RustyObs.app    the program"
+    echo "  $name    the same to give to others"
+    exit
+fi
 
 # As it lies in a system.
 root=$out/package

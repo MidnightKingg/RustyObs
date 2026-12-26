@@ -109,7 +109,8 @@ fn letters() -> MutexGuard<'static, Letters> {
         let mut fonts = FontSystem::new();
         // The usual one: what systems come with, so that a scene looks the same on most of them.
         let there = |name: &&&str| fonts.db().faces().any(|f| f.families.iter().any(|(family, _)| family == **name));
-        if let Some(usual) = ["Noto Sans", "DejaVu Sans", "Liberation Sans", "Open Sans", "Adwaita Sans", "Cantarell", "Ubuntu"].iter().find(there) {
+        let usual: &[&str] = if cfg!(target_os = "macos") { &["Helvetica Neue"] } else { &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Open Sans", "Adwaita Sans", "Cantarell", "Ubuntu"] };
+        if let Some(usual) = usual.iter().find(there) {
             fonts.db_mut().set_sans_serif_family(*usual);
         }
         Mutex::new(Letters { fonts, drawn: SwashCache::new() })

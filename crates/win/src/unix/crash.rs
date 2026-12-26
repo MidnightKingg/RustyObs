@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{mem, ptr, thread};
 
-const SIGNALS: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+const SIGNALS: [c_int; 6] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT, libc::SIGTRAP];
 const FRAMES: usize = 48;
 const WORD: usize = size_of::<usize>();
 
@@ -35,7 +35,7 @@ pub fn watch(tell: impl Fn(&str, &str, &[String]) + Send + Sync + 'static) {
             (libc::SIGSEGV, true) => "a stack is full".into(),
             (libc::SIGSEGV | libc::SIGBUS, _) => "it used memory that is not its own".into(),
             (libc::SIGILL, _) => "this processor does not know an instruction".into(),
-            (libc::SIGABRT, _) => "a part of it found an error and ended it".into(),
+            (libc::SIGABRT | libc::SIGTRAP, _) => "a part of it found an error and ended it".into(),
             (signal, _) => format!("signal {signal}"),
         };
         let at = place(next());
@@ -81,19 +81,29 @@ unsafe extern "C" fn last(signal: c_int, info: *mut libc::siginfo_t, context: *m
     // stream keys and log-ins are in it.
     SIGNALS.iter().for_each(|signal| _ = unsafe { libc::signal(*signal, libc::SIG_DFL) });
     unsafe {
+        #[cfg(target_os = "linux")]
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
+        #[cfg(target_os = "macos")]
+        libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 });
         libc::raise(signal);
     }
 }
 
 /// Where a thread was, and the top of its stack.
 unsafe fn registers(context: *mut c_void) -> (usize, usize) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "macos")]
+    return unsafe { context.cast::<libc::ucontext_t>().as_ref().and_then(|c| c.uc_mcontext.as_ref()) }.map_or((0, 0), |all| {
+        #[cfg(target_arch = "aarch64")]
+        return (all.__ss.__pc as usize, all.__ss.__sp as usize);
+        #[cfg(target_arch = "x86_64")]
+        return (all.__ss.__rip as usize, all.__ss.__rsp as usize);
+    });
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return unsafe { context.cast::<libc::ucontext_t>().as_ref() }.map_or((0, 0), |c| {
         let all = &c.uc_mcontext.gregs;
         (all[libc::REG_RIP as usize] as usize, all[libc::REG_RSP as usize] as usize)
     });
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
     {
         _ = context;
         (0, 0)
@@ -151,7 +161,8 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         let name = me.file_name().unwrap().to_string_lossy();
         let memory = "it used memory that is not its own at ";
-        for (how, place) in [("memory", format!("{memory}{name}+0x")), ("sent", format!("{memory}libc.so.6+0x")), ("abort", "a part of it found an error and ended it at libc.so.6+0x".into())] {
+        let system = if cfg!(target_os = "macos") { "libsystem_kernel.dylib" } else { "libc.so.6" };
+        for (how, place) in [("memory", format!("{memory}{name}+0x")), ("sent", format!("{memory}{system}+0x")), ("abort", format!("a part of it found an error and ended it at {system}+0x"))] {
             let ended = std::process::Command::new(&me).args(["--exact", "--nocapture", "crash::tests::an_error_outside_of_rust_is_heard_of"]).env(CHILD, how).output().unwrap();
             let said = String::from_utf8_lossy(&ended.stderr);
             assert!(!ended.status.success() && said.matches(&place).count() == 1, "{said}");

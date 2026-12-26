@@ -31,11 +31,15 @@ pub fn any() -> Option<Combo> {
     Some(Combo { key, held: held(&now) })
 }
 
+/// What is on these keys.
+const ALT: &str = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
+const WIN: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Win" };
+
 /// What a combination is called.
 pub fn say(combo: Combo) -> String {
     let Held { ctrl, alt, shift, win } = combo.held;
     let mut out = String::new();
-    for (on, name) in [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (win, "Win")] {
+    for (on, name) in [(ctrl, "Ctrl"), (alt, ALT), (shift, "Shift"), (win, WIN)] {
         if on {
             out += name;
             out += " + ";
@@ -195,7 +199,7 @@ mod tests {
     #[test]
     fn combinations_have_names() {
         let all = Held { ctrl: true, alt: true, shift: true, win: true };
-        assert_eq!(say(Combo { key: 0x7C, held: all }), "Ctrl + Alt + Shift + Win + F13");
+        assert_eq!(say(Combo { key: 0x7C, held: all }), format!("Ctrl + {ALT} + Shift + {WIN} + F13"));
         assert_eq!([0x41, 0x35, 0x60, 0x05].map(name), ["A", "5", "Num 0", "Mouse 4"]);
         assert!((1..=0xFE).all(|key| !name(key).is_empty()));
     }

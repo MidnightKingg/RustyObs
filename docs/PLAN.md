@@ -95,8 +95,8 @@ built once more for each of the others, behind the same functions, so that `crat
 | Displays, windows, games | Windows.Graphics.Capture | PipeWire after a question of the desktop; X11 | ScreenCaptureKit |
 | Sound | WASAPI | PipeWire and PulseAudio, through PulseAudio's protocol | Core Audio, ScreenCaptureKit |
 | Webcams | Media Foundation | V4L2 | AVFoundation |
-| Encoders | Media Foundation (with those of the graphics card), FFmpeg | NVENC, VA-API, x264 and all others through FFmpeg | VideoToolbox |
-| Videos | Media Foundation | FFmpeg | AVFoundation, FFmpeg |
+| Encoders | Media Foundation (with those of the graphics card), FFmpeg | NVENC, VA-API, x264 and all others through FFmpeg | VideoToolbox and all others through FFmpeg |
+| Videos | Media Foundation | FFmpeg | FFmpeg |
 | Web pages | WebView2 | WebKitGTK | WKWebView |
 | Keys and log-ins | Data Protection API | Secret Service | Keychain |
 | Virtual camera | DirectShow | v4l2loopback | Camera extension: Apple only allows it to members of its paid developer programme |
@@ -106,8 +106,37 @@ built once more for each of the others, behind the same functions, so that `crat
 - [x] Linux: web pages, webcams, the virtual camera
 - [ ] Linux: hotkeys on Wayland while another window is used, webcams that only PipeWire knows or that only give H.264, a try on
       real desktops
-- [ ] macOS: the same
+- [ ] macOS, first part, as below
+- [ ] macOS, second part: web pages, webcams
 - [ ] The tests run on all three for every change
+
+### macOS
+
+For Macs with Apple's own processors and macOS 14 or newer. Nobody here has a Mac: everything is tested on those that GitHub
+lends, on the branch `macos`. Whatever needs a person in front of it is untested until somebody has tried it.
+
+First part, so that it records and streams:
+
+- [ ] What Linux and macOS have in common lies in `src/unix`: sealing, crash reports, signals, the only one that runs
+- [ ] Drawing through Metal; the window, with the shortcuts on Cmd and a menu whose Quit asks as the red button does
+- [ ] Displays and windows through ScreenCaptureKit, whose pictures stay on the graphics card; what to do if macOS does not
+      allow it is said
+- [ ] Sound: microphones and monitoring through audio queues; what the computer and single programs play through
+      ScreenCaptureKit, so that no driver has to be installed
+- [ ] H.264, H.265 and ProRes through VideoToolbox by way of FFmpeg, which is also found where Homebrew puts it
+- [ ] Keys sealed with a key in the Keychain; hotkeys while another program is in front
+- [ ] An app in a disk image, built by `build.sh` and by GitHub
+
+Second part:
+
+- [ ] Web pages as sources and in docks, through WKWebView
+- [ ] Webcams, through AVFoundation
+
+Not without Apple's paid programme (99 dollars a year), which is the owner's decision:
+
+- The virtual camera: an extension of the system has to be signed by a member.
+- An app that opens by a double click after the download. Without it, each user has to allow it once in the settings of
+  macOS, and macOS asks again for the display and the microphone after each update.
 
 ## Left out
 

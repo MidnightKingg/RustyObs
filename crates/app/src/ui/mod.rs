@@ -441,9 +441,9 @@ impl Desk {
             return;
         }
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)));
-        if pressed(Modifiers::CTRL, Key::Y) || pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) {
+        if pressed(Modifiers::COMMAND, Key::Y) || pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
             self.travel(History::redo);
-        } else if pressed(Modifiers::CTRL, Key::Z) {
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.travel(History::undo);
         }
         if pressed(Modifiers::NONE, Key::F11) {
@@ -481,11 +481,11 @@ impl Desk {
             return;
         }
         for (key, change) in menus::CHANGE_KEYS {
-            if pressed(Modifiers::CTRL, key) {
+            if pressed(Modifiers::COMMAND, key) {
                 self.change_all(change);
             }
         }
-        if pressed(Modifiers::CTRL, Key::E) {
+        if pressed(Modifiers::COMMAND, Key::E) {
             self.edit_transform(id);
         }
         if self.sight.locked {
@@ -841,6 +841,14 @@ struct Found {
     speakers: Vec<devices::Device>,
     microphones: Vec<devices::Device>,
     fonts: Vec<String>,
+}
+
+impl Found {
+    /// What there is to listen to: devices that play, or those that record.
+    fn heard(&self, plays: bool) -> &[devices::Device] {
+        // macOS gives the sound of all programs, whichever device they play on.
+        if !plays { &self.microphones } else if cfg!(target_os = "macos") { &[] } else { &self.speakers }
+    }
 }
 
 impl Devices {
