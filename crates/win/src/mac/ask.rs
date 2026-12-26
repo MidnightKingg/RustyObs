@@ -8,7 +8,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_core_foundation::{CFString, CFUserNotificationDisplayNotice, kCFUserNotificationStopAlertLevel};
+use objc2_core_foundation::{CFString, CFUserNotification, kCFUserNotificationStopAlertLevel};
 use objc2_foundation::{NSArray, NSString};
 
 use super::net;
@@ -86,7 +86,7 @@ pub fn tell(text: &str) {
     eprintln!("RustyObs: {text}");
     // Tests have nobody who would close it.
     if !cfg!(test) {
-        CFUserNotificationDisplayNotice(0.0, kCFUserNotificationStopAlertLevel, None, None, None, Some(&CFString::from_static_str("RustyObs")), Some(&CFString::from_str(text)), None);
+        CFUserNotification::display_notice(0.0, kCFUserNotificationStopAlertLevel, None, None, None, Some(&CFString::from_static_str("RustyObs")), Some(&CFString::from_str(text)), None);
     }
 }
 

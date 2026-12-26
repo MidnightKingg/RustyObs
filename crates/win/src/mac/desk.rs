@@ -139,7 +139,7 @@ impl Seen {
             let place = CGDisplayBounds(*display);
             (place.origin.x..place.origin.x + place.size.width).contains(&x) && (place.origin.y..place.origin.y + place.size.height).contains(&y)
         };
-        let display = active().into_iter().find(has).unwrap_or_else(CGMainDisplayID);
+        let display = active().into_iter().find(has).unwrap_or_else(|| CGMainDisplayID());
         let scale = f64::from(pixels(display)?.0) / CGDisplayBounds(display).size.width;
         let size = |points: f64| ((points * scale).round() as u32).max(1);
         Some((display, (size(self.at.size.width), size(self.at.size.height))))

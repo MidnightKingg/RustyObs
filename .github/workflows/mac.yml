@@ -20,3 +20,5 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
       - run: cargo clippy --keep-going --all-targets --locked -- -D warnings
+      - run: cargo test --no-run --locked
+        if: always()
