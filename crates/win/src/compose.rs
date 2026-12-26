@@ -27,6 +27,7 @@ pub struct Composer {
     layer: ID3D11PixelShader,
     brightness: ID3D11PixelShader,
     colours: ID3D11PixelShader,
+    join: ID3D11PixelShader,
     smooth: ID3D11SamplerState,
     blend: ID3D11BlendState,
     /// Both sides of a picture are drawn: turned over, it has its corners the other way round.
@@ -36,6 +37,8 @@ pub struct Composer {
 }
 
 unsafe impl Send for Composer {}
+// All that is drawn with it is drawn during a turn of its own.
+unsafe impl Sync for Composer {}
 
 /// What a layer shows.
 pub enum Fill<'a> {
@@ -68,6 +71,7 @@ impl Composer {
             layer: pixel("layer")?,
             brightness: pixel("brightness")?,
             colours: pixel("colours")?,
+            join: pixel("join")?,
             smooth: smooth.ok_or_else(Error::empty)?,
             blend: over(gpu)?,
             raster: raster.ok_or_else(Error::empty)?,
@@ -134,6 +138,23 @@ impl Composer {
                 context.PSSetShaderResources(0, Some(&[Some(from.view.clone())]));
                 context.Draw(4, 0);
             }
+        }
+        self.done();
+        Ok(())
+    }
+
+    /// Draws a decoded picture: its brightness, its colours, and how opaque it is, if that is not all of it.
+    pub(crate) fn join(&self, brightness: &ID3D11ShaderResourceView, colours: &ID3D11ShaderResourceView, solid: Option<&ID3D11ShaderResourceView>, to: &Canvas) -> Result<()> {
+        let _turn = self.gpu.turn();
+        let context = self.gpu.context();
+        let corners = [[-1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0], [-1.0, -1.0, 0.0, 1.0], [1.0, -1.0, 1.0, 1.0]];
+        let size = to.picture.size;
+        self.aim(&to.target, size, false);
+        self.draw.set(context, &Draw { corners, color: [1.0; 4], size: [size.0 as f32, size.1 as f32], flags: [1.0, f32::from(u8::from(solid.is_none()))] })?;
+        unsafe {
+            context.PSSetShader(&self.join, None);
+            context.PSSetShaderResources(0, Some(&[Some(brightness.clone()), Some(colours.clone()), solid.cloned()]));
+            context.Draw(4, 0);
         }
         self.done();
         Ok(())

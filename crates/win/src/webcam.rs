@@ -151,32 +151,12 @@ impl Shared {
 
     fn keep(&self, gpu: &Gpu, kind: &IMFMediaType, sample: &IMFSample) -> Result<()> {
         unsafe {
-            let whole = media::unpair(kind.GetUINT64(&MF_MT_FRAME_SIZE)?);
-            // Decoders work in blocks of 16 pixels, and say how much of the last ones is picture: two
-            // offsets, which are zero here, and the size.
-            let mut part = [0; 16];
-            let size = match kind.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut part, None) {
-                Ok(()) => (u32::from_le_bytes([part[8], part[9], part[10], part[11]]).clamp(1, whole.0), u32::from_le_bytes([part[12], part[13], part[14], part[15]]).clamp(1, whole.1)),
-                Err(_) => whole,
-            };
-            let row = size.0 as usize * 4;
-            // Rows from the bottom up have a pitch below zero.
-            let pitch = kind.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(whole.0 as i32 * 4, |p| p as i32);
-            let long = pitch.unsigned_abs() as usize;
             // shortcut: through the processor's memory. Read onto the graphics card (D3D manager) once 4K or
             // several webcams at once cost too much.
-            let pixels = media::with_bytes(&sample.ConvertToContiguousBuffer()?, |bytes| {
-                if long < row || bytes.len() < long * whole.1 as usize {
-                    return None;
-                }
-                let rows = bytes.chunks_exact(long).take(whole.1 as usize).map(|r| &r[..row]);
-                let high = size.1 as usize;
-                Some(if pitch < 0 { rows.rev().take(high).flatten().copied().collect::<Vec<u8>>() } else { rows.take(high).flatten().copied().collect() })
-            })?;
-            let Some(pixels) = pixels else { return Ok(()) };
+            let Some((size, pixels)) = media::pixels(kind, sample)? else { return Ok(()) };
             let mut latest = self.latest.lock().unwrap();
             match &*latest {
-                Some(picture) if picture.size == size => gpu.context().UpdateSubresource(&picture.texture, 0, None, pixels.as_ptr().cast(), row as u32, 0),
+                Some(picture) if picture.size == size => gpu.context().UpdateSubresource(&picture.texture, 0, None, pixels.as_ptr().cast(), size.0 * 4, 0),
                 _ => *latest = Some(Picture::from_pixels(gpu, size, &pixels, true)?),
             }
             #[cfg(test)]

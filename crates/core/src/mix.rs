@@ -48,6 +48,8 @@ pub struct Line {
     watch: Watch,
     /// How much later than its device says a sound counts as recorded.
     delay: i64,
+    /// What comes next is put exactly where it belongs.
+    cut: bool,
 }
 
 impl Line {
@@ -64,7 +66,7 @@ impl Line {
     pub fn feed(&mut self, piece: &[Frame], at: i64) {
         let at = at + self.delay(at);
         let off = at - self.end();
-        if !self.running || off.abs() > LOST {
+        if !self.running || self.cut || off.abs() > LOST {
             self.jump(at);
         } else {
             self.behind += (off as f64 - self.behind) * 0.05;
@@ -119,7 +121,13 @@ impl Line {
         } else {
             self.waiting.truncate((at - self.start) as usize);
         }
-        (self.running, self.behind, self.along) = (true, 0.0, 0.0);
+        (self.running, self.cut, self.behind, self.along) = (true, false, 0.0, 0.0);
+    }
+
+    /// Forgets what is to be heard from position `at` on: a player was paused, or goes on somewhere else.
+    pub fn cut(&mut self, at: i64) {
+        self.waiting.truncate((at - self.start).max(0) as usize);
+        self.cut = true;
     }
 
     /// The sound from position `from` on; silence where there is none.
@@ -216,6 +224,20 @@ mod tests {
     /// The largest step from one sample to the next: a click is a large one.
     fn roughest(sound: &[Frame]) -> f32 {
         sound.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn what_was_not_heard_yet_is_cut_off_and_goes_on_exactly_where_it_should() {
+        let mut line = Line::default();
+        line.feed(&[[1.0; 2]; 4800], 0);
+        line.cut(2000);
+        // Too little to be put right at once if it was a device.
+        line.feed(&[[2.0; 2]; 1000], 2100);
+        let mut out = [[0.0; 2]; 3200];
+        line.take(0, &mut out);
+        let count = |value: f32| out.iter().filter(|f| (f[0] - value).abs() < 0.01).count() as i64;
+        assert!((count(1.0) - 2000).abs() < 4 && (count(2.0) - 1000).abs() < 4 && (count(0.0) - 200).abs() < 8, "{} {} {}", count(1.0), count(2.0), count(0.0));
+        assert!(out[2105..3090].iter().all(|f| f[0] > 1.9));
     }
 
     #[test]

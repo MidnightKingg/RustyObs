@@ -44,6 +44,20 @@ float4 layer(Corner c) : SV_Target
     return sum * color.a;
 }
 
+Texture2D tint : register(t1);
+Texture2D solid : register(t2);
+
+// A decoded picture in BT.709, and a second one whose brightness, from 0 to 255, is how opaque it is.
+float4 join(Corner c) : SV_Target
+{
+    float y = (picture.SampleLevel(smooth, c.uv, 0).r * 255 - 16) / 219;
+    // Decoders give one colour for two by two pixels, as seen from the middle of the left ones.
+    float2 uv = (tint.SampleLevel(smooth, c.uv + float2(0.5 / size.x, 0), 0).rg * 255 - 128) / 224;
+    float3 rgb = y + float3(1.5748 * uv.y, -0.187324 * uv.x - 0.468124 * uv.y, 1.8556 * uv.x);
+    float a = flags.y != 0 ? 1 : solid.SampleLevel(smooth, c.uv, 0).r;
+    return float4(saturate(rgb) * a, a);
+}
+
 // BT.709, brightness from 16 to 235.
 float brightness(Corner c) : SV_Target
 {

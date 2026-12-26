@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use rusty_core::project::Size;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, PWSTR, Result};
@@ -61,6 +62,40 @@ pub fn with_bytes<T>(buffer: &IMFMediaBuffer, with: impl FnOnce(&mut [u8]) -> T)
     }
 }
 
+/// How large a picture is with all that a decoder adds to it, and how much of that is picture.
+pub fn sizes(kind: &IMFMediaType) -> Result<(Size, Size)> {
+    unsafe {
+        let whole = unpair(kind.GetUINT64(&MF_MT_FRAME_SIZE)?);
+        // Decoders work in blocks of 16 pixels, and say how much of the last ones is picture: two offsets,
+        // which are zero here, and the size.
+        let mut part = [0; 16];
+        let part = match kind.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut part, None) {
+            Ok(()) => (u32::from_le_bytes([part[8], part[9], part[10], part[11]]).clamp(1, whole.0), u32::from_le_bytes([part[12], part[13], part[14], part[15]]).clamp(1, whole.1)),
+            Err(_) => whole,
+        };
+        Ok((whole, part))
+    }
+}
+
+/// The pixels of a picture of the kind `MFVideoFormat_RGB32`, blue first and the upper row first, and its size.
+/// None if there are fewer than it says.
+pub fn pixels(kind: &IMFMediaType, sample: &IMFSample) -> Result<Option<(Size, Vec<u8>)>> {
+    let (whole, size) = sizes(kind)?;
+    let row = size.0 as usize * 4;
+    // Rows from the bottom up have a pitch below zero.
+    let pitch = unsafe { kind.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(whole.0 as i32 * 4, |p| p as i32);
+    let long = pitch.unsigned_abs() as usize;
+    let pixels = with_bytes(&unsafe { sample.ConvertToContiguousBuffer()? }, |bytes| {
+        if long < row || bytes.len() < long * whole.1 as usize {
+            return None;
+        }
+        let rows = bytes.chunks_exact(long).take(whole.1 as usize).map(|r| &r[..row]);
+        let high = size.1 as usize;
+        Some(if pitch < 0 { rows.rev().take(high).flatten().copied().collect() } else { rows.take(high).flatten().copied().collect() })
+    })?;
+    Ok(pixels.map(|pixels| (size, pixels)))
+}
+
 /// One sample with `bytes` in it.
 pub fn sample(bytes: &[u8], time: i64, long: i64) -> Result<IMFSample> {
     unsafe {
@@ -77,6 +112,11 @@ pub fn sample(bytes: &[u8], time: i64, long: i64) -> Result<IMFSample> {
 
 /// What the next output of a transform is; nothing if it needs more input first.
 pub fn output(from: &IMFTransform) -> Result<Option<IMFSample>> {
+    output_as(from, || unsafe { from.SetOutputType(0, &from.GetOutputAvailableType(0, 0)?, 0) })
+}
+
+/// The same. `choose` says what the output is to be, when the transform asks for it anew.
+pub fn output_as(from: &IMFTransform, mut choose: impl FnMut() -> Result<()>) -> Result<Option<IMFSample>> {
     unsafe {
         loop {
             let info = from.GetOutputStreamInfo(0)?;
@@ -96,7 +136,7 @@ pub fn output(from: &IMFTransform) -> Result<Option<IMFSample>> {
             match done {
                 Ok(()) => return Ok(sample),
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => from.SetOutputType(0, &from.GetOutputAvailableType(0, 0)?, 0)?,
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => choose()?,
                 Err(e) => return Err(e),
             }
         }

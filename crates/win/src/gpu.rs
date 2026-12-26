@@ -189,6 +189,8 @@ pub struct Picture {
     pub size: Size,
     /// Nothing shows through, whatever is in the fourth byte.
     pub opaque: bool,
+    /// Shared by all that have this picture.
+    used: Arc<()>,
 }
 
 unsafe impl Send for Picture {}
@@ -198,7 +200,7 @@ impl Picture {
     pub(crate) fn of(gpu: &Gpu, texture: &ID3D11Texture2D, size: Size, opaque: bool) -> Result<Self> {
         let mut view = None;
         unsafe { gpu.device().CreateShaderResourceView(texture, None, Some(&mut view))? };
-        Ok(Self { texture: texture.clone(), view: view.ok_or_else(Error::empty)?, size, opaque })
+        Ok(Self { texture: texture.clone(), view: view.ok_or_else(Error::empty)?, size, opaque, used: Arc::default() })
     }
 
     /// From pixels, blue first, with the colours already darkened by how much shows through.
@@ -217,6 +219,22 @@ pub struct Canvas {
 
 unsafe impl Send for Canvas {}
 unsafe impl Sync for Canvas {}
+
+/// Canvases for pictures that come one after another. Each is used again once nobody has its picture any more.
+#[derive(Default)]
+pub(crate) struct Pool(Vec<Canvas>);
+
+impl Pool {
+    pub fn canvas(&mut self, gpu: &Gpu, size: Size, opaque: bool) -> Result<Canvas> {
+        self.0.retain(|c| (c.picture.size, c.picture.opaque) == (size, opaque));
+        if let Some(free) = self.0.iter().find(|c| Arc::strong_count(&c.picture.used) == 1) {
+            return Ok(free.clone());
+        }
+        let new = if opaque { gpu.canvas(size)? } else { gpu.sheet(size)? };
+        self.0.push(new.clone());
+        Ok(new)
+    }
+}
 
 pub enum Stage {
     Vertex,

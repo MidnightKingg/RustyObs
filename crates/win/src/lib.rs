@@ -14,9 +14,11 @@ pub mod ffmpeg;
 pub mod filter;
 pub mod keys;
 mod media;
+pub mod player;
 pub mod secret;
 pub mod show;
 pub mod sound;
+mod video;
 pub mod webcam;
 
 pub use windows::core::{Error, Result};
