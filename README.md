@@ -141,6 +141,9 @@ With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackTo
 - Log in to Twitch, YouTube or Kick, or paste a stream key. The best server is found for you.
 - What is best for each platform is chosen by itself: codec, encoder, size, bitrate. Or choose it yourself,
   also with an encoder of its own for each platform.
+- If your connection gets too slow, the bitrate goes down until it is well again, instead of frames being lost. A platform
+  with a good connection and your recording keep their quality. This needs an encoder of Windows or of the graphics card,
+  not one of FFmpeg, so it is not there on Linux and the Mac yet.
 - One chat and one list of follows, subscriptions, gifts and raids, each line with the mark of its
   platform. You choose where your message goes.
 

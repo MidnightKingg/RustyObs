@@ -174,6 +174,8 @@ pub struct Encoder {
     room: Arc<AtomicUsize>,
     worker: Option<JoinHandle<()>>,
     pub name: String,
+    /// Whether it follows another rate while it works.
+    pub follows: bool,
 }
 
 impl Encoder {
@@ -197,6 +199,8 @@ impl Encoder {
                         One::Program(tool, _) => tool.name.to_owned(),
                         One::Memory => String::new(),
                     };
+                    // Windows' own for H.265 takes no notice.
+                    let follows = matches!(&one, One::System(found) if found.hardware() || settings.codec != Codec::Hevc);
                     let waiting = Arc::new(AtomicUsize::new(0));
                     let left = waiting.clone();
                     let room = Arc::new(AtomicUsize::new(if let One::Program(..) = &one { (settings.fps as usize).min(STARTING / long(settings.size).max(1)).max(WAITING) } else { WAITING }));
@@ -215,7 +219,7 @@ impl Encoder {
                             out(Out::Failed(why));
                         }
                     });
-                    return Ok(Self { jobs, waiting, room, worker: Some(worker), name });
+                    return Ok(Self { jobs, waiting, room, worker: Some(worker), name, follows });
                 }
                 Err(e) => last = e,
             }
@@ -244,7 +248,7 @@ impl Encoder {
         _ = self.jobs.send(Job::Key);
     }
 
-    /// Makes so many bits a second from now on, if it has a steady rate.
+    /// Makes so many bits a second from now on, if it has a steady rate and `follows`.
     ///
     /// shortcut: only the system's encoders can. One of FFmpeg would have to begin anew, for all who listen to it.
     pub fn rate(&self, rate: u32) {

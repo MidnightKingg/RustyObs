@@ -2362,6 +2362,14 @@ fn pictures_of_the_window() {
     s.wait(20);
     s.frame(Some(&to.join("properties.ppm")));
     s.click("Cancel");
+    let camera = s.desk.project.add_input(Source::Webcam { device: "none".into(), off: false, mode: None }, s.desk.project.whole());
+    s.desk.choose(Some(camera));
+    s.wait(10);
+    s.click("Source Properties");
+    s.wait(20);
+    s.frame(Some(&to.join("webcam.ppm")));
+    s.click("Cancel");
+    s.key(Key::Z, Modifiers::CTRL);
     let layers: Vec<Id> = s.desk.project.scene().layers.iter().skip(1).map(|l| l.id).collect();
     let before = s.desk.project.clone();
     let group = s.desk.project.make_group(&layers);

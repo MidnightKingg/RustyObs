@@ -2,9 +2,9 @@
 
 ## Not released yet
 
-- A stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
+- Windows: a stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
   once it is well. A platform with a good connection and a recording keep their quality. It works with the encoders of the
-  graphics card and of Windows, and you can turn it off in **Settings, Advanced, Network**.
+  graphics card and of Windows, not with those of FFmpeg, and you can turn it off in **Settings, Advanced, Network**.
 - Windows: choose the size and frame rate of a webcam in its properties. If it shows nothing, it says why and what helps:
   no camera is there, another program uses it, or Windows does not allow it.
 - Graphite is the theme that a new Umbercast begins with, and the status bar is shown. If you have Umbercast already, yours

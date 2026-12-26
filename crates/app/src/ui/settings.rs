@@ -681,7 +681,7 @@ impl Desk {
         ui.label(quiet("Viewers see everything that much later. What waits is in memory, and not on the disk."));
         heading(ui, "Network");
         field(ui, "Slow Connection", |ui| ui.checkbox(&mut sheet.settings.adapt, "Lower the bitrate for as long as it is needed"));
-        ui.label(quiet("Otherwise frames are dropped. A recording that uses the same encoder keeps its quality."));
+        ui.label(quiet("Otherwise frames are dropped. It works with all encoders but those of FFmpeg. A recording with the same encoder keeps its quality."));
         heading(ui, "Hotkeys");
         field(ui, "Hotkey Focus Behavior", |ui| {
             let name = |when: When| match when {

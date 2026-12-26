@@ -403,7 +403,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::encode::One;
+    use crate::encode::{Encoder, One};
     use crate::encode::tests::{noise, noise_and};
 
     /// Something that is to be done on a queue, and takes a while.
@@ -446,7 +446,12 @@ mod tests {
         start().unwrap();
         for (codec, one) in [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().flat_map(|c| find(c).into_iter().map(move |one| (c, one))) {
             let (hardware, name) = (one.hardware(), one.name());
-            let packets = match noise_and(codec, vec![One::System(one)], Quality::Steady(4_000_000), |encoder, n| if n == 29 { encoder.rate(400_000) }) {
+            let follows = std::cell::Cell::new(false);
+            let also = |encoder: &Encoder, n| if n == 29 {
+                follows.set(encoder.follows);
+                encoder.rate(400_000);
+            };
+            let packets = match noise_and(codec, vec![One::System(one)], Quality::Steady(4_000_000), also) {
                 Ok(packets) => packets,
                 Err(_) if hardware => continue,
                 Err(e) => panic!("{e}"),
@@ -454,11 +459,7 @@ mod tests {
             // A second each. What is between them is on its way there. Windows' own needs no more than 1 Mbit for this noise.
             let bits = |from: i64| packets.iter().filter(|p| (from..from + 30).contains(&(p.time / 3000))).map(|p| p.data.len() * 8).sum::<usize>();
             println!("{codec:?} {name}: {} and then {} bits a second", bits(0), bits(60));
-            if (codec, hardware) == (Codec::Hevc, false) {
-                // It takes no notice, and nothing gets worse by it.
-                continue;
-            }
-            assert!(bits(60) * 4 < bits(0) * 3, "{codec:?} {name}: {} and then {}", bits(0), bits(60));
+            assert_eq!(bits(60) * 4 < bits(0) * 3, follows.get(), "{codec:?} {name}: {} and then {}", bits(0), bits(60));
         }
     }
 

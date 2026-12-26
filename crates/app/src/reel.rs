@@ -41,6 +41,7 @@ pub struct Reel {
     settings: Settings,
     pub feed: Arc<Feed>,
     pub lost: Arc<AtomicU64>,
+    follows: bool,
     rates: Mutex<Rates>,
     /// Nobody touches the mouse for hours in a long stream.
     _awake: Awake,
@@ -85,9 +86,10 @@ impl Reel {
             format!("The picture cannot be encoded: {}", say(&e))
         })?;
         feed.wait_for_audio(tracks);
+        let follows = encoder.follows;
         let every = i64::from(kit.stage.fps() / settings.fps).max(1);
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
-        Ok((Self { kit, id, settings, feed, lost, rates: Mutex::default(), _awake: Awake::new("Umbercast streams or records") }, items))
+        Ok((Self { kit, id, settings, feed, lost, follows, rates: Mutex::default(), _awake: Awake::new("Umbercast streams or records") }, items))
     }
 
     /// The next picture is one that needs no other, if the encoder can do that.
@@ -99,9 +101,9 @@ impl Reel {
         self.kit.stage.outputs.lock().unwrap().iter().filter(|o| o.id == self.id).for_each(|o| what(&o.encoder));
     }
 
-    /// The rate that it should have, if it has a steady one.
+    /// The rate that it should have, if it has a steady one that can be changed.
     pub fn full(&self) -> Option<u32> {
-        if let Quality::Steady(rate) = self.settings.quality { Some(rate) } else { None }
+        if let (Quality::Steady(rate), true) = (self.settings.quality, self.follows) { Some(rate) } else { None }
     }
 
     /// `who` has it, and can carry no more than that; or all again. It makes less only if all who have it want less: a slow
