@@ -1072,6 +1072,37 @@ fn a_crop_outlasts_a_smaller_picture() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// A small screen with everything enlarged has as little room as this.
+#[test]
+fn dialogs_can_be_answered_in_a_low_window() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let id = s.add("Text");
+    s.size = (1100, 480);
+    s.wait(5);
+    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let input = s.desk.project.layer(id).unwrap().input;
+    let all: [(&str, fn(&mut Desk, Id), &str); 5] = [
+        ("properties", |d, id| d.open_properties(id), "OK"),
+        ("settings", |d, _| d.open_settings(), "Cancel"),
+        ("filters", |d, id| d.open_filters(id), "Close"),
+        ("server", |d, _| d.open_remote(), "Cancel"),
+        ("about", |d, _| d.dialogs.about = true, "Close"),
+    ];
+    for (name, open, answer) in all {
+        open(&mut s.desk, input);
+        s.wait(20);
+        s.frame(shots.as_ref().map(|to| to.join(format!("low-{name}.ppm"))).as_deref());
+        // Down to the end.
+        s.events.push(Event::PointerMoved(egui::pos2(550.0, 400.0)));
+        s.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+        s.wait(30);
+        s.frame(shots.as_ref().map(|to| to.join(format!("low-{name}-end.ppm"))).as_deref());
+        s.click(answer);
+        s.wait(3);
+        assert!(!s.desk.dialogs.in_front(), "{name}");
+    }
+}
+
 #[test]
 fn escape_leaves_only_what_is_in_front() {
     let mut project = quiet_project();

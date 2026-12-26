@@ -55,7 +55,11 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
 - RustyObs speaks to the platforms and to the web pages you add, and to nobody else. There is no server of
   ours, no telemetry and no update check. (Web pages are shown by Microsoft's WebView2, which may contact
   Microsoft by itself.)
-- Web pages get no camera and no microphone, cannot save files, and cannot open other programs.
+- Web pages get no camera and no microphone, cannot save files, and cannot open other programs. What the web engine
+  notes about their addresses is deleted when they are loaded.
+- Profiles and scenes that somebody gives you start nothing by themselves. Their platforms are switched off and bring no
+  servers, and before scenes open web pages, cameras, microphones or displays, you are asked. A log-in only ever goes
+  to servers of its own platform.
 - The control server is off until you turn it on. It then only listens to your own computer and always wants a
   password. It gives nobody your keys.
 - Your scenes, with the names of the windows and files in them, are kept as plain text in
@@ -86,7 +90,8 @@ cargo build --release
 The program is `target\release\rustyobs.exe`. Keep `rustyobs_camera.dll` beside it: that is the virtual camera. Both are
 only built if you build the whole project, as above.
 
-Nobody has signed the program, so Windows or your virus protection may warn about it.
+If you copy them somewhere else, give them a folder of their own, not the one for downloads: Windows also looks for parts
+of a program beside it. Nobody has signed the program, so Windows or your virus protection may warn about it.
 
 The tests run with `cargo test` and need a graphics card. Some more use FFmpeg, the internet, or this
 computer's displays and sound, and only run by name:

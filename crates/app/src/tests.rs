@@ -248,6 +248,9 @@ fn a_recording_is_paused_split_and_marked_and_the_end_is_replayed() {
     }
     let file = saved.remove(0).unwrap();
     assert!(file.file_name().unwrap().to_string_lossy().starts_with("Replay 20"));
+    replay.save();
+    let last = replay.end();
+    assert!(last.len() == 1 && last[0].is_ok(), "it was wanted just before the end: {last:?}");
     let (white, loud) = onsets(&file);
     let long = pictures(&file).last().unwrap().0;
     println!("replay of {long} ms: {white:.0?} {loud:.0?}");
