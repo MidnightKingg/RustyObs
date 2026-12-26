@@ -44,6 +44,10 @@ On a Mac, ScreenCaptureKit gives the pictures of displays and windows, and also 
 driver has to be installed. A picture stays on the graphics card: it is memory that Metal can read as it is. FFmpeg encodes
 there, with Apple's VideoToolbox where it can.
 
+Its engine of web pages, WebKit, puts each page in a process of its own by itself, and wants to be spoken to by the thread that
+has the windows. A page that is a source is in a window below the picture of the desktop, where nobody sees it, and
+ScreenCaptureKit gives its pictures: macOS lets a program see its own windows without asking the user.
+
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.
 

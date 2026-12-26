@@ -8,6 +8,11 @@
 - Nothing of the program's first name is left in it. On Windows this means once: log in again, and enter your stream keys
   and the addresses of web pages again. The password for a Stream Deck is a new one.
 
+### Mac
+
+- Web pages, as sources and in panels: alerts, chats and overlays.
+- Webcams.
+
 ## 1.0.0 (26 December 2026)
 
 The first version of Umbercast, for Windows, Linux and the Mac.

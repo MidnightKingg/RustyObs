@@ -112,7 +112,7 @@ built once more for each of the others, behind the same functions, so that `crat
 - [ ] Linux: hotkeys on Wayland while another window is used, webcams that only PipeWire knows or that only give H.264, a try on
       real desktops
 - [x] macOS, first part, as below
-- [ ] macOS, second part: web pages, webcams
+- [x] macOS, second part: web pages, webcams
 - [x] The tests run on all three for every change
 
 ### macOS
@@ -135,8 +135,9 @@ First part, so that it records and streams:
 
 Second part:
 
-- [ ] Web pages as sources and in docks, through WKWebView
-- [ ] Webcams, through AVFoundation
+- [x] Web pages as sources and in docks, through WKWebView
+- [x] Webcams, through AVFoundation. GitHub has none, so no real one was ever tried
+- [ ] What pages keep besides cookies, which macOS 26 can give out and take back
 
 Not without Apple's paid programme (99 dollars a year), which is the owner's decision:
 

@@ -85,8 +85,8 @@ You need:
 
 ### On a Mac
 
-It records and streams displays, windows and sound with the same window. **Web pages, webcams and the virtual camera are still
-missing.**
+It does nearly all that it does on Windows, with the same window. **The virtual camera is still missing**, and 1.0.0 has no web
+pages and webcams yet: they come with the next version.
 
 1. Open the disk image, and pull Umbercast into the folder Applications.
 2. Install FFmpeg with [Homebrew](https://brew.sh): `brew install ffmpeg`. Here it encodes everything and reads the videos. H.264 and
@@ -94,11 +94,12 @@ missing.**
 3. Open Umbercast. **macOS stops it the first time**, as the app is not signed by a member of Apple's paid programme: allow it in
    System Settings, Privacy & Security, with **Open Anyway**, but only if you got it from this page.
 4. Allow what it asks for, also there: Screen & System Audio Recording for displays, windows and what the computer plays,
-   Microphone, and Input Monitoring for hotkeys while you use another program. Start it again after that.
+   Microphone, Camera, and Input Monitoring for hotkeys while you use another program. Start it again after that.
 
 After each new version macOS may ask for all of this again. To remove Umbercast, put it in the bin.
 
-You need macOS 14 or newer, and a Mac with one of Apple's own processors.
+You need macOS 14 or newer, and a Mac with one of Apple's own processors. Web pages are shown by the engine of Safari. You stay
+logged in to them, but what else a page keeps, such as how its chat was set, is forgotten when Umbercast ends.
 
 ## Use it
 

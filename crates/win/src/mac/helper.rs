@@ -645,7 +645,7 @@ impl View {
                 let _: () = msg_send![&web, _setDrawsBackground: false];
             }
             if site.mute && web.respondsToSelector(sel!(_setPageMuted:)) {
-                let _: () = msg_send![&web, _setPageMuted: 1usize];
+                let _: () = msg_send![&web, _setPageMuted: 1isize];
             }
         }
         match &frame {
