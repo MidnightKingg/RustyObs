@@ -2957,7 +2957,9 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
     s.until("it is kept", |d| !sealed(d).is_empty());
     assert_eq!(rusty_win::secret::open(&sealed(&s.desk)).as_deref(), Some(secret));
     assert!(!serde_json::to_string(&s.desk.project).unwrap().contains("token"));
-    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("https://") && !why.contains("token")));
+    // The Mac shows no pages yet, whatever their address is.
+    let wrong = if cfg!(target_os = "macos") { "no web pages yet" } else { "https://" };
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains(wrong) && !why.contains("token")));
     s.click("Show");
     assert!(s.find(secret).is_some());
     s.click("Hide");

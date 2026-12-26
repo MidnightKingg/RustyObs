@@ -353,7 +353,11 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         };
         assert!(window_is_there(window.handle) && !window_is_there(-1) && !window_is_there(0x7FFF_FFFF));
-        assert!(window_size("TextEdit", &window.title).is_some_and(|s| s.0 > 200), "{:?}", window_size("TextEdit", &window.title));
+        // It gets larger while it opens.
+        while window_size("TextEdit", &window.title).is_none_or(|s| s.0 <= 200) {
+            assert!(Instant::now() < until, "{:?}", window_size("TextEdit", &window.title));
+            thread::sleep(Duration::from_millis(50));
+        }
         while front_window() != Some(window.handle) {
             assert!(Instant::now() < until, "{:?}", in_front());
             thread::sleep(Duration::from_millis(50));

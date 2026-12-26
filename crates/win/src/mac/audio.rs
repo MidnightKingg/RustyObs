@@ -459,18 +459,22 @@ mod tests {
     fn a_microphone_is_heard_in_time() {
         let player = Player::start(String::new());
         let microphone = start(Source::Microphone { device: None });
-        let begun = clock::sample(clock::now());
+        // It is given a while before it is due: this is about the devices, and not about how busy this Mac is.
+        let ahead = i64::from(RATE) / 10;
+        let begun = clock::sample(clock::now()) + ahead;
         let mut n = 0;
         while n < i64::from(RATE) * 6 {
             let block: Vec<Frame> = (n..n + 480).map(|n| [((n * 3000) as f64 * std::f64::consts::TAU / f64::from(RATE)).sin() as f32 * 0.2; 2]).collect();
             player.play(&block, begun + n);
             n += 480;
-            thread::sleep(Duration::from_millis(((begun + n - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
+            thread::sleep(Duration::from_millis(((begun + n - ahead - clock::sample(clock::now())) * 1000 / i64::from(RATE)).max(0) as u64));
         }
         assert_eq!((microphone.0.trouble(), player.trouble()), (None, None));
         assert!(microphone.0.device().is_some());
         let sound = last("microphone", &microphone.1);
-        let much = loud(&sound, 3000.0);
-        assert!(much.0 > 0.1 && much.1 > 0.05, "{much:?}, and the loudest sample is {}", sound.iter().fold(0.0, |most: f32, f| most.max(f[0].abs())));
+        // Which hundredths of a second are not as loud as they were played, how loud they are, and how much silence is in them.
+        let about = |(n, part): (usize, &[Frame; 480])| (n, strength(part, 3000.0), part.iter().filter(|f| f[0] == 0.0).count());
+        let weak: Vec<_> = sound.as_chunks::<480>().0.iter().enumerate().map(about).filter(|part| part.1 < 0.1).collect();
+        assert!(!sound.is_empty() && weak.is_empty(), "{weak:?}");
     }
 }

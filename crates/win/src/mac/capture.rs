@@ -214,7 +214,8 @@ fn picture(gpu: &Gpu, buffer: &CMSampleBuffer, opaque: bool) -> Option<Picture> 
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::path::PathBuf;
+    use std::process::{Child, Command};
 
     use super::*;
 
@@ -226,9 +227,58 @@ mod tests {
         }
     }
 
-    fn script(words: &str) {
-        let done = Command::new("osascript").args(["-e", words]).output().unwrap();
-        assert!(done.status.success(), "{words}: {}", String::from_utf8_lossy(&done.stderr));
+    /// A purple window of another program that does what it is told. One that is there already would not do: macOS first asks
+    /// the user whether it may be controlled.
+    struct Other {
+        process: Child,
+        told: PathBuf,
+    }
+
+    impl Other {
+        /// The numbers are a usual program, a window with a title that can be closed, minimized and sized, one that is drawn
+        /// in memory, one that opens at once, and events of all kinds.
+        const SCRIPT: &str = r#"
+            ObjC.import("AppKit");
+            function run([title, file]) {
+                const app = $.NSApplication.sharedApplication;
+                app.setActivationPolicy(0);
+                app.finishLaunching;
+                const high = $.NSScreen.mainScreen.frame.size.height;
+                const w = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 300, 200), 15, 2, false);
+                const place = (x, y, wide, tall) => w.setFrameDisplay($.NSMakeRect(x, high - y - tall, wide, tall), true);
+                w.title = title;
+                w.animationBehavior = 2;
+                w.backgroundColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(160 / 255, 32 / 255, 240 / 255, 1);
+                place(60, 80, 300, 200);
+                w.orderFrontRegardless;
+                for (let done; ; ) {
+                    const e = app.nextEventMatchingMaskUntilDateInModeDequeue(4294967295, $.NSDate.dateWithTimeIntervalSinceNow(0.05), "kCFRunLoopDefaultMode", true);
+                    if (!e.isNil()) app.sendEvent(e);
+                    const told = $.NSString.stringWithContentsOfFileEncodingError(file, 4, null).js;
+                    if (told !== done) { done = told; eval(told); }
+                }
+            }"#;
+
+        fn start(title: &str) -> Self {
+            let told = std::env::temp_dir().join(format!("umbercast-told-{}.js", std::process::id()));
+            let process = Command::new("osascript").args(["-l", "JavaScript", "-e", Self::SCRIPT, title]).arg(&told).spawn().unwrap();
+            Self { process, told }
+        }
+
+        fn tell(&self, what: &str) {
+            // All of it at once, as it may be read at any time.
+            let new = self.told.with_extension("new");
+            std::fs::write(&new, what).unwrap();
+            std::fs::rename(new, &self.told).unwrap();
+        }
+    }
+
+    impl Drop for Other {
+        fn drop(&mut self) {
+            _ = self.process.kill();
+            _ = self.process.wait();
+            _ = std::fs::remove_file(&self.told);
+        }
     }
 
     /// Of a Mac that only the tests have.
@@ -240,17 +290,14 @@ mod tests {
         assert_eq!(screen.picture().unwrap().size, display.size);
         let all = gpu.pixels(&screen.picture().unwrap()).unwrap();
         assert!(all.chunks(4).any(|p| p[..3] != all[..3]), "a display with nothing on it");
-        // Purple, and as wide as it is told.
-        let page = std::env::temp_dir().join(format!("umbercast-purple-{}.rtf", std::process::id()));
-        std::fs::write(&page, r"{\rtf1\ansi{\colortbl;\red160\green32\blue240;}\viewkind1{\*\background{\shp{\*\shpinst{\sp{\sn fillColor}{\sv 15736992}}}}}A window of a test}").unwrap();
-        assert!(Command::new("open").args(["-n", "-a", "TextEdit"]).arg(&page).status().unwrap().success());
-        let name = page.file_stem().unwrap().to_str().unwrap().to_owned();
-        let find = || desk::windows().into_iter().find(|w| w.program == "TextEdit" && w.title.contains(&name)).map(|w| w.handle);
+        let title = format!("A window of a test {}", std::process::id());
+        let other = Other::start(&title);
+        let find = || desk::windows().into_iter().find(|w| w.title == title).map(|w| w.handle);
         until(|| find().is_some(), "it opens");
         let window = find().unwrap();
         let shown = Capture::start(&gpu, Target::Window(window), false).unwrap();
         let scale = display.size.0 / objc2_core_graphics::CGDisplayBounds(display.handle as u32).size.width as u32;
-        script("tell application \"TextEdit\" to set bounds of window 1 to {60, 80, 560, 480}");
+        other.tell("place(60, 80, 500, 400)");
         until(|| shown.picture().unwrap().size == (500 * scale, 400 * scale), "the first size");
         // A program that is hidden is not on the display, and what is behind it is.
         let look = || {
@@ -260,33 +307,30 @@ mod tests {
             (shown, all[((300 * scale * display.size.0 + 300 * scale) * 4) as usize..][..4].to_vec())
         };
         let (seen, page_color) = look();
-        let process = Command::new("pgrep").args(["-nx", "TextEdit"]).output().unwrap();
-        desk::HIDDEN.store(String::from_utf8(process.stdout).unwrap().trim().parse().unwrap(), Ordering::Relaxed);
+        desk::HIDDEN.store(other.process.id(), Ordering::Relaxed);
         assert!(seen.ended(), "it is captured anew");
         let (_, behind) = look();
         desk::HIDDEN.store(1, Ordering::Relaxed);
         assert!(Capture::start(&gpu, Target::Display(display.handle), false).is_err(), "it cannot be left out");
         desk::HIDDEN.store(0, Ordering::Relaxed);
-        assert_ne!(page_color, behind);
-        assert_eq!(look().1, page_color);
-        script("tell application \"TextEdit\" to set bounds of window 1 to {60, 80, 760, 380}");
+        let purple = |p: &[u8]| p.iter().zip([240, 32, 160, 255]).all(|(a, b)| a.abs_diff(b) < 12);
+        assert!(purple(&page_color) && !purple(&behind) && purple(&look().1), "{page_color:?} and {behind:?}");
+        other.tell("place(60, 80, 700, 300)");
         until(|| shown.picture().unwrap().size == (700 * scale, 300 * scale), "the second size");
-        // Its lower right part is as white or dark as its page, and nothing is left of what was there before.
+        // Its lower right part is like the rest, and nothing is left of what was there before.
         thread::sleep(Duration::from_millis(300));
         let picture = shown.picture().unwrap();
         let all = gpu.pixels(&picture).unwrap();
         let at = |x: u32, y: u32| <[u8; 4]>::try_from(&all[((y * picture.size.0 + x) * 4) as usize..][..4]).unwrap();
-        assert_eq!(at(600 * scale, 250 * scale), at(300 * scale, 200 * scale));
-        assert_eq!(at(600 * scale, 250 * scale)[3], 255);
+        assert!(purple(&at(600 * scale, 250 * scale)) && purple(&at(300 * scale, 200 * scale)), "{:?}", at(600 * scale, 250 * scale));
         assert!(!shown.ended());
-        script("tell application \"TextEdit\" to set miniaturized of window 1 to true");
+        other.tell("w.miniaturize($())");
+        thread::sleep(Duration::from_secs(2));
+        other.tell("if (!w.isMiniaturized) throw 'it is not minimized'");
         thread::sleep(Duration::from_secs(1));
         assert!(!shown.ended(), "it is still there, only minimized");
-        script("tell application \"TextEdit\" to set miniaturized of window 1 to false");
-        script("tell application \"TextEdit\" to close window 1 saving no");
+        drop(other);
         until(|| shown.ended(), "it is closed");
         assert!(!screen.ended() && Capture::start(&gpu, Target::Window(window), false).is_err());
-        script("tell application \"TextEdit\" to quit saving no");
-        std::fs::remove_file(page).unwrap();
     }
 }
