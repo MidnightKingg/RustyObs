@@ -1,0 +1,28 @@
+# Only on the branch for the Mac, and only for now.
+name: Try
+on:
+  push:
+    branches: [macos]
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  experiment:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swiftc -swift-version 5 experiment/main.swift -o try-pages 2>&1 | grep -v warning | head -60; test -x try-pages
+      - name: As GitHub's helper starts it
+        run: ./try-pages &  sleep 100; kill %1 || true
+      - name: As an app, which is allowed nothing
+        if: ${{ !cancelled() }}
+        run: tools/as-app.sh ./try-pages & sleep 100; kill %1 || true
