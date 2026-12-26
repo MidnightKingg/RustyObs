@@ -109,6 +109,8 @@ impl Stand {
         this.desk.prepare_camera = || None;
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
+        // A busy computer takes longer for the first one.
+        this.until("a first picture", |d| d.studio.view().program.is_some());
         this
     }
 
