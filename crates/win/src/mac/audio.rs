@@ -175,7 +175,7 @@ fn hear_programs(wanted: Option<&str>, stop: &AtomicBool, hear: &mut impl FnMut(
     let (tell, came) = channel();
     let stream = Stream::start(&filter, &how, SCStreamOutputType::Audio, move |_, buffer| _ = piece(buffer).map(|piece| tell.send(piece))).map_err(full)?;
     *trouble.lock().unwrap() = None;
-    follow(&came, stop, |when| Some(when), hear, || !stream.ended() && (wanted.is_none() || processes.iter().all(|p| is(*p))));
+    follow(&came, stop, Some, hear, || !stream.ended() && (wanted.is_none() || processes.iter().all(|p| is(*p))));
     Ok(())
 }
 

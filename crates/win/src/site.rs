@@ -80,6 +80,7 @@ pub fn is_open_to_others(address: &str) -> bool {
 }
 
 /// A text as JavaScript and JSON have it.
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "for web pages, which the Mac does not have yet"))]
 pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from('"');
     for c in text.chars() {
@@ -94,6 +95,7 @@ pub(crate) fn quoted(text: &str) -> String {
 }
 
 /// Puts this style over the page's own; not over those of its frames.
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "for web pages, which the Mac does not have yet"))]
 pub(crate) fn dressed(css: &str) -> String {
     format!("if (window === top) {{ const sheet = new CSSStyleSheet(); sheet.replaceSync({}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }}", quoted(css))
 }

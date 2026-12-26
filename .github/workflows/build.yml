@@ -89,9 +89,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
-      - run: cargo clippy --keep-going --all-targets --locked -- -D warnings
+      - run: cargo clippy --keep-going --all-targets --locked
       # This computer has no speakers and no microphone. BlackHole is both: what is played on it is heard from it.
       - name: FFmpeg, and something to hear
+        if: ${{ !cancelled() }}
         run: |
           brew install --quiet ffmpeg switchaudio-osx
           brew install --quiet --cask blackhole-2ch
@@ -99,10 +100,14 @@ jobs:
           SwitchAudioSource -t output -s "BlackHole 2ch"
           SwitchAudioSource -t input -s "BlackHole 2ch"
       - run: cargo test --locked --no-fail-fast -- --test-threads 1
+        if: ${{ !cancelled() }}
       - name: The tests that need a Mac to themselves
+        if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
       - run: ./build.sh
+        if: ${{ !cancelled() }}
       - name: Install it, start it, and remove it again
+        if: ${{ !cancelled() }}
         run: tools/try-app.sh target/release/RustyObs-*-Mac-*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

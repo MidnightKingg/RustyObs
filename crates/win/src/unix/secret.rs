@@ -66,11 +66,13 @@ pub fn open(sealed: &str) -> Option<String> {
 
 /// As `seal`, for what is too long to be looked for in every text of a log. It never asks the user for anything, and so only
 /// does it with a key that is known already. Whoever has opened something that was sealed knows it.
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "for web pages, which the Mac does not have yet"))]
 pub(crate) fn seal_long(text: &str) -> Option<String> {
     let known = *KEY.lock().unwrap();
     seal_with(&known.flatten()?, text)
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "for web pages, which the Mac does not have yet"))]
 pub(crate) fn open_long(sealed: &str) -> Option<String> {
     if sealed.is_empty() { None } else { open_with(&key(false)?, sealed) }
 }
