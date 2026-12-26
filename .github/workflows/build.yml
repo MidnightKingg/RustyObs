@@ -74,11 +74,11 @@ jobs:
           if-no-files-found: error
 
   mac:
-    # The oldest that GitHub has, and the newest.
+    # The oldest that GitHub has, and the newest. And one with a processor of Intel.
     strategy:
       fail-fast: false
       matrix:
-        system: [macos-15, macos-26]
+        system: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 60
     env:
@@ -103,7 +103,7 @@ jobs:
         run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
       - run: ./build.sh
       - name: Install it, start it, and remove it again
-        run: tools/try-app.sh target/release/RustyObs-*-Mac-arm64.dmg
+        run: tools/try-app.sh target/release/RustyObs-*-Mac-*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.system }}
