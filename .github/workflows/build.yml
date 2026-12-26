@@ -100,9 +100,10 @@ jobs:
           sudo killall coreaudiod && sleep 5
           SwitchAudioSource -t output -s "BlackHole 2ch"
           SwitchAudioSource -t input -s "BlackHole 2ch"
-      - run: cargo test --locked --no-fail-fast -- --test-threads 1
+      - run: tools/as-app.sh cargo test --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
         timeout-minutes: 30
+      # Not as an app: that would have to be allowed to see the screen first.
       - name: The tests that need a Mac to themselves
         if: ${{ !cancelled() }}
         timeout-minutes: 10
@@ -112,7 +113,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: >
-          cargo test --locked --no-fail-fast -p umbercast --
+          tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast --
           --ignored --nocapture --test-threads 1 --skip ui:: --skip stream:: --skip servers:: --skip remote::
       - run: ./build.sh
         if: ${{ !cancelled() }}

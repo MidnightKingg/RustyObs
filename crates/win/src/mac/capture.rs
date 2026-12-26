@@ -255,7 +255,7 @@ mod tests {
                     const e = app.nextEventMatchingMaskUntilDateInModeDequeue(4294967295, $.NSDate.dateWithTimeIntervalSinceNow(0.05), "kCFRunLoopDefaultMode", true);
                     if (!e.isNil()) app.sendEvent(e);
                     const told = $.NSString.stringWithContentsOfFileEncodingError(file, 4, null).js;
-                    if (told !== done) { done = told; eval(told); }
+                    if (told !== done) { done = told; new Function("w", "place", told)(w, place); }
                 }
             }"#;
 
