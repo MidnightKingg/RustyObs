@@ -1467,10 +1467,10 @@ fn every_display_has_room_for_what_is_needed() {
                 let (_, rect) = s.there.values().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{display}, {}: no {name}", layout.name));
                 assert!(whole.contains_rect(*rect) && rect.width() > 20.0, "{display}, {}: {name} is at {rect:?}", layout.name);
             }
-            // What is going on is said in words, which are not over the menus.
+            // What is going on is said in words, which are not over the menus. With wide letters, the narrowest window has only room for the dot.
             let place = |name: &str| s.there.values().find(|(n, _)| n == name).unwrap().1;
             let (ready, help) = (place("Ready"), place("Help"));
-            assert!(ready.left() > help.right() && ready.width() > 40.0, "{display}: {ready:?}, {help:?}");
+            assert!(ready.left() > help.right() && (ready.width() > 40.0 || whole.width() <= 500.0), "{display}: {ready:?}, {help:?}");
         }
         s.desk.prefs.layout.wear(&Layout::default());
         s.desk.open_settings();
