@@ -18,7 +18,8 @@ use windows::core::Result;
 use crate::clock::{SECOND, moment, now, sample};
 use crate::draw;
 use crate::gpu::{Picture, Pool};
-use crate::video::{Film, Shown, Slide, Tools, Voice, explain};
+pub use crate::video::Tools;
+use crate::video::{Film, Shown, Slide, Voice, explain};
 
 /// What is played, and how.
 #[derive(Clone, PartialEq, Debug)]
@@ -136,6 +137,8 @@ struct State {
     trouble: Option<String>,
     /// Whether anybody sees it, and whether viewers do.
     seen: (bool, bool),
+    /// There is sound in one of the files that were played.
+    sounds: bool,
 }
 
 impl State {
@@ -185,7 +188,7 @@ impl Player {
     /// The sound goes into `line`.
     pub fn start(tools: &Tools, list: List, line: Arc<Mutex<Line>>) -> Self {
         let phase = if list.restart { Phase::Ready } else { Phase::Playing };
-        let state = State { orders: Vec::new(), gone: false, phase, held: Some(0), since: 0, queue: VecDeque::new(), showing: None, rounds: VecDeque::new(), ends: None, of: 0, trouble: None, seen: (false, false) };
+        let state = State { orders: Vec::new(), gone: false, phase, held: Some(0), since: 0, queue: VecDeque::new(), showing: None, rounds: VecDeque::new(), ends: None, of: 0, trouble: None, seen: (false, false), sounds: false };
         let shared = Arc::new(Shared { state: state.into(), wake: Condvar::new(), list, line });
         let (tools, mine) = (tools.clone(), shared.clone());
         thread::spawn(move || Worker { tools, shared: mine, pool: Pool::default(), files: Vec::new(), size: (0, 0), reel: None, before: None, next: 0, failed: 0, ring: Ring::default(), fed: 0 }.run());
@@ -220,6 +223,11 @@ impl Player {
 
     pub fn trouble(&self) -> Option<String> {
         self.0.state().trouble.clone()
+    }
+
+    /// Whether there is anything to hear of it, as far as that is known.
+    pub fn sounds(&self) -> bool {
+        self.0.state().sounds
     }
 
     /// Tells whether anybody sees it now, and whether viewers do.
@@ -467,8 +475,9 @@ impl Worker {
                 let long = reel.film.as_ref().map_or(0, Film::long).max(reel.voice.as_ref().map_or(0, Voice::long));
                 self.ring.finish(sample(begins));
                 self.reel = Some(Reel { begins, from, first: None, came: false, last: begins, gap: SECOND / 30, over: None, silent: reel.voice.is_none(), ..reel });
+                let silent = self.reel.as_ref().is_some_and(|r| r.silent);
                 let mut state = self.shared.state();
-                state.trouble = None;
+                (state.trouble, state.sounds) = (None, state.sounds || !silent);
                 state.rounds.push_back(Round { begins, from, file, long });
             }
             Err(e) => {

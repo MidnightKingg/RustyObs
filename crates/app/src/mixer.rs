@@ -26,6 +26,17 @@ const LATE: i64 = RATE as i64 * 60 / 1000;
 
 type Block = [Frame; BLOCK];
 
+/// The sounds that are not listened to but made here, by players and pages: whoever makes one and the mixer
+/// each ask for its line.
+#[derive(Clone, Default)]
+pub struct Lines(Arc<Mutex<HashMap<Id, Arc<Mutex<Line>>>>>);
+
+impl Lines {
+    pub fn line(&self, id: Id) -> Arc<Mutex<Line>> {
+        self.0.lock().unwrap().entry(id).or_default().clone()
+    }
+}
+
 struct Sound {
     id: Id,
     source: Source,
@@ -74,6 +85,7 @@ struct Shared {
 }
 
 pub struct Mixer {
+    pub lines: Lines,
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -87,7 +99,7 @@ impl Mixer {
     pub fn start() -> Self {
         let shared = Arc::new(Shared::default());
         let mine = shared.clone();
-        Self { shared, worker: Some(thread::spawn(move || mine.run())) }
+        Self { lines: Lines::default(), shared, worker: Some(thread::spawn(move || mine.run())) }
     }
 
     /// Takes over which sounds there are, how loud they are, and which are heard.
@@ -102,11 +114,13 @@ impl Mixer {
                 sounds.push(Sound { volume, heard, filters, audio, ..old.swap_remove(at) });
                 continue;
             }
-            let line: Arc<Mutex<Line>> = Arc::default();
+            let listens = input.source.is_sound();
+            let line = if listens { Arc::default() } else { self.lines.line(input.id) };
             let into = line.clone();
-            let listener = Listener::start(input.source.clone(), move |piece, at| into.lock().unwrap().feed(piece, at));
-            sounds.push(Sound { id: input.id, source: input.source.clone(), line, gain: Gain::default(), volume, heard, filters, audio, chain: Chain::default(), listener: Some(listener) });
+            let listener = listens.then(|| Listener::start(input.source.clone(), move |piece, at| into.lock().unwrap().feed(piece, at)));
+            sounds.push(Sound { id: input.id, source: input.source.clone(), line, gain: Gain::default(), volume, heard, filters, audio, chain: Chain::default(), listener });
         }
+        self.lines.0.lock().unwrap().retain(|id, _| project.input(*id).is_some());
         let first = sounds.iter().map(|s| s.audio.offset).min().unwrap_or(0).min(0);
         self.shared.more.store(samples(-first), Ordering::Relaxed);
         let monitored = sounds.iter().any(|s| s.audio.monitor != Monitor::Off);
@@ -323,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_sound_fades_along_with_the_scenes_after_its_filters() {
-        let mixer = Mixer { shared: Arc::default(), worker: None };
+        let mixer = Mixer { lines: Lines::default(), shared: Arc::default(), worker: None };
         let lines = [mixer.fake(1), mixer.fake(2)];
         let begun = 10 * SECOND;
         {
@@ -347,7 +361,7 @@ mod tests {
 
     #[test]
     fn each_sound_goes_where_it_should_and_when() {
-        let mixer = Mixer { shared: Arc::default(), worker: None };
+        let mixer = Mixer { lines: Lines::default(), shared: Arc::default(), worker: None };
         let (voice, music) = (mixer.fake(1), mixer.fake(2));
         mixer.change(1, |a| (a.tracks, a.offset, a.talk) = (0b11, 100, Push { on: true, delay: 50 }));
         mixer.change(2, |a| (a.tracks, a.balance, a.hush) = (0b10, 0.0, Push { on: true, delay: 0 }));

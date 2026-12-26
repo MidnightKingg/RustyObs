@@ -66,6 +66,11 @@ impl Source {
         self.is_sound() || matches!(self, Self::Media(_))
     }
 
+    /// Whether it is played from files.
+    pub fn is_played(&self) -> bool {
+        matches!(self, Self::Media(_) | Self::Slides(_))
+    }
+
     /// Whether it is made of layers of its own.
     pub fn has_layers(&self) -> bool {
         matches!(self, Self::Scene { .. } | Self::Group(_))

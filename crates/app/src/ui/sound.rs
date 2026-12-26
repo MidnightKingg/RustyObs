@@ -48,11 +48,16 @@ impl Meter {
 }
 
 impl Desk {
+    /// Not so of a film without sound, or while that is not known.
+    pub(super) fn has_sound(&self, input: &Input) -> bool {
+        input.source.is_sound() || self.played(input.id).and_then(|live| Some(live.player()?.sounds())).unwrap_or(false)
+    }
+
     pub(super) fn mixer(&mut self, ui: &mut Ui) {
         let passed = ui.input(|i| i.stable_dt).min(0.5);
         let levels = self.studio.mixer.levels();
         self.meters.retain(|id, _| self.project.input(*id).is_some());
-        let sounds: Vec<Input> = self.project.sounds().filter(|i| self.program.heard(i) != (0.0, 0.0)).cloned().collect();
+        let sounds: Vec<Input> = self.project.sounds().filter(|i| self.program.heard(i) != (0.0, 0.0) && self.has_sound(i)).cloned().collect();
         for input in &sounds {
             self.meters.entry(input.id).or_default().follow(levels.get(&input.id).copied().unwrap_or_default(), passed, self.prefs.decay.speed() * passed);
         }

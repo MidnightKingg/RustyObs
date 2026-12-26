@@ -5,6 +5,7 @@ use std::thread;
 use rusty_core::keys::{Act, Held, pressed};
 use rusty_core::project::Id;
 use rusty_win::gpu::Picture;
+use rusty_win::player::{Order, Phase as Deck};
 use rusty_win::{draw, say};
 
 use super::Desk;
@@ -59,6 +60,7 @@ impl Desk {
         let recording = self.recording.as_ref().map(|r| (r.phase(), r.paused()));
         let seen = |id| self.project.all_layers().find(|l| l.id == id).map(|l| l.visible);
         let muted = |id| self.project.input(id).map(|i| i.muted);
+        let phase = |id| self.played(id).and_then(|live| Some(live.player()?.status().phase));
         match act {
             Act::StartStream => self.broadcast.is_none(),
             Act::StopStream => self.broadcast.is_some(),
@@ -76,6 +78,9 @@ impl Desk {
             Act::Hide(id) => seen(id) == Some(true),
             Act::Mute(id) => muted(id) == Some(false),
             Act::Unmute(id) => muted(id) == Some(true),
+            Act::Play(id) => phase(id).is_some_and(|p| p != Deck::Playing),
+            Act::Halt(id) => phase(id) == Some(Deck::Playing),
+            Act::Restart(id) | Act::End(id) | Act::Next(id) | Act::Previous(id) => phase(id).is_some(),
             Act::Scene(_) | Act::Screenshot | Act::ScreenshotSource | Act::ResetStats | Act::PushToMute(_) | Act::PushToTalk(_) => true,
         }
     }
@@ -111,6 +116,12 @@ impl Desk {
             }
             Act::Show(id) | Act::Hide(id) => self.project.all_layers_mut().filter(|l| l.id == id).for_each(|l| l.visible = act == Act::Show(id)),
             Act::Mute(id) | Act::Unmute(id) => self.project.input_mut(id).into_iter().for_each(|i| i.muted = act == Act::Mute(id)),
+            Act::Play(id) => self.command(id, Order::Play),
+            Act::Halt(id) => self.command(id, Order::Pause),
+            Act::Restart(id) => self.command(id, Order::Restart),
+            Act::End(id) => self.command(id, Order::Stop),
+            Act::Next(id) => self.command(id, Order::Next),
+            Act::Previous(id) => self.command(id, Order::Previous),
             Act::PushToMute(_) | Act::PushToTalk(_) => {}
         }
     }

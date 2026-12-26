@@ -5,7 +5,7 @@ use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use rusty_core::geometry::Rect as Room;
 use rusty_core::keys::{Held, Hotkey};
-use rusty_core::project::{Monitor, Project, Source, Text};
+use rusty_core::project::{Media, Monitor, Project, Source, Text};
 use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
@@ -1416,6 +1416,21 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("group.ppm")));
     s.click("Cancel");
+    let film = Made::new("shot.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset ultrafast -pix_fmt yuv420p");
+    s.desk.dropped(film.0.clone());
+    s.wait(60);
+    s.frame(Some(&to.join("media.ppm")));
+    s.click("Properties");
+    s.wait(10);
+    s.frame(Some(&to.join("media-properties.ppm")));
+    s.click("Cancel");
+    let slides = s.desk.project.add_input(Source::Slides(Default::default()), s.desk.project.whole());
+    s.desk.choose(Some(slides));
+    s.wait(3);
+    s.click("Properties");
+    s.wait(10);
+    s.frame(Some(&to.join("slides-properties.ppm")));
+    s.click("Cancel");
     s.desk.project = before;
     s.desk.choose(layers.last().copied());
     s.wait(3);
@@ -1562,4 +1577,157 @@ fn pictures_of_the_window() {
     let file = s.desk.recording.as_ref().unwrap().file();
     s.desk.finish();
     std::fs::remove_file(file).unwrap();
+}
+
+/// A file made with FFmpeg for one test.
+struct Made(PathBuf);
+
+impl Made {
+    fn new(name: &str, args: &str) -> Self {
+        let file = std::env::temp_dir().join(format!("rustyobs-ui-{}-{name}", std::process::id()));
+        let made = std::process::Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args.split(' ')).arg(&file).output().expect("these tests need FFmpeg");
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        Self(file)
+    }
+
+    /// One colour, this many seconds, 400 by 200.
+    fn film(name: &str, color: &str, seconds: u32, sound: bool) -> Self {
+        let tone = if sound { format!(" -f lavfi -i sine=f=1000:r=48000:d={seconds},volume=4 -c:a aac") } else { String::new() };
+        Self::new(name, &format!("-f lavfi -i color=c={color}:s=400x200:r=30:d={seconds}{tone} -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709 -c:v libx264"))
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl Stand {
+    fn seconds(&self, input: Id) -> f64 {
+        self.desk.played(input).unwrap().player().unwrap().status().at as f64 / 1e7
+    }
+
+    fn phase(&self, input: Id) -> rusty_win::player::Phase {
+        self.desk.played(input).unwrap().player().unwrap().status().phase
+    }
+}
+
+#[test]
+fn films_are_added_played_and_moved_through() {
+    use rusty_win::player::Phase as Deck;
+    let (red, blue) = (Made::film("red.mp4", "0xC80000", 20, true), Made::film("blue.mp4", "0x0000C8", 20, false));
+    let mut s = Stand::new(quiet_project(), folder());
+    let layer = s.add("Media Source");
+    let input = s.desk.project.layer(layer).unwrap().input;
+    assert!(s.desk.troubles.1.values().all(String::is_empty) && s.find("Pause").is_none(), "nothing to play yet");
+    s.desk.add_files(input, vec![red.0.clone(), blue.0.clone()]);
+    s.sees_at(960, 540, [200, 0, 0]);
+    s.wait(3);
+    let place = s.desk.project.layer(layer).unwrap().place;
+    assert_eq!((place.w, place.h, place.centre()), (400.0, 200.0, (960.0, 540.0)), "as large as it is, in the middle");
+    assert_eq!(s.at_point(700, 540), [0, 0, 0]);
+    // It is heard, and has its channel in the mixer.
+    s.until("it is heard", |d| d.studio.mixer.levels().get(&input).is_some_and(|l| l[0] > 0.2));
+    s.wait(3);
+    assert!(s.find("Mute Media Source").is_some(), "{:?}", s.there.values().map(|t| &t.0).collect::<Vec<_>>());
+    s.click("Pause");
+    assert_eq!(s.phase(input), Deck::Paused);
+    let at = s.seconds(input);
+    s.wait(10);
+    assert_eq!(s.seconds(input), at);
+    // Anywhere on the line.
+    let bar = s.there.values().find(|(n, _)| n == "Position").unwrap().1;
+    s.press(egui::pos2(bar.left() + bar.width() * 0.5, bar.center().y));
+    s.until("it jumps", |d| (d.played(input).unwrap().player().unwrap().status().at as f64 / 1e7 - 10.0).abs() < 0.6);
+    s.click("Play");
+    s.until("it goes on", |d| d.played(input).unwrap().player().unwrap().status().at > 105_000_000);
+    s.click("Next File");
+    s.sees_at(960, 540, [0, 0, 200]);
+    s.click("Previous File");
+    s.sees_at(960, 540, [200, 0, 0]);
+    s.click("Stop");
+    s.sees_at(960, 540, [0, 0, 0]);
+    s.click("Restart");
+    s.sees_at(960, 540, [200, 0, 0]);
+    // The same with keys, from anywhere.
+    let combo = Combo { key: 0x77, held: CTRL };
+    s.desk.project.hotkeys = [Act::Play(input), Act::Halt(input)].map(|act| Hotkey { act, combo }).to_vec();
+    s.hot(combo);
+    assert_eq!(s.phase(input), Deck::Paused);
+    s.hot(combo);
+    assert_eq!(s.phase(input), Deck::Playing);
+    // Undone, it is an empty one again, and then none.
+    s.key(Key::Z, Modifiers::CTRL);
+    s.wait(3);
+    assert!(s.desk.played(input).is_none() || s.desk.project.input(input).is_none());
+}
+
+#[test]
+fn what_is_played_has_filters_for_its_picture_and_its_sound() {
+    let red = Made::film("filters.mp4", "0xC80000", 20, true);
+    let mut project = quiet_project();
+    let layer = project.add_input(Source::Media(Media { files: vec![red.0.clone()], looped: true, ..Media::default() }), project.whole());
+    let input = project.layer(layer).unwrap().input;
+    let mut s = Stand::new(project, folder());
+    s.desk.choose(Some(layer));
+    s.sees_at(960, 540, [200, 0, 0]);
+    s.until("it is heard", |d| d.studio.mixer.levels().get(&input).is_some_and(|l| l[0] > 0.2));
+    s.wait(2);
+    s.click("Filters");
+    s.click("Add Filter");
+    assert!(s.find("Audio Filters").is_some() && s.find("Video Filters").is_some());
+    s.click("Gain");
+    s.click("Add Filter");
+    s.click("Color Correction");
+    s.wait(2);
+    let kinds: Vec<&str> = s.desk.project.filters(input).iter().map(|f| f.kind.label()).collect();
+    assert_eq!(kinds, ["Gain", "Color Correction"]);
+    for filter in s.desk.project.filters_mut(input).unwrap() {
+        match &mut filter.kind {
+            rusty_core::filter::Kind::Gain { db } => *db = -30.0,
+            rusty_core::filter::Kind::Color { brightness, .. } => *brightness = -1.0,
+            _ => {}
+        }
+    }
+    s.sees_at(960, 540, [0, 0, 0]);
+    s.until("it is quieter", |d| d.studio.mixer.levels().get(&input).is_some_and(|l| l[0] > 0.0 && l[0] < 0.05));
+}
+
+#[test]
+fn pictures_follow_each_other_and_files_are_put_in_order() {
+    let still = |name: &str, color: &str| Made::new(name, &format!("-f lavfi -i color=c={color}:s=400x200 -frames:v 1"));
+    let [red, green, blue] = [("slide-r.png", "0xC80000"), ("slide-g.png", "0x00C800"), ("slide-b.png", "0x0000C8")].map(|(n, c)| still(n, c));
+    let mut s = Stand::new(quiet_project(), folder());
+    let layer = s.add("Image Slide Show");
+    let input = s.desk.project.layer(layer).unwrap().input;
+    let Source::Slides(slides) = &mut s.desk.project.input_mut(input).unwrap().source else { panic!() };
+    (slides.every, slides.fade) = (400, 100);
+    s.desk.add_files(input, vec![red.0.clone(), green.0.clone(), blue.0.clone()]);
+    for color in [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 0, 0]] {
+        s.sees_at(960, 540, color);
+    }
+    assert!(s.find("Position").is_none() && s.find("Mute Image Slide Show").is_none(), "neither a line nor a sound");
+    s.click("Properties");
+    let named = |f: &Made| f.0.file_name().unwrap().to_string_lossy().into_owned();
+    s.click(&named(&blue));
+    s.click("Move File Up");
+    s.click("Move File Up");
+    s.click(&named(&green));
+    s.click("Remove File");
+    s.click("OK");
+    let Source::Slides(slides) = &s.desk.project.input(input).unwrap().source else { panic!() };
+    assert_eq!(slides.files, [blue.0.clone(), red.0.clone()]);
+}
+
+#[test]
+fn films_that_are_dropped_play_and_missing_ones_say_so() {
+    let red = Made::film("dropped.mp4", "0xC80000", 5, false);
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.dropped(red.0.clone());
+    s.sees_at(960, 540, [200, 0, 0]);
+    let input = s.desk.project.inputs[0].id;
+    let Source::Media(media) = &mut s.desk.project.input_mut(input).unwrap().source else { panic!() };
+    media.files = vec![std::env::temp_dir().join("rustyobs-not-there.mp4")];
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("rustyobs-not-there.mp4")));
 }

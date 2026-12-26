@@ -31,7 +31,7 @@ impl Desk {
         let (mut open, mut answer) = (true, None);
         let wide = (ui.ctx().content_rect().width() - 40.0).min(940.0);
         window(ui, "Advanced Audio Properties", "sounds", wide).open(&mut open).show(ui.ctx(), |ui| {
-            let all: Vec<(Input, bool)> = self.project.sounds().map(|i| (i.clone(), self.program.heard(i) != (0.0, 0.0))).filter(|(_, on)| *on || !sounds.active).collect();
+            let all: Vec<(Input, bool)> = self.project.sounds().map(|i| (i.clone(), self.program.heard(i) != (0.0, 0.0))).filter(|(i, on)| (*on || !sounds.active) && self.has_sound(i)).collect();
             ScrollArea::both().max_width(wide).max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
                 Grid::new("sounds").striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
                     for name in ["Name", "Status", "Volume", "Mono", "Balance", "Sync Offset", "Audio Monitoring", "Tracks"] {

@@ -229,6 +229,8 @@ pub enum Icon {
     Scene,
     Restart,
     Stop,
+    Back,
+    Forward,
     Split,
     Mark,
     Save,
@@ -376,6 +378,8 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             filled(&[(6.0, -5.5), (6.0, 5.5), (-2.5, 0.0)]);
             filled(&[(-6.0, -5.5), (-3.5, -5.5), (-3.5, 5.5), (-6.0, 5.5)]);
         }
+        Icon::Back => [1.0, 7.0].iter().for_each(|x| filled(&[(*x, -5.0), (*x, 5.0), (x - 6.5, 0.0)])),
+        Icon::Forward => [-1.0, -7.0].iter().for_each(|x| filled(&[(*x, -5.0), (x + 6.5, 0.0), (*x, 5.0)])),
         Icon::Stop => filled(&[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)]),
         Icon::Split => {
             closed(&[(-7.0, -4.5), (-3.0, -4.5), (-3.0, 4.5), (-7.0, 4.5)]);

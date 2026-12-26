@@ -48,8 +48,8 @@ impl Desk {
 
     /// Whether there are copied filters that this can have.
     pub(super) fn fit(&self, of: Id) -> bool {
-        let sound = self.project.input(of).is_some_and(|i| i.source.is_sound());
-        self.copied_filters.iter().any(|f| f.kind.is_sound() == sound)
+        let (seen, heard) = self.project.input(of).map_or((true, false), |i| (!i.source.is_sound(), i.source.is_heard()));
+        self.copied_filters.iter().any(|f| if f.kind.is_sound() { heard } else { seen })
     }
 
     pub(super) fn paste_filters(&mut self, of: Id) {
@@ -116,7 +116,7 @@ impl Desk {
 
     fn filter_list(&mut self, ui: &mut Ui, sieves: &mut Sieves, input: Option<&Input>, filters: &[Filter]) {
         let of = sieves.of;
-        let sound = input.is_some_and(|i| i.source.is_sound());
+        let (seen, heard) = input.map_or((true, false), |i| (!i.source.is_sound(), i.source.is_heard()));
         let (list, tools) = with_tools(ui);
         ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
         if filters.is_empty() {
@@ -132,8 +132,11 @@ impl Desk {
             ui.spacing_mut().item_spacing.x = 2.0;
             let add = look::icon_button(ui, Icon::Add, "Add Filter");
             Popup::menu(&add).show(|ui| {
-                let kinds = if sound { Kind::for_sounds().to_vec() } else { Kind::for_pictures().to_vec() };
-                for mut kind in kinds {
+                let kinds = Kind::for_sounds().into_iter().filter(|_| heard).chain(Kind::for_pictures().into_iter().filter(|_| seen));
+                for (n, mut kind) in kinds.enumerate() {
+                    if seen && heard && (n == 0 || n == Kind::for_sounds().len()) {
+                        ui.label(super::quiet(if n == 0 { "Audio Filters" } else { "Video Filters" }));
+                    }
                     if ui.button(kind.label()).clicked() {
                         if let Kind::Scale { width, height, .. } = &mut kind {
                             // As large as it is now, to begin with.

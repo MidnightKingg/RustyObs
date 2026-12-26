@@ -478,7 +478,7 @@ impl Desk {
         if ui.add_enabled(self.view.inputs.contains_key(&input.id), Button::new("Screenshot")).clicked() {
             self.shoot_source(id);
         }
-        if input.source.is_sound() && ui.button("Advanced Audio Properties").clicked() {
+        if self.has_sound(&input) && ui.button("Advanced Audio Properties").clicked() {
             self.dialogs.sounds = Some(Default::default());
         }
         if ui.add_enabled(!input.source.has_layers(), Button::new("Properties")).clicked() {

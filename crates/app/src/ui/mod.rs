@@ -9,6 +9,7 @@ mod filters;
 mod hotkeys;
 mod menus;
 mod outputs;
+mod played;
 mod properties;
 mod scenes;
 mod settings;
@@ -28,7 +29,7 @@ use dialogs::Sure;
 use egui::{CornerRadius, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, Popup, Response, RichText, TextureId, Ui};
 use rusty_core::filter::{Filter, Kind};
 use rusty_core::keys::{Act, Combo};
-use rusty_core::project::{History, Id, Input, Layer, Project, Size, Source};
+use rusty_core::project::{History, Id, Input, Layer, Media, Project, Size, Source};
 use rusty_core::transition::Program;
 use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
@@ -56,6 +57,9 @@ pub use docks::Layout;
 enum Purpose {
     PictureOf(Id),
     TextOf(Id),
+    /// Files to be played by an input, or a folder with pictures.
+    FilesOf(Id),
+    FolderOf(Id),
     /// Of what the filter is, and which one.
     FilterFile(Id, Id),
     Folder,
@@ -107,6 +111,8 @@ pub struct Desk {
     also: Vec<Id>,
     /// The layers of groups whose insides are not in the list.
     folded: std::collections::HashSet<Id>,
+    /// What is played got its first files, and its size is not known yet.
+    unsized_yet: std::collections::HashSet<Id>,
     copied: Option<(Layer, Input)>,
     copied_filters: Vec<Filter>,
     /// What viewers see.
@@ -136,7 +142,7 @@ pub struct Desk {
     any_key: fn() -> Option<Combo>,
     naming: Option<Naming>,
     devices: Devices,
-    asking: Option<(Purpose, Receiver<PathBuf>)>,
+    asking: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
     recording: Option<Recording>,
     broadcast: Option<Broadcast>,
     replay: Option<Replay>,
@@ -188,6 +194,7 @@ impl Desk {
             chosen: None,
             also: Vec::new(),
             folded: Default::default(),
+            unsized_yet: Default::default(),
             copied: None,
             copied_place: None,
             sight: Default::default(),
@@ -480,9 +487,10 @@ impl Desk {
     /// Goes along with sizes that changed by themselves, as that of a text from a file does. It is no step
     /// that can be undone.
     fn follow_sizes(&mut self) {
+        self.size_played();
         let (sizes, canvas) = (&self.view.sizes, self.project.canvas);
         // Not before it is known how large all of them are: groups would change their size with each.
-        let known = |l: &Layer| self.project.input(l.input).is_none_or(|i| i.source.is_sound() || matches!(i.source, Source::Color { .. }) || picture_size(i, canvas, sizes).is_some() || self.troubles.1.contains_key(&i.id));
+        let known = |l: &Layer| self.project.input(l.input).is_none_or(|i| i.source.is_sound() || i.source.is_played() || matches!(i.source, Source::Color { .. } | Source::Browser(_)) || picture_size(i, canvas, sizes).is_some() || self.troubles.1.contains_key(&i.id));
         let known = self.project.inputs.iter().filter_map(|i| self.project.group(i.id)).flat_map(|g| &g.layers).all(known);
         for project in [&mut self.project, &mut self.settled] {
             project.follow_texts(|id| sizes.get(&id).copied());
@@ -559,10 +567,12 @@ impl Desk {
     fn ask(&mut self, purpose: Purpose) {
         const JSON: (&str, &str) = ("RustyObs", "*.json");
         let what = match &purpose {
-            Purpose::Folder => ask::What::Folder,
+            Purpose::Folder | Purpose::FolderOf(_) => ask::What::Folder,
+            Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
+            Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::Ffmpeg => ask::What::File("FFmpeg", "ffmpeg.exe"),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
-            Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff"),
+            Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
             Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
@@ -574,12 +584,16 @@ impl Desk {
 
     fn answered(&mut self) {
         let Some((_, answer)) = &self.asking else { return };
-        let path = match answer.try_recv() {
-            Ok(path) => Some(path),
+        let mut paths = match answer.try_recv() {
+            Ok(paths) => paths,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Disconnected) => Vec::new(),
         };
         let purpose = self.asking.take().map(|(purpose, _)| purpose);
+        if let Some(Purpose::FilesOf(id) | Purpose::FolderOf(id)) = purpose {
+            return self.add_files(id, paths);
+        }
+        let path = paths.pop();
         match (purpose, path) {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
@@ -594,13 +608,19 @@ impl Desk {
 
     /// Files that were dropped on the window.
     pub fn dropped(&mut self, file: PathBuf) {
+        if played::is_one(played::FILMS, &file) {
+            let id = self.project.add_input(Source::Media(Media::default()), self.project.whole());
+            self.choose(Some(id));
+            let input = self.project.layer(id).map(|l| l.input);
+            return input.into_iter().for_each(|input| self.add_files(input, vec![file.clone()]));
+        }
         match draw::picture_size(&file) {
             Ok(size) => {
                 let place = self.as_large(size);
                 let id = self.project.add_input(Source::Picture { file }, place);
                 self.choose(Some(id));
             }
-            Err(_) => self.notice(format!("{} is not an image that Windows can read.", file.display())),
+            Err(_) => self.notice(format!("{} is not something that Windows can show or play.", file.display())),
         }
     }
 

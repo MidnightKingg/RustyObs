@@ -68,6 +68,13 @@ pub enum Act {
     /// As long as it is held.
     PushToMute(Id),
     PushToTalk(Id),
+    /// Of what is played from files.
+    Play(Id),
+    Halt(Id),
+    Restart(Id),
+    End(Id),
+    Next(Id),
+    Previous(Id),
 }
 
 impl Act {
@@ -119,6 +126,12 @@ impl Act {
             Self::Unmute(_) => "Unmute",
             Self::PushToMute(_) => "Push-to-mute",
             Self::PushToTalk(_) => "Push-to-talk",
+            Self::Play(_) => "Play",
+            Self::Halt(_) => "Pause",
+            Self::Restart(_) => "Restart",
+            Self::End(_) => "Stop",
+            Self::Next(_) => "Next",
+            Self::Previous(_) => "Previous",
         }
     }
 
@@ -126,6 +139,7 @@ impl Act {
     pub fn of(self) -> Option<Id> {
         match self {
             Self::Quick(id) | Self::Scene(id) | Self::Show(id) | Self::Hide(id) | Self::Mute(id) | Self::Unmute(id) | Self::PushToMute(id) | Self::PushToTalk(id) => Some(id),
+            Self::Play(id) | Self::Halt(id) | Self::Restart(id) | Self::End(id) | Self::Next(id) | Self::Previous(id) => Some(id),
             _ => None,
         }
     }
@@ -147,6 +161,8 @@ impl Act {
             Self::Hide(id) => Self::Show(id),
             Self::Mute(id) => Self::Unmute(id),
             Self::Unmute(id) => Self::Mute(id),
+            Self::Play(id) => Self::Halt(id),
+            Self::Halt(id) => Self::Play(id),
             _ => return None,
         })
     }

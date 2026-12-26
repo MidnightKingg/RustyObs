@@ -17,6 +17,7 @@ use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
 use rusty_win::filter::Slot;
 use rusty_win::gpu::{Canvas, Gpu, Picture};
+use rusty_win::player::Tools;
 use rusty_win::{Result, say};
 
 use crate::mixer::Mixer;
@@ -111,8 +112,9 @@ impl Studio {
             cost: 0.into(),
             stop: false.into(),
         });
-        let (mixer, sources) = (Mixer::start(), Sources::start(gpu));
-        let stage = Stage { gpu: gpu.clone(), composer: Composer::new(gpu)?, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new() };
+        let (tools, mixer) = (Tools::new(gpu)?, Mixer::start());
+        let sources = Sources::start(&tools, mixer.lines.clone());
+        let stage = Stage { gpu: gpu.clone(), composer: tools.composer, shared: shared.clone(), open: sources.shared(), canvases: HashMap::new(), slots: HashMap::new(), looks: HashMap::new(), inner: HashMap::new(), pools: HashMap::new() };
         let worker = thread::spawn(move || stage.run(&drawn));
         let this = Self { gpu: gpu.clone(), shared, mixer, sources, worker: Some(worker) };
         this.follow(project, &whole(project), false);
@@ -194,7 +196,7 @@ struct Laid {
 
 struct Stage {
     gpu: Gpu,
-    composer: Composer,
+    composer: Arc<Composer>,
     shared: Arc<Shared>,
     open: Arc<Mutex<Arc<Open>>>,
     /// Drawn on this time or the last, for the scene itself or an input in it. The last is what a scene is
@@ -221,6 +223,11 @@ struct Moment<'a> {
 struct Pool {
     pictures: Vec<Arc<Nv12>>,
     scaled: Option<Canvas>,
+}
+
+/// Whether a filter is on that changes a picture: what is played can have some for its sound too.
+fn for_pictures(filter: &Filter) -> bool {
+    filter.on && !filter.kind.is_sound()
 }
 
 impl Stage {
@@ -281,6 +288,10 @@ impl Stage {
         let mut seen: Vec<(&Scene, Within)> = vec![(&program.on.scene, program.on.within())];
         seen.extend(passing.iter().map(|(p, _)| (&p.from.scene, p.from.within())));
         seen.extend(studio.then(|| (project.scene(), project.within())));
+        for (id, player) in open.inputs.iter().filter_map(|(id, live)| Some((id, live.player()?))) {
+            let on = |(scene, within): &(&Scene, Within)| within.shows(&scene.layers, *id);
+            player.seen(seen.iter().any(on), seen.iter().take(1 + usize::from(passing.is_some())).any(on));
+        }
         self.dress(&now, &seen, small)?;
 
         let mut picture = self.scene(&now, For::Program, seen[0], project.canvas)?;
@@ -327,12 +338,12 @@ impl Stage {
         let mut old = std::mem::take(&mut self.looks);
         for (id, live) in &now.open.inputs {
             let filters = now.project.filters(*id);
-            let look = if !filters.iter().any(|f| f.on) {
-                live.look()
+            let look = if !filters.iter().any(for_pictures) {
+                live.look(now.time)
             } else if let Some(old) = old.remove(id).filter(|_| !all && !seen.iter().any(|(s, within)| within.shows(&s.layers, *id))) {
                 old
             } else {
-                match live.look() {
+                match live.look(now.time) {
                     Look::Picture(picture) => Look::Picture(self.filter(now, (For::Input(*id), 0), filters, picture)?),
                     Look::Color(rgb, seen) => {
                         let canvas = self.canvas(((For::Input(*id), 0), false), now.time, (64, 64), false)?;
@@ -357,7 +368,7 @@ impl Stage {
             let look = match (within.inner(layer.input), self.looks.get(&layer.input)) {
                 // As if its layers were in the scene. They are not cut off where the group ends, until its
                 // size is made to fit.
-                (Some(Inner::Group(group)), _) if lens.is_none() && layer.opacity == 1.0 && layer.crop == Default::default() && !now.project.filters(layer.input).iter().any(|f| f.on) => {
+                (Some(Inner::Group(group)), _) if lens.is_none() && layer.opacity == 1.0 && layer.crop == Default::default() && !now.project.filters(layer.input).iter().any(for_pictures) => {
                     out.extend(self.lay(now, what, &group.layers, within, Some(&Lens::of(group, layer)), deep)?);
                     continue;
                 }
@@ -409,7 +420,7 @@ impl Stage {
     }
 
     fn filter(&mut self, now: &Moment, what: What, filters: &[Filter], mut picture: Picture) -> Result<Picture> {
-        for filter in filters.iter().filter(|f| f.on) {
+        for filter in filters.iter().filter(|f| for_pictures(f)) {
             let file = which(&filter.kind).and_then(|w| now.open.files.get(&w));
             let slot = self.slots.entry((what, filter.id)).or_default();
             slot.0 = now.time;

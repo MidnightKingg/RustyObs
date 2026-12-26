@@ -7,9 +7,9 @@ use std::thread;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH, ShellExecuteW};
+use windows::Win32::UI::Shell::{FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW, SW_SHOWNORMAL};
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::wide;
 
@@ -17,33 +17,35 @@ pub enum What {
     Folder,
     /// The name of the kind, and its endings: `*.png;*.jpg`.
     File(&'static str, &'static str),
+    /// One or more of them.
+    Files(&'static str, &'static str),
     /// Where to put a file: the name of the kind, its ending, and what the file is called at first.
     Save(&'static str, &'static str, String),
 }
 
 /// The answer comes when there is one; the window goes on meanwhile. If the user does not want to, the
 /// channel closes without one.
-pub fn ask(owner: isize, what: What) -> Receiver<PathBuf> {
+pub fn ask(owner: isize, what: What) -> Receiver<Vec<PathBuf>> {
     let (tell, answer) = channel();
     thread::spawn(move || {
-        if let Ok(path) = show(owner, &what) {
-            _ = tell.send(path);
+        if let Ok(paths) = show(owner, &what) {
+            _ = tell.send(paths);
         }
     });
     answer
 }
 
-fn show(owner: isize, what: &What) -> Result<PathBuf> {
+fn show(owner: isize, what: &What) -> Result<Vec<PathBuf>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let answer = || -> Result<PathBuf> {
+        let answer = || -> Result<Vec<PathBuf>> {
             let dialog: IFileDialog = if let What::Save(..) = what { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)? } else { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
             let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
             match what {
                 What::Folder => dialog.SetOptions(options | FOS_PICKFOLDERS)?,
-                What::File(name, endings) => {
+                What::File(name, endings) | What::Files(name, endings) => {
                     let (name, endings) = (wide(name), wide(endings));
-                    dialog.SetOptions(options)?;
+                    dialog.SetOptions(if let What::Files(..) = what { options | FOS_ALLOWMULTISELECT } else { options })?;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(endings.as_ptr()) }])?;
                 }
                 What::Save(name, ending, file) => {
@@ -55,10 +57,17 @@ fn show(owner: isize, what: &What) -> Result<PathBuf> {
                 }
             }
             dialog.Show(Some(HWND(owner as _)))?;
-            let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let out = PathBuf::from(path.to_hstring().to_os_string());
-            CoTaskMemFree(Some(path.0.cast()));
-            Ok(out)
+            let path = |item: IShellItem| -> Result<PathBuf> {
+                let path = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let out = PathBuf::from(path.to_hstring().to_os_string());
+                CoTaskMemFree(Some(path.0.cast()));
+                Ok(out)
+            };
+            if let What::Files(..) = what {
+                let all = dialog.cast::<IFileOpenDialog>()?.GetResults()?;
+                return (0..all.GetCount()?).map(|n| path(all.GetItemAt(n)?)).collect();
+            }
+            Ok(vec![path(dialog.GetResult()?)?])
         }();
         CoUninitialize();
         answer

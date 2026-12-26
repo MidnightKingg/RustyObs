@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use egui::{ComboBox, DragValue, Rect, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::geometry::Rect as Room;
-use rusty_core::project::{Align, Id, Input, Source, Text};
+use rusty_core::project::{Align, Id, Input, Media, Slides, Source, Text};
 use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
 use rusty_win::draw;
 
@@ -196,7 +196,9 @@ impl Desk {
                 letters(ui, text);
             }
             Source::Color { rgb, seen } => _ = paint(ui, "Color", rgb, seen),
-            Source::Media(_) | Source::Slides(_) | Source::Browser(_) | Source::Scene { .. } | Source::Group(_) => {}
+            Source::Media(media) => self.edit_media(ui, id, media),
+            Source::Slides(slides) => self.edit_slides(ui, id, slides),
+            Source::Browser(_) | Source::Scene { .. } | Source::Group(_) => {}
             Source::Desktop { device } | Source::Microphone { device } => {
                 let list = if let Source::Desktop { .. } = before { &found.speakers } else { &found.microphones };
                 device_choice(ui, list, device);
@@ -322,7 +324,9 @@ fn usual(source: &Source) -> Source {
         Source::Color { .. } => Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Desktop { .. } | Source::Microphone { .. } => on_device(source, None),
         Source::Webcam { .. } | Source::Picture { .. } | Source::Program { .. } | Source::Scene { .. } | Source::Group(_) => source.clone(),
-        Source::Media(_) | Source::Slides(_) | Source::Browser(_) => source.clone(),
+        Source::Media(media) => Source::Media(Media { files: media.files.clone(), ..Media::default() }),
+        Source::Slides(slides) => Source::Slides(Slides { files: slides.files.clone(), ..Slides::default() }),
+        Source::Browser(_) => source.clone(),
     }
 }
 
@@ -345,6 +349,9 @@ impl Desk {
         }
         if ui.button("Filters").clicked() {
             self.open_filters(input.id);
+        }
+        if let Some(player) = self.played(input.id).as_ref().and_then(|live| live.player()) {
+            self.deck(ui, player, matches!(input.source, Source::Media(_)));
         }
     }
 }

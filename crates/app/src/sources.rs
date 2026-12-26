@@ -14,8 +14,11 @@ use rusty_core::project::{Id, Project, Source, Text};
 use rusty_win::capture::{Capture, Target};
 use rusty_win::filter::Extra;
 use rusty_win::gpu::{Gpu, Picture};
+use rusty_win::player::{List, Player, Tools};
 use rusty_win::webcam::Webcam;
 use rusty_win::{desk, draw, say};
+
+use crate::mixer::Lines;
 
 /// How long until something that was not there is looked for again.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -25,6 +28,7 @@ enum Kind {
     Still(Picture),
     Screen(Mutex<Capture>),
     Camera(Webcam),
+    Played(Player),
     Missing(String),
 }
 
@@ -95,8 +99,8 @@ pub fn read(text: &Text) -> Text {
 }
 
 impl Live {
-    fn open(gpu: &Gpu, source: &Source) -> Self {
-        let mut at = None;
+    fn open(tools: &Tools, lines: &Lines, id: Id, source: &Source) -> Self {
+        let (gpu, mut at) = (&tools.gpu, None);
         let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
         let kind = match source {
             Source::Color { rgb, seen } => Kind::Color(*rgb, *seen),
@@ -121,6 +125,10 @@ impl Live {
                 None => Kind::Missing(format!("{program} is not running.")),
             },
             Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
+            source if source.is_played() => match List::of(source).filter(|list| !list.files.is_empty()) {
+                Some(list) => Kind::Played(Player::start(tools, list, lines.line(id))),
+                None => Kind::Missing(String::new()),
+            },
             // Not opened here: what has layers is drawn from them, and sounds are for the mixer.
             _ => Kind::Missing(String::new()),
         };
@@ -138,12 +146,14 @@ impl Live {
         }
     }
 
-    pub fn look(&self) -> Look {
+    /// What it looks like at this time.
+    pub fn look(&self, time: i64) -> Look {
         let picture = match &self.kind {
             Kind::Color(rgb, seen) => return Look::Color(*rgb, *seen),
             Kind::Still(picture) => Some(picture.clone()),
             Kind::Screen(capture) => capture.lock().unwrap().picture(),
             Kind::Camera(webcam) => webcam.picture(),
+            Kind::Played(player) => player.picture(time),
             Kind::Missing(_) => None,
         };
         picture.map_or(Look::Nothing, Look::Picture)
@@ -154,8 +164,13 @@ impl Live {
         match &self.kind {
             Kind::Missing(why) => Some(why.clone()),
             Kind::Camera(webcam) => webcam.trouble(),
+            Kind::Played(player) => player.trouble(),
             _ => None,
         }
+    }
+
+    pub fn player(&self) -> Option<&Player> {
+        if let Kind::Played(player) = &self.kind { Some(player) } else { None }
     }
 }
 
@@ -172,11 +187,11 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn start(gpu: &Gpu) -> Self {
+    pub fn start(tools: &Tools, lines: Lines) -> Self {
         let (projects, told) = channel();
         let open: Arc<Mutex<Arc<Open>>> = Arc::default();
-        let (gpu, out) = (gpu.clone(), open.clone());
-        thread::spawn(move || keep(&gpu, &told, &out));
+        let (tools, out) = (tools.clone(), open.clone());
+        thread::spawn(move || keep(&tools, &lines, &told, &out));
         Self { projects, open }
     }
 
@@ -193,7 +208,7 @@ impl Sources {
     }
 }
 
-fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
+fn keep(tools: &Tools, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
     let Ok(mut project) = projects.recv() else { return };
     loop {
         // Only the latest counts.
@@ -206,7 +221,9 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
         for input in project.inputs.iter().filter(|i| !i.source.is_sound() && !i.source.has_layers()) {
             let had = old.inputs.get(&input.id).filter(|live| live.source == input.source);
             let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
-                let new = Arc::new(Live::open(gpu, &input.source));
+                // It is another one with the same line from now on.
+                old.inputs.get(&input.id).and_then(|live| live.player()).into_iter().for_each(Player::hush);
+                let new = Arc::new(Live::open(tools, lines, input.id, &input.source));
                 match had {
                     // Another program writes the picture just now. The old one is shown until it is done.
                     Some(had) if matches!((&had.kind, &new.kind), (Kind::Still(_), Kind::Missing(_))) => had.clone(),
@@ -223,7 +240,7 @@ fn keep(gpu: &Gpu, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
             let had = old.files.get(&which).filter(|had| !had.stale(&which.1)).cloned();
             let loaded = had.or_else(|| {
                 changed = true;
-                Loaded::new(gpu, work, &which.1).map(Arc::new)
+                Loaded::new(&tools.gpu, work, &which.1).map(Arc::new)
             });
             open.files.extend(loaded.map(|loaded| (which, loaded)));
         }
@@ -266,9 +283,9 @@ mod tests {
         std::fs::write(&file, bmp(2)).unwrap();
         let mut project = Project::new((64, 36));
         project.add_input(Source::Picture { file: file.clone() }, project.whole());
-        let sources = Sources::start(&Gpu::new().unwrap());
+        let sources = Sources::start(&Tools::new(&Gpu::new().unwrap()).unwrap(), Lines::default());
         sources.follow(Arc::new(project));
-        let wide = || sources.open().inputs.values().next().and_then(|live| if let Look::Picture(p) = live.look() { Some(p.size.0) } else { None });
+        let wide = || sources.open().inputs.values().next().and_then(|live| if let Look::Picture(p) = live.look(0) { Some(p.size.0) } else { None });
         let becomes = |what: u32| {
             let until = Instant::now() + Duration::from_secs(3);
             while wide() != Some(what) {

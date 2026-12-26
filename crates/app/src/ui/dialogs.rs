@@ -87,7 +87,7 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 11] {
+fn kinds() -> [Source; 13] {
     [
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
@@ -95,6 +95,8 @@ fn kinds() -> [Source; 11] {
         Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Display { device: String::new(), cursor: true },
         Source::Picture { file: Default::default() },
+        Source::Slides(Default::default()),
+        Source::Media(Default::default()),
         Source::Text(Text::default()),
         Source::Webcam { device: String::new() },
         Source::Window { program: String::new(), title: String::new(), cursor: true },

@@ -52,6 +52,10 @@ fn groups(project: &Project) -> Vec<(String, Vec<(Act, String)>)> {
         let id = input.id;
         out.push((format!("Audio \"{}\"", input.name), named(&[Act::Mute(id), Act::Unmute(id), Act::PushToMute(id), Act::PushToTalk(id)])));
     }
+    for input in project.inputs.iter().filter(|i| i.source.is_played()) {
+        let id = input.id;
+        out.push((format!("Playback \"{}\"", input.name), named(&[Act::Play(id), Act::Halt(id), Act::Restart(id), Act::End(id), Act::Next(id), Act::Previous(id)])));
+    }
     out
 }
 
