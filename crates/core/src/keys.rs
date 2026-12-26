@@ -42,6 +42,8 @@ pub struct Combo {
 pub enum Act {
     StartStream,
     StopStream,
+    AddDelay,
+    DropDelay,
     StartRecording,
     StopRecording,
     Pause,
@@ -84,9 +86,11 @@ pub enum Act {
 
 impl Act {
     /// Those that belong to no scene and no source.
-    pub const GENERAL: [Self; 19] = [
+    pub const GENERAL: [Self; 21] = [
         Self::StartStream,
         Self::StopStream,
+        Self::AddDelay,
+        Self::DropDelay,
         Self::StartRecording,
         Self::StopRecording,
         Self::Pause,
@@ -110,6 +114,8 @@ impl Act {
         match self {
             Self::StartStream => "Start Streaming",
             Self::StopStream => "Stop Streaming",
+            Self::AddDelay => "Add Stream Delay",
+            Self::DropDelay => "Back to Live",
             Self::StartRecording => "Start Recording",
             Self::StopRecording => "Stop Recording",
             Self::Pause => "Pause Recording",
@@ -160,6 +166,8 @@ impl Act {
         Some(match self {
             Self::StartStream => Self::StopStream,
             Self::StopStream => Self::StartStream,
+            Self::AddDelay => Self::DropDelay,
+            Self::DropDelay => Self::AddDelay,
             Self::StartRecording => Self::StopRecording,
             Self::StopRecording => Self::StartRecording,
             Self::Pause => Self::Unpause,
@@ -219,6 +227,8 @@ mod tests {
         assert!(press(1, shift).is_empty() && press(3, ctrl).is_empty());
         assert_eq!(press(2, shift), [Act::PushToTalk(5)], "also while running");
         assert_eq!(clash(&all, &all[0]), None, "one key in turns");
+        let delay = [hot(Act::AddDelay, 1, ctrl), hot(Act::DropDelay, 1, ctrl)];
+        assert_eq!([0, 1].map(|n| clash(&delay, &delay[n])), [None, None]);
         let more = [hot(Act::Mute(1), 3, ctrl), hot(Act::Unmute(1), 3, ctrl), hot(Act::Mute(2), 3, ctrl), hot(Act::Mute(3), 3, shift)];
         assert_eq!([0, 1, 2, 3].map(|n| clash(&more, &more[n])), [Some(Act::Mute(2)), Some(Act::Mute(2)), Some(Act::Mute(1)), None]);
     }

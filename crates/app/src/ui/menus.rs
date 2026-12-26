@@ -77,7 +77,11 @@ impl Desk {
                     _ = std::fs::create_dir_all(home());
                     ask::open_folder(&home());
                 }
+                self.log_menus(ui);
                 ui.separator();
+                if ui.button("What's New").clicked() {
+                    self.dialogs.news = true;
+                }
                 if ui.button("Check for Updates").clicked() {
                     self.look_for_update(true);
                 }

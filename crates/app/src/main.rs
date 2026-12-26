@@ -8,6 +8,7 @@ mod chat;
 mod feed;
 mod film;
 mod library;
+mod log;
 mod look;
 mod mixer;
 mod obs;
@@ -42,6 +43,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
+use crate::log::Log;
 use crate::stage::Studio;
 use crate::ui::Desk;
 use crate::look::window::{Pane, no_card};
@@ -74,6 +76,7 @@ impl From<Access> for Event {
 }
 
 struct App {
+    log: Log,
     proxy: EventLoopProxy<Event>,
     open: Option<Open>,
 }
@@ -95,13 +98,14 @@ struct Open {
 }
 
 impl Open {
-    fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) -> Result<Self, String> {
+    fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>, log: Log) -> Result<Self, String> {
         let home = settings::home();
         let mut notices = Vec::new();
         let saved = settings::load(&home, &mut notices)?;
         notices.extend(std::env::var(AGAIN).ok());
         let (begin, (w, h, maximized)) = (desk::begin(), saved.0.window);
         let gpu = Gpu::new().map_err(|e| no_card(&e))?;
+        log.say(&gpu.name());
         let look = Window::default_attributes().with_title(TITLE).with_inner_size(LogicalSize::new(w, h)).with_min_inner_size(LogicalSize::new(900, 600)).with_maximized(maximized).with_active(begin == Begin::InFront);
         let main = Pane::new(events, proxy, &gpu, look, &saved.0.theme)?;
         let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
@@ -116,7 +120,7 @@ impl Open {
             }
         };
         let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(|e| no_card(&e))?;
-        let mut desk = Desk::new(studio, saved, home, main.handle, notices, Arc::new(accounts::Internet));
+        let mut desk = Desk::new(studio, saved, log, home, main.handle, notices, Arc::new(accounts::Internet));
         update::tidy();
         if desk.prefs.updates {
             desk.look_for_update(false);
@@ -207,6 +211,7 @@ impl Open {
         let Some(why) = self.gpu.lost() else { return };
         let ended = if self.desk.busy() { " What was recorded up to then is saved, and streams have ended." } else { "" };
         let told = format!("The graphics card was restarted, and RustyObs with it: {}.{ended}", say(&why).trim_end_matches('.'));
+        self.desk.notice(told.as_str());
         self.end(events);
         if std::env::var_os(AGAIN).is_some() && self.since.elapsed() < Duration::from_secs(30) {
             ask::tell(&told);
@@ -250,9 +255,10 @@ fn level(on_top: bool) -> WindowLevel {
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.open.is_none() {
-            match Open::new(events, &self.proxy) {
+            match Open::new(events, &self.proxy, self.log.clone()) {
                 Ok(open) => self.open = Some(open),
                 Err(why) => {
+                    self.log.say(&why);
                     ask::tell(&why);
                     events.exit();
                 }
@@ -353,11 +359,16 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    let log = Log::begin(&settings::home());
+    log.watch();
+    log.say(&format!("RustyObs {} on {}", env!("CARGO_PKG_VERSION"), desk::system()));
     let begun = EventLoop::<Event>::with_user_event().build().and_then(|events| {
-        let mut app = App { proxy: events.create_proxy(), open: None };
+        let mut app = App { log: log.clone(), proxy: events.create_proxy(), open: None };
         events.run_app(&mut app)
     });
     if let Err(why) = begun {
+        log.say(&why.to_string());
         ask::tell(&format!("RustyObs cannot start: {why}"));
     }
+    log.say("RustyObs ended");
 }

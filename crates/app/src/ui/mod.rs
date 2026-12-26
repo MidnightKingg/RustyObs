@@ -12,6 +12,8 @@ mod filters;
 mod hotkeys;
 mod import;
 mod menus;
+mod logs;
+mod news;
 mod outputs;
 mod pages;
 mod played;
@@ -47,6 +49,7 @@ use rusty_win::{ask, desk, draw, ffmpeg, keys, sound as devices, webcam};
 use crate::accounts::{Accounts, Web};
 use crate::chat::Room;
 use crate::library::Shelf;
+use crate::log::Log;
 use crate::look::{self, Icon, tone};
 use crate::mixer::Tuning;
 use crate::record::{Recording, Replay};
@@ -160,8 +163,8 @@ pub struct Desk {
     drag: Option<canvas::Drag>,
     /// The canvas or a source in the list has the focus: arrows and Delete are for what is chosen.
     focused: bool,
-    /// When the buttons for the stream, the recording, the replay buffer and the camera were pressed last.
-    pressed: [Option<Instant>; 4],
+    /// When the buttons for the stream, the recording, the replay buffer, the camera and the delay were pressed last.
+    pressed: [Option<Instant>; 5],
     /// RustyObs is the program that the user works with, as far as the window knows.
     pub in_front: bool,
     /// Keys are for a text now, or for a hotkey that is chosen.
@@ -195,6 +198,8 @@ pub struct Desk {
     replay: Option<Replay>,
     /// What the mixer was told last about all sounds.
     tuned: Tuning,
+    log: Log,
+    written: logs::Written,
     notices: Vec<String>,
     meters: HashMap<Id, sound::Meter>,
     troubles: (Instant, HashMap<Id, String>),
@@ -215,13 +220,17 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(studio: Studio, (prefs, project, settings): (Prefs, Project, Settings), home: PathBuf, window: isize, mut notices: Vec<String>, web: Arc<dyn Web>) -> Self {
+    pub fn new(studio: Studio, (prefs, project, settings): (Prefs, Project, Settings), log: Log, home: PathBuf, window: isize, mut notices: Vec<String>, web: Arc<dyn Web>) -> Self {
         desk::hide_from_capture(window, prefs.hidden);
         ffmpeg::choose(&prefs.ffmpeg);
         let mut devices = Devices::default();
         // It has to be known when the first stream begins.
         devices.backend();
         let accounts = Accounts::open(home.join("accounts.dat"), web, &mut notices);
+        if log.crashed_before() {
+            notices.push("RustyObs crashed the last time. What is known about it is in the menu Help, Crash Reports.".into());
+        }
+        notices.iter().for_each(|text| log.say(text));
         let mut this = Self {
             studio,
             pictures: HashMap::new(),
@@ -258,7 +267,7 @@ impl Desk {
             dialogs: Default::default(),
             drag: None,
             focused: false,
-            pressed: [None; 4],
+            pressed: [None; 5],
             in_front: false,
             typing: false,
             watch: None,
@@ -281,6 +290,8 @@ impl Desk {
             broadcast: None,
             replay: None,
             tuned: Tuning::default(),
+            log,
+            written: Default::default(),
             notices,
             meters: HashMap::new(),
             troubles: (Instant::now(), HashMap::new()),
@@ -315,6 +326,7 @@ impl Desk {
     /// While the window is minimized: what cannot wait until it is seen again.
     pub fn unseen(&mut self) {
         self.look();
+        self.watch_troubles();
         self.answered();
         self.watch_outputs();
         self.watch_chat();
@@ -335,9 +347,7 @@ impl Desk {
     pub fn show(&mut self, ui: &mut Ui) {
         self.look();
         self.dress(ui.ctx());
-        if self.troubles.0.elapsed() > Duration::from_millis(500) {
-            self.troubles = (Instant::now(), self.studio.troubles());
-        }
+        self.watch_troubles();
         self.answered();
         self.watch_outputs();
         self.watch_chat();
@@ -416,6 +426,7 @@ impl Desk {
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         if !self.notices.contains(&text) {
+            self.log.say(&text);
             self.notices.push(text);
         }
     }

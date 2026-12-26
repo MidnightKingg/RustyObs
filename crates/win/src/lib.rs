@@ -7,6 +7,7 @@ pub mod camera;
 pub mod capture;
 pub mod clock;
 pub mod compose;
+pub mod crash;
 pub mod desk;
 pub mod draw;
 pub mod gpu;

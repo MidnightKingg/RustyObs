@@ -61,10 +61,14 @@ struct Stand {
 
 impl Stand {
     fn new(project: Project, settings: Settings) -> Self {
-        let gpu = Gpu::new().unwrap();
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let home = std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id()));
+        Self::again(std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id())), project, settings)
+    }
+
+    /// Where RustyObs has been before.
+    fn again(home: PathBuf, project: Project, settings: Settings) -> Self {
+        let gpu = Gpu::new().unwrap();
         let studio = Studio::start(&gpu, &project, 60, home.join("Browser"), || {}).unwrap();
         let ctx = egui::Context::default();
         look::letters(&ctx);
@@ -74,7 +78,7 @@ impl Stand {
         let mut this = Self {
             web: web.clone(),
             home: home.clone(),
-            desk: Desk::new(studio, (Prefs::default(), project, settings), home, 0, Vec::new(), web),
+            desk: Desk::new(studio, (Prefs::default(), project, settings), Log::begin(&home), home, 0, Vec::new(), web),
             brush: Brush::new(&gpu).unwrap(),
             gpu,
             ctx,
@@ -1053,6 +1057,185 @@ fn a_stream_with_a_delay_is_left_first_and_cut_off_second() {
     let button = s.there.values().map(|(n, _)| n.clone()).find(|n| n.starts_with("End Now")).unwrap();
     s.click(&button);
     assert!(s.desk.broadcast.is_none());
+}
+
+#[test]
+fn a_delay_is_added_and_dropped_while_it_streams() {
+    let combo = Combo { key: 0x7A, held: Default::default() };
+    let mut settings = folder();
+    for _ in 0..2 {
+        settings.add_destination(Platform::Other);
+    }
+    for one in &mut settings.destinations {
+        (one.server, one.sealed) = (format!("rtmp://{}/live", crate::stream::tests::taker()), rusty_win::secret::seal("test").unwrap());
+    }
+    settings.destinations[1].on = false;
+    // One key for both.
+    settings.hotkeys = [Act::AddDelay, Act::DropDelay].map(|act| Hotkey { act, combo }).into();
+    let mut s = Stand::new(quiet_project(), settings);
+    assert!(s.find("Add 30 s Delay").is_none(), "it is off until somebody wants it");
+    s.click("Tools");
+    s.click("Plugin Manager");
+    s.wait(4);
+    s.click("Use Live Delay");
+    s.click("Discard");
+    assert!(!s.desk.prefs.live_delay.on);
+    s.click("Tools");
+    s.click("Plugin Manager");
+    s.wait(4);
+    s.click("Use Live Delay");
+    s.wait(12);
+    let file = s.shots().join("plugins.ppm");
+    s.frame(Some(&file));
+    s.click("Save");
+    assert!(s.desk.prefs.live_delay.on && s.find("Add 30 s Delay").is_some());
+
+    // Less than can be chosen, so that this does not take long.
+    s.desk.prefs.live_delay.seconds = 2;
+    s.click("Start Streaming");
+    s.wait(5);
+    s.hot(combo);
+    assert!(s.there.values().any(|(name, _)| name.starts_with("Delay ready in ")));
+    let delay = |s: &Stand| s.desk.broadcast.as_ref().unwrap().delay().as_secs();
+    s.until("enough is kept", |d| d.can(Act::AddDelay));
+    assert_eq!(delay(&s), 0, "what was pressed too early does not count later");
+    s.wait(2);
+    s.click("Add 2 s Delay");
+    assert_eq!(delay(&s), 2);
+    s.wait(3);
+    let file = s.shots().join("delayed.ppm");
+    s.frame(Some(&file));
+    assert!(s.there.values().any(|(name, _)| name.ends_with("(Delay 2 s)")));
+    s.wait(50);
+    s.click("Back to Live");
+    assert_eq!(delay(&s), 0);
+    s.until("what waited is gone", |d| !d.can(Act::AddDelay));
+    s.until("enough is kept again", |d| d.can(Act::AddDelay));
+    s.hot(combo);
+    assert_eq!(delay(&s), 2);
+    s.hot(combo);
+    assert_eq!(delay(&s), 0);
+
+    // One that came just now would show nothing for as long as it has too little.
+    s.until("what waited is gone", |d| !d.can(Act::AddDelay));
+    s.until("enough is kept again", |d| d.can(Act::AddDelay));
+    s.desk.settings.destinations[1].on = true;
+    s.desk.go_where_set();
+    s.wait(5);
+    assert!(!s.desk.can(Act::AddDelay));
+    s.until("both have enough", |d| d.can(Act::AddDelay));
+    s.desk.settings.destinations[1].on = false;
+    s.desk.go_where_set();
+
+    // From a Stream Deck.
+    let mut deck = with_a_deck(&mut s, false);
+    s.until("enough is kept again", |d| d.can(Act::AddDelay));
+    asked(&mut s, &mut deck, "TriggerHotkeyByName", json!({ "hotkeyName": "RustyObs.AddStreamDelay" })).unwrap();
+    assert_eq!(delay(&s), 2);
+
+    // A platform that comes later is no window into what the others hold back.
+    s.desk.settings.destinations[1].on = true;
+    s.desk.go_where_set();
+    s.wait(60);
+    assert_eq!((s.desk.broadcast.as_ref().unwrap().channels.len(), delay(&s)), (2, 2));
+    // Nor is the plugin, when it is switched off.
+    s.desk.prefs.live_delay.on = false;
+    s.wait(5);
+    assert!(delay(&s) == 2 && !s.desk.can(Act::DropDelay) && s.find("Back to Live").is_none());
+    s.desk.end_stream();
+}
+
+#[test]
+fn what_streams_and_sources_do_is_in_the_log_without_the_keys() {
+    let mut settings = folder();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    for (name, place) in [("Works", crate::stream::tests::taker()), ("Refuses", closed)] {
+        settings.add_destination(Platform::Other);
+        let one = settings.destinations.last_mut().unwrap();
+        (one.name, one.server, one.sealed) = (name.into(), format!("rtmp://{place}/live"), rusty_win::secret::seal(&format!("live_{name}_4711")).unwrap());
+    }
+    let mut project = quiet_project();
+    project.add_input(Source::Picture { file: "C:/not/there.png".into() }, project.whole());
+    project.inputs.last_mut().unwrap().name = "Logo".into();
+    let mut s = Stand::new(project, settings);
+    let log = |s: &Stand| std::fs::read_to_string(&s.desk.log.file).unwrap();
+    s.click("Start Streaming");
+    s.until("one runs and one does not", |d| d.broadcast.as_ref().is_some_and(|b| b.channels[0].status.lock().unwrap().phase == Phase::On && b.channels[1].status.lock().unwrap().trouble.is_some()));
+    s.wait(40);
+    s.desk.end_stream();
+    s.wait(3);
+    let text = log(&s);
+    println!("{text}");
+    for part in ["  Stream to Works: H.264", "6000 kbit/s\n", "  Stream to Works: runs\n", "  Encoders at work: ", "  Stream to Works: ended after ", "  Stream to Refuses: lost, and tried again: ", "  Logo: "] {
+        assert!(text.contains(part), "{part} is not in\n{text}");
+    }
+    assert!(!text.contains("4711") && !text.contains("127.0.0.1"), "{text}");
+    // Only what is different: not every picture.
+    assert_eq!(text.matches("Stream to Works: runs").count(), 1);
+    assert_eq!(text.matches("  Logo: ").count(), 1);
+    s.desk.notice("Told to the user");
+    s.desk.notice("Told to the user");
+    assert_eq!(log(&s).matches("Told to the user").count(), 1);
+    // Also while the window is minimized.
+    let room = s.desk.project.whole();
+    s.desk.project.add_input(Source::Picture { file: "C:/not/there/either.png".into() }, room);
+    s.desk.project.inputs.last_mut().unwrap().name = "Later".into();
+    s.wait(3);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !log(&s).contains("  Later: ") {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(50));
+        s.desk.unseen();
+    }
+}
+
+#[test]
+fn logs_and_crash_reports_can_be_read() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.log.say("Something to read");
+    s.click("Help");
+    s.click("Log Files");
+    s.click("View Current Log");
+    s.wait(4);
+    let file = s.shots().join("log.ppm");
+    s.frame(Some(&file));
+    assert!(s.there.values().any(|(name, _)| name.contains("  Something to read")) && s.find("Copy").is_some());
+    assert!(s.desk.dialogs.in_front());
+    s.click("Close");
+    assert!(s.desk.dialogs.log.is_none() && s.desk.notices.is_empty());
+    s.click("Help");
+    s.click("Crash Reports");
+    s.click("View Last Crash Report");
+    assert!(s.desk.dialogs.log.is_none(), "there is none");
+
+    // It crashed the last time.
+    let home = s.home.join("Again");
+    for (folder, text) in [("Logs", "old"), ("Crashes", "What: a stack is full")] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+        std::fs::write(home.join(folder).join("2025-01-03 11-00-00.txt"), text).unwrap();
+    }
+    let mut s = Stand::again(home, quiet_project(), folder());
+    assert!(s.desk.notices.iter().any(|n| n.contains("Crash Reports")), "{:?}", s.desk.notices);
+    s.click("Help");
+    s.click("Crash Reports");
+    let file = s.shots().join("crashes.ppm");
+    s.frame(Some(&file));
+    s.click("View Last Crash Report");
+    s.wait(4);
+    assert!(s.there.values().any(|(name, _)| name == "What: a stack is full"));
+}
+
+#[test]
+fn what_is_new_can_be_read() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Help");
+    s.click("What's New");
+    s.wait(4);
+    let file = s.shots().join("news.ppm");
+    s.frame(Some(&file));
+    assert!(s.there.values().any(|(name, _)| name.starts_with("Live Delay, the first plugin")));
+    s.click("Close");
+    assert!(!s.desk.dialogs.news);
 }
 
 #[test]

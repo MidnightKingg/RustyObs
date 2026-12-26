@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
 use windows::core::{BOOL, Error, Interface, PCSTR, Result};
 
 struct Parts {
@@ -54,6 +54,12 @@ impl Gpu {
                 n += 1;
             }
         }
+    }
+
+    /// What the maker calls this one.
+    pub fn name(&self) -> String {
+        let card = self.0.device.cast::<IDXGIDevice>().and_then(|device| unsafe { device.GetAdapter()?.GetDesc() });
+        card.map_or_else(|e| crate::say(&e), |card| crate::narrow(&card.Description))
     }
 
     /// How much memory of its own the largest card of this maker has: a card of its own has far more than

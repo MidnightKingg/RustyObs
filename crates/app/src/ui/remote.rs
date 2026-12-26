@@ -85,10 +85,12 @@ pub(super) struct Serving {
     seen: bool,
 }
 
-/// The hotkeys that belong to no scene and no source, as OBS calls them.
-const HOTKEYS: [&str; 20] = [
+/// The hotkeys that belong to no scene and no source, as OBS calls them, and two that it does not have.
+const HOTKEYS: [&str; 22] = [
     "OBSBasic.StartStreaming",
     "OBSBasic.StopStreaming",
+    "RustyObs.AddStreamDelay",
+    "RustyObs.BackToLive",
     "OBSBasic.StartRecording",
     "OBSBasic.StopRecording",
     "OBSBasic.PauseRecording",

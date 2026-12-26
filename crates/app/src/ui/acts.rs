@@ -1,6 +1,7 @@
 //! What hotkeys do, also while the window is not seen; replays and screenshots.
 
 use std::thread;
+use std::time::Duration;
 
 use rusty_core::keys::{Act, Held, pressed};
 use rusty_core::project::{Id, Pick, Source};
@@ -67,6 +68,8 @@ impl Desk {
         match act {
             Act::StartStream => self.broadcast.is_none(),
             Act::StopStream => self.broadcast.is_some(),
+            Act::AddDelay => self.delayed() == Some(false) && self.broadcast.as_ref().is_some_and(|b| b.kept() >= self.prefs.live_delay.long()),
+            Act::DropDelay => self.delayed() == Some(true),
             Act::StartRecording => recording.is_none(),
             Act::StopRecording => recording.is_some_and(|(phase, _)| phase != Phase::Stopping),
             Act::Pause => recording == Some((Phase::On, false)),
@@ -92,10 +95,17 @@ impl Desk {
         }
     }
 
+    /// Whether viewers see everything later, if the plugin can change that now.
+    fn delayed(&self) -> Option<bool> {
+        self.broadcast.as_ref().filter(|b| self.prefs.live_delay.on && b.leaving.is_none()).map(|b| !b.delay().is_zero())
+    }
+
     pub(super) fn act(&mut self, act: Act) {
         match act {
             Act::StartStream => self.go_live(),
             Act::StopStream => self.leave_stream(),
+            Act::AddDelay => self.broadcast.iter().for_each(|b| b.set_delay(self.prefs.live_delay.long())),
+            Act::DropDelay => self.broadcast.iter().for_each(|b| b.set_delay(Duration::ZERO)),
             Act::StartRecording => self.record(),
             Act::StopRecording => self.recording.iter().for_each(|r| r.stop()),
             Act::Pause | Act::Unpause => self.recording.iter().for_each(|r| r.pause(act == Act::Pause)),
