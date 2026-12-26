@@ -36,4 +36,4 @@ jobs:
           xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
           fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy
       - run: cargo clippy -p rusty-win --all-targets --locked -- -D warnings
-      - run: tools/world.sh cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 page::
+      - run: tools/world.sh cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 page
