@@ -89,7 +89,11 @@ impl Helper {
 
     pub fn tell(&mut self, what: Ask) {
         let number = self.0;
-        on_main(move |here| side(number).into_iter().for_each(|side| side.obey(here, what)));
+        on_main(move |here| {
+            if let Some(side) = side(number) {
+                side.obey(here, what);
+            }
+        });
     }
 
     #[cfg(test)]
@@ -344,11 +348,11 @@ define_class!(
         fn key(&self, event: &NSEvent) -> bool {
             let first = self.window().and_then(|window| window.firstResponder()).and_then(|first| first.downcast::<NSView>().ok());
             if !first.is_some_and(|first| first.isDescendantOf(self)) {
-                return false;
+                return false.into();
             }
             // The page itself comes first.
             if unsafe { msg_send![super(self), performKeyEquivalent: event] } {
-                return true;
+                return true.into();
             }
             let held = event.modifierFlags() & (NSEventModifierFlags::Command | NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Control);
             let key = event.charactersIgnoringModifiers().map(|key| key.to_string().to_lowercase()).unwrap_or_default();
@@ -838,7 +842,7 @@ fn film(told: &Arc<Told>, window: u32, size: Size, fps: u32, open: &Receiver<()>
             let to = told.clone();
             Stream::start(&filter, &capture::settings(size, fps.max(1) as i32, false), SCStreamOutputType::Screen, move |_, buffer| {
                 if capture::shape(buffer).is_some() {
-                    to.shows(Free(buffer.retain()));
+                    to.shows(Free(Type::retain(buffer)));
                 }
             })
         })?;

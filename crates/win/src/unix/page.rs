@@ -54,6 +54,7 @@ pub(crate) enum Ask {
     Taken(u64),
     Close(u64),
     /// Ends the process of a page, for tests.
+    #[cfg(any(test, target_os = "linux"))]
     Crash(u64),
 }
 

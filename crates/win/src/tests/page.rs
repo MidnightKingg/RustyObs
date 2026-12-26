@@ -611,7 +611,7 @@ fn a_page_goes_on_while_another_program_fills_the_display() {
 fn a_page_in_a_window_keeps_its_place_and_can_be_used() {
     use objc2::rc::Retained;
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use objc2_screen_capture_kit::{SCContentFilter, SCStreamOutputType};
 
