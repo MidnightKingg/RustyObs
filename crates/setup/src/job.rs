@@ -137,8 +137,12 @@ impl Places {
                 }
             }
         }
-        // Only if it is empty: whatever else is there is not from here.
-        _ = fs::remove_dir(&self.folder);
+        // Only if it is empty: whatever else is there is not from here. A virus protection may still look into it.
+        let others = || fs::read_dir(&self.folder).is_ok_and(|mut all| all.any(|file| file.is_ok_and(|file| !FILES.iter().any(|name| file.file_name() == *name))));
+        let until = Instant::now() + Duration::from_secs(5);
+        while gone(fs::remove_dir(&self.folder)).is_err() && !others() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         left.extend([&self.menu, &self.desktop].into_iter().filter(|link| gone(fs::remove_file(link)).is_err()).cloned());
         registry::remove(&self.key).map_err(|e| format!("The entry among the installed apps cannot be removed: {}.", say(&e)))?;
         Ok(left)
@@ -244,6 +248,21 @@ pub mod tests {
         places.install(&[vec![], vec![], vec![]], true).unwrap();
         assert_eq!(places.remove(true), Ok(vec![]));
         assert!(!places.settings.exists());
+    }
+
+    #[test]
+    fn a_folder_that_somebody_looks_into_for_a_moment_is_removed_too() {
+        let trial = Trial::new();
+        trial.0.install(&[vec![], vec![], vec![]], false).unwrap();
+        // As a virus protection does.
+        const A_FOLDER: u32 = 0x0200_0000;
+        let looks = OpenOptions::new().read(true).share_mode(3).custom_flags(A_FOLDER).open(&trial.0.folder).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(looks);
+        });
+        assert_eq!(trial.0.remove(true), Ok(vec![]));
+        assert!(!trial.0.folder.exists());
     }
 
     #[test]
