@@ -1,4 +1,4 @@
-//! Lets programs on this computer control RustyObs, such as those for a Stream Deck. They speak the protocol of
+//! Lets programs on this computer control Umbercast, such as those for a Stream Deck. They speak the protocol of
 //! OBS' WebSocket, version 5. Nobody else can: it only listens to this computer, wants a password, and pages in a
 //! browser are sent away.
 
@@ -15,7 +15,7 @@ use rusty_core::ws::{BINARY, CLOSE, Ear, Heard, PONG, TEXT, base64, frame};
 use rusty_win::web::{random, sha1, sha256};
 use serde_json::{Map, Value, json};
 
-/// Until a program has said who it is, and until RustyObs has done what it was asked for.
+/// Until a program has said who it is, and until Umbercast has done what it was asked for.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How many can be there at once.
 const MOST: usize = 16;
@@ -235,7 +235,7 @@ impl Shared {
             }
             _ => {}
         }
-        let busy = || (code::NOT_READY, "RustyObs is busy.".to_owned());
+        let busy = || (code::NOT_READY, "Umbercast is busy.".to_owned());
         let (answer, got) = channel();
         self.asks.try_send(Ask { kind: kind.to_owned(), data, answer }).map_err(|_| busy())?;
         (self.wake)();

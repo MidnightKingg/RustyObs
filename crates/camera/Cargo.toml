@@ -1,6 +1,6 @@
 [package]
 name = "rusty-camera"
-description = "The virtual camera of RustyObs, as other programs load it"
+description = "The virtual camera of Umbercast, as other programs load it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [lib]
-name = "rustyobs_camera"
+name = "umbercast_camera"
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]

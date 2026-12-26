@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
-pub use rustyobs_camera::NAME;
-use rustyobs_camera::memory::{PLACE, Writer};
-pub use rustyobs_camera::memory::{Reader, fitted};
-use rustyobs_camera::{FILE, ID};
+pub use umbercast_camera::NAME;
+use umbercast_camera::memory::{PLACE, Writer};
+pub use umbercast_camera::memory::{Reader, fitted};
+use umbercast_camera::{FILE, ID};
 use rusty_core::project::Size;
 use windows::Win32::Media::MediaFoundation::CLSID_VideoInputDeviceCategory;
 use windows::core::{GUID, Result};
@@ -68,9 +68,11 @@ pub fn remove() -> Result<()> {
     forget(CLASSES)
 }
 
-/// The same if it is the one in `folder`, which is about to be deleted. Another RustyObs keeps its own.
+/// The same if it is the one in `folder`, which is about to be deleted. Another Umbercast keeps its own.
 pub fn remove_from(folder: &Path) -> Result<()> {
-    if is_told(CLASSES, &folder.join(FILE)) { remove() } else { Ok(()) }
+    let [class, _] = places(CLASSES);
+    let file = get(&format!("{class}\\InprocServer32"), "").map(PathBuf::from);
+    if file.is_some_and(|file| file.parent() == Some(folder)) { remove() } else { Ok(()) }
 }
 
 /// The camera, for as long as it is on.
@@ -90,7 +92,7 @@ impl Drop for Camera {
 impl Camera {
     /// Makes sure that other programs find it, and turns it on. Says whether it is new to them.
     pub fn start(gpu: &Gpu) -> std::result::Result<(Self, bool), String> {
-        let file = library().ok_or_else(|| format!("The virtual camera cannot start: {FILE} is missing beside RustyObs."))?;
+        let file = library().ok_or_else(|| format!("The virtual camera cannot start: {FILE} is missing beside Umbercast."))?;
         let new = !is_told(CLASSES, &file);
         if new {
             tell(CLASSES, &file).map_err(|e| format!("The virtual camera cannot be added to Windows: {}.", say(&e)))?;
@@ -131,7 +133,7 @@ mod tests {
 
     #[test]
     fn windows_learns_of_the_camera_and_forgets_it() {
-        let root = format!("Software\\RustyObs-Test-{}", std::process::id());
+        let root = format!("Software\\Umbercast-Test-{}", std::process::id());
         let (old, new) = (Path::new("C:\\Old\\camera.dll"), Path::new("D:\\A folder\\camera.dll"));
         assert!(!is_told(&root, new));
         tell(&root, old).unwrap();
@@ -155,7 +157,7 @@ mod tests {
         let whole = Turned { rect: Rect::new(0.0, 0.0, 1.0, 1.0), degrees: 0.0 };
         composer.paint(&canvas, (1, 1), std::iter::once((Fill::Color([255, 0, 0]), whole, 1.0))).unwrap();
         composer.convert(&canvas.picture, &picture).unwrap();
-        let place = format!("Local\\RustyObs-Test-{}", std::process::id());
+        let place = format!("Local\\Umbercast-Test-{}", std::process::id());
         let camera = Camera::open(&gpu, &place).unwrap();
         camera.give(picture, size, 30);
         let (mut reader, mut out, begun) = (Reader::new(&place), Vec::new(), Instant::now());
@@ -169,7 +171,7 @@ mod tests {
         assert_eq!(reader.like(), Some((size, 30)));
     }
 
-    /// Another program, which knows nothing of RustyObs, finds the camera in the list of Windows and records it.
+    /// Another program, which knows nothing of Umbercast, finds the camera in the list of Windows and records it.
     #[test]
     #[ignore = "adds the camera to Windows and takes it out again; needs FFmpeg"]
     fn ffmpeg_records_from_the_camera() {

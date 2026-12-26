@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(lab.after(&picture, &mask(Mask::Add, [255, 0, 0]), Some(&half)), [[255, 128, 128, 255], GREY]);
         assert_eq!(lab.after(&picture, &mask(Mask::Subtract, [255, 0, 0]), Some(&half)), [[0, 128, 128, 255], GREY]);
         // One that turns everything around.
-        let file = std::env::temp_dir().join(format!("rustyobs-{}.cube", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-{}.cube", std::process::id()));
         let lines = (0..8).map(|n| format!("{} {} {}\n", 1 - (n & 1), 1 - (n >> 1 & 1), 1 - (n >> 2))).collect::<String>();
         std::fs::write(&file, format!("LUT_3D_SIZE 2\n{lines}")).unwrap();
         let kind = Kind::Lut { file: file.clone(), amount: 1.0 };

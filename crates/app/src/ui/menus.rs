@@ -93,7 +93,7 @@ impl Desk {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of RustyObs", look::RUST).clicked() {
+                if look::icon_toggle(ui, Icon::Heart, "Leave a tip for the maker of Umbercast", look::RUST).clicked() {
                     self.accounts.browse(look::TIP);
                 }
             });
@@ -372,7 +372,7 @@ impl Desk {
                 self.notice(format!("\"{name}\" is a profile of its own now. Its platforms are switched off, and have no servers and no stream keys. The folder for recordings is still yours, and hotkeys that start something were left out."));
                 self.switch(shelf, name);
             }
-            None => self.notice(format!("{} is not a profile of RustyObs.", file.display())),
+            None => self.notice(format!("{} is not a profile of Umbercast.", file.display())),
         }
     }
 

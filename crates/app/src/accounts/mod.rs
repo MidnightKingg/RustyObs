@@ -173,7 +173,7 @@ impl Accounts {
         let read = kept_in(&file);
         let unread = read.is_err();
         let kept = read.unwrap_or_else(|why| {
-            trouble.push(format!("Your logins at the platforms cannot be read now: {why}. They are still there: start RustyObs again."));
+            trouble.push(format!("Your logins at the platforms cannot be read now: {why}. They are still there: start Umbercast again."));
             Some(Kept::default())
         });
         let kept = kept.unwrap_or_else(|| {
@@ -211,7 +211,7 @@ impl Accounts {
         }
         how(&mut kept);
         let text = serde_json::to_string(&*kept).map_err(|e| e.to_string())?;
-        let sealed = secret::seal(&text).ok_or("Windows could not encrypt your login, so it is only known until RustyObs is closed.")?;
+        let sealed = secret::seal(&text).ok_or("Windows could not encrypt your login, so it is only known until Umbercast is closed.")?;
         // Of a new user there is no folder yet.
         let folder = self.file.parent().map_or(Ok(()), std::fs::create_dir_all);
         folder.and_then(|()| write_whole(&self.file, sealed.as_bytes())).map_err(|e| format!("Your login could not be saved: {e}"))
@@ -231,10 +231,10 @@ impl Accounts {
         self.account(platform).filter(|a| !a.lapsed).map(|a| a.user)
     }
 
-    /// Those of the user. For Twitch, whoever builds RustyObs can give it an ID that serves all.
+    /// Those of the user. For Twitch, whoever builds Umbercast can give it an ID that serves all.
     pub fn ids(&self, platform: Platform) -> Ids {
         let own = self.kept.lock().unwrap().ids.get(&platform).cloned().unwrap_or_default();
-        match option_env!("RUSTYOBS_TWITCH_ID") {
+        match option_env!("UMBERCAST_TWITCH_ID") {
             Some(id) if platform == Platform::Twitch && own.id.is_empty() => Ids { id: id.into(), ..own },
             _ => own,
         }
@@ -351,7 +351,7 @@ impl Accounts {
             Err(Trouble::Refused(400 | 401, _)) => account.lapsed = true,
             Err(e) => return Err(e.clone()),
         }
-        // Not saved, it is still good until RustyObs is closed. Logged out meanwhile, it stays so.
+        // Not saved, it is still good until Umbercast is closed. Logged out meanwhile, it stays so.
         _ = self.change(|kept| if let Some(old) = kept.accounts.get_mut(&platform).filter(|old| old.access == access) { *old = account.clone() });
         given.map(|_| account).map_err(|_| Trouble::LoggedOut(platform))
     }
@@ -446,7 +446,7 @@ fn tokens(answer: &Answer) -> Result<(String, Option<String>), Trouble> {
 }
 
 fn strange() -> Trouble {
-    Trouble::Unreachable("the platform gave an answer that RustyObs does not understand".into())
+    Trouble::Unreachable("the platform gave an answer that Umbercast does not understand".into())
 }
 
 /// A text that has to be there.

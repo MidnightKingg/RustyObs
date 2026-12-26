@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn they_are_listed_by_the_alphabet() {
-        let home = std::env::temp_dir().join(format!("rustyobs-library-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-library-{}", std::process::id()));
         assert_eq!(Shelf::Scenes.names(&home, FIRST), [FIRST]);
         fs::create_dir_all(Shelf::Scenes.folder(&home)).unwrap();
         for name in ["zebra", "Apple 1.5", "Untitled.damaged 2026-01-01 10-00-00"] {

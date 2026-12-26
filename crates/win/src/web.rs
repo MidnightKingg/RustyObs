@@ -103,7 +103,7 @@ fn session() -> Result<&'static Handle> {
     if let Some(session) = SESSION.get() {
         return Ok(session);
     }
-    let agent = HSTRING::from(concat!("RustyObs/", env!("CARGO_PKG_VERSION")));
+    let agent = HSTRING::from(concat!("Umbercast/", env!("CARGO_PKG_VERSION")));
     let made = unsafe {
         let made = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(made.0, 10_000, 10_000, 20_000, 20_000)?;
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!((answer.status, answer.text.as_str()), (401, "Nö, hey!"));
         let asked = asked.join().unwrap();
         assert!(asked.starts_with("POST /a?b=c HTTP/1.1\r\n") && asked.ends_with("\r\n\r\nname=a%20b%26c&ö="), "{asked}");
-        assert!(asked.contains("\r\nAuthorization: Bearer xEvil: 1\r\n") && asked.contains("\r\nUser-Agent: RustyObs/") && asked.contains("\r\nContent-Type: application/x-www-form-urlencoded\r\n"), "{asked}");
+        assert!(asked.contains("\r\nAuthorization: Bearer xEvil: 1\r\n") && asked.contains("\r\nUser-Agent: Umbercast/") && asked.contains("\r\nContent-Type: application/x-www-form-urlencoded\r\n"), "{asked}");
         // Not followed: the token would go along.
         let (port, _) = server(|_, c| c.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n").unwrap());
         assert_eq!(ask(&Request::get(format!("http://127.0.0.1:{port}"))).unwrap().status, 302);

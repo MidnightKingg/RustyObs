@@ -1,4 +1,4 @@
-# Working on RustyObs
+# Working on Umbercast
 
 Bug reports, ideas and code are welcome. For something large, open an issue first, so that nobody works for nothing.
 
@@ -22,7 +22,7 @@ What matters here:
 - **Everything unsafe is in `crates/win` and `crates/camera`.** The other crates do without.
 - **Keys and log-ins** are never written to a log, an error message or a test. Tests stream to this computer only.
 - **Small changes** are read sooner than large ones, and a test that fails without your change says more than a long text.
-- What users notice goes into [CHANGELOG.md](CHANGELOG.md): RustyObs shows it to them when it offers the new version.
+- What users notice goes into [CHANGELOG.md](CHANGELOG.md): Umbercast shows it to them when it offers the new version.
 - If you add a dependency, run `py tools/third-party.py`: it collects the licences.
 
 What you send is published under the [GNU General Public License, version 3](LICENSE).

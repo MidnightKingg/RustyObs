@@ -116,7 +116,7 @@ pub fn fit(from: &[u8], size: Size, to: Size) -> Vec<u8> {
     out
 }
 
-/// Programs take a picture for BT.709, as RustyObs makes it, only if it is Full HD. All others are BT.601 to them:
+/// Programs take a picture for BT.709, as Umbercast makes it, only if it is Full HD. All others are BT.601 to them:
 /// this turns the first into the second, which has other shares of red, green and blue.
 pub fn recolor(size: Size, picture: &mut [u8]) {
     let wide = size.0 as usize;
@@ -139,7 +139,7 @@ pub fn recolor(size: Size, picture: &mut [u8]) {
     }
 }
 
-/// What is seen while RustyObs shows nothing: a circle with a line through it.
+/// What is seen while Umbercast shows nothing: a circle with a line through it.
 pub fn sign(size: Size) -> Vec<u8> {
     let mut out = black(size);
     let (w, h) = (size.0 as f32, size.1 as f32);

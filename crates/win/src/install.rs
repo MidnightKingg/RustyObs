@@ -7,8 +7,8 @@ use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDef
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_UserProgramFiles, IShellLinkW, KF_FLAG_CREATE, SHGetKnownFolderPath, ShellLink};
 use windows::core::{GUID, HSTRING, Interface, Result};
 
-/// The entry of RustyObs among the programs of this user, in the registry.
-pub const ENTRY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustyObs";
+/// The entry of Umbercast among the programs of this user, in the registry.
+pub const ENTRY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Umbercast";
 
 fn known(id: &GUID) -> Result<PathBuf> {
     unsafe {

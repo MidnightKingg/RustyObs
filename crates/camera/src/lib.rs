@@ -1,7 +1,7 @@
-//! The virtual camera of RustyObs. Other programs, such as those for video calls, load this library to see what
-//! RustyObs draws: it runs in them, so nothing here may panic, wait for long or trust what it is given.
+//! The virtual camera of Umbercast. Other programs, such as those for video calls, load this library to see what
+//! Umbercast draws: it runs in them, so nothing here may panic, wait for long or trust what it is given.
 //!
-//! RustyObs itself uses `memory`, in which the pictures go from one program to the other.
+//! Umbercast itself uses `memory`, in which the pictures go from one program to the other.
 #![cfg(windows)]
 // The linker would like the two functions below to be private, which is only for those who link to them.
 #![allow(linker_messages)]
@@ -17,9 +17,9 @@ use windows::core::{GUID, HRESULT, Interface};
 
 /// The number that Windows knows the camera by.
 pub const ID: GUID = GUID::from_u128(0x7d2c8f4a_61b3_4e0e_9a57_c3f08e2d416b);
-pub const NAME: &str = "RustyObs Virtual Camera";
+pub const NAME: &str = "Umbercast Virtual Camera";
 /// The library, which is beside the program.
-pub const FILE: &str = "rustyobs_camera.dll";
+pub const FILE: &str = "umbercast_camera.dll";
 
 /// Windows asks for the maker of the camera here.
 ///

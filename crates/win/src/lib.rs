@@ -1,4 +1,4 @@
-//! What RustyObs needs of Windows. Everything unsafe is in this crate.
+//! What Umbercast needs of Windows. Everything unsafe is in this crate.
 #![cfg(windows)]
 
 pub mod aac;

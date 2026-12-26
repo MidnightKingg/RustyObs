@@ -96,7 +96,7 @@ fn key(name: &str) -> Option<u16> {
     }
 }
 
-/// The keys that OBS has for one hotkey. Nothing for those that RustyObs does not know.
+/// The keys that OBS has for one hotkey. Nothing for those that Umbercast does not know.
 pub fn combos(bindings: &Value) -> Vec<Option<Combo>> {
     let held = |of: &Value, name: &str| of[name].as_bool().unwrap_or(false);
     let combo = |of: &Value| Some(Combo { key: key(of["key"].as_str()?)?, held: Held { ctrl: held(of, "control"), alt: held(of, "alt"), shift: held(of, "shift"), win: held(of, "command") } });
@@ -109,8 +109,8 @@ pub fn acts(name: &str, id: Id) -> Vec<Act> {
         "OBSBasic.StartStreaming" => Act::StartStream,
         "OBSBasic.StopStreaming" => Act::StopStream,
         // OBS has none of these two.
-        "RustyObs.AddStreamDelay" => Act::AddDelay,
-        "RustyObs.BackToLive" => Act::DropDelay,
+        "Umbercast.AddStreamDelay" => Act::AddDelay,
+        "Umbercast.BackToLive" => Act::DropDelay,
         "OBSBasic.StartRecording" => Act::StartRecording,
         "OBSBasic.StopRecording" => Act::StopRecording,
         "OBSBasic.PauseRecording" => Act::Pause,

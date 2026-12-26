@@ -89,8 +89,8 @@ pub(super) struct Serving {
 const HOTKEYS: [&str; 22] = [
     "OBSBasic.StartStreaming",
     "OBSBasic.StopStreaming",
-    "RustyObs.AddStreamDelay",
-    "RustyObs.BackToLive",
+    "Umbercast.AddStreamDelay",
+    "Umbercast.BackToLive",
     "OBSBasic.StartRecording",
     "OBSBasic.StopRecording",
     "OBSBasic.PauseRecording",
@@ -323,7 +323,7 @@ fn input_name(input: &Input) -> Value {
     json!({ "inputName": input.name, "inputUuid": uuid(input.id) })
 }
 
-/// A layer that shows a scene shows that, not the source which RustyObs has for it.
+/// A layer that shows a scene shows that, not the source which Umbercast has for it.
 fn source_of(project: &Project, layer: &Layer) -> Value {
     let input = project.input(layer.input);
     let scene = input.and_then(|i| if let Source::Scene { scene } = i.source { project.scenes.iter().find(|s| s.id == scene) } else { None });
@@ -741,7 +741,7 @@ impl Desk {
             Act::StartCamera => self.camera_on(),
             _ => true,
         };
-        done.then_some(()).ok_or_else(|| wrong(code::FAILED, "This cannot be started now. The window of RustyObs says why."))
+        done.then_some(()).ok_or_else(|| wrong(code::FAILED, "This cannot be started now. The window of Umbercast says why."))
     }
 
     fn answer(&mut self, request: &str, data: &Value) -> Answer {
@@ -750,7 +750,7 @@ impl Desk {
         let busy = "Not while something is streamed or recorded.";
         match request {
             "GetVersion" => say(with(
-                json!({ "availableRequests": REQUESTS.as_slice(), "supportedImageFormats": ["png", "jpg", "jpeg"], "platform": "windows", "platformDescription": concat!("RustyObs ", env!("CARGO_PKG_VERSION"), " on Windows") }),
+                json!({ "availableRequests": REQUESTS.as_slice(), "supportedImageFormats": ["png", "jpg", "jpeg"], "platform": "windows", "platformDescription": concat!("Umbercast ", env!("CARGO_PKG_VERSION"), " on Windows") }),
                 json!({ "obsVersion": VERSION.0, "obsWebSocketVersion": VERSION.1, "rpcVersion": 1 }),
             )),
             "GetStats" => {
@@ -1101,7 +1101,7 @@ impl Desk {
             "PauseRecord" => done(self.ask_act(Act::Pause, code::PAUSED, "It is paused already.")),
             "ResumeRecord" => done(self.ask_act(Act::Unpause, code::NOT_PAUSED, "It is not paused.")),
             "SplitRecordFile" => done(self.ask_act(Act::SplitFile, code::PAUSED, "It is paused.")),
-            // RustyObs numbers them: they have no names of their own.
+            // Umbercast numbers them: they have no names of their own.
             "CreateRecordChapter" => done(self.ask_act(Act::AddChapter, code::FAILED, "This kind of file has no chapters, or it is paused.")),
             "GetReplayBufferStatus" => say(json!({ "outputActive": replay })),
             "ToggleReplayBuffer" | "StartReplayBuffer" if !self.settings.replay.on => Err(wrong(code::STATE, "The replay buffer is not enabled in the settings.")),
@@ -1137,7 +1137,7 @@ impl Desk {
         let count = self.remote.server.as_ref().map(Server::count);
         let good = serving.password.trim().len() >= 6;
         let escape = modal(ui, "WebSocket Server Settings", 480.0, |ui| {
-            ui.label(quiet("Lets programs on this computer control RustyObs, such as those for a Stream Deck. They speak the same language as with OBS. Nobody else in your network can reach it, and it never gives away stream keys."));
+            ui.label(quiet("Lets programs on this computer control Umbercast, such as those for a Stream Deck. They speak the same language as with OBS. Nobody else in your network can reach it, and it never gives away stream keys."));
             ui.add_space(6.0);
             ui.checkbox(&mut serving.on, "Enable WebSocket server");
             field(ui, "Server Port", |ui| ui.add(DragValue::new(&mut serving.port).range(1024..=65535).speed(1.0)));
@@ -1195,7 +1195,7 @@ impl Desk {
 }
 
 fn unknown(request: &str) -> Wrong {
-    wrong(code::UNKNOWN, format!("RustyObs does not do {request}."))
+    wrong(code::UNKNOWN, format!("Umbercast does not do {request}."))
 }
 
 /// One that nobody guesses, and that can be typed.

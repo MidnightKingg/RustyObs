@@ -1,4 +1,4 @@
-//! What is in front of the window: questions, adding a source, its place in numbers, and what RustyObs is.
+//! What is in front of the window: questions, adding a source, its place in numbers, and what Umbercast is.
 
 use egui::{Button, CornerRadius, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use rusty_core::geometry::Rect as Room;
@@ -51,7 +51,7 @@ pub(super) struct Dialogs {
     pub page_docks: Option<Vec<PageDock>>,
     /// What the virtual camera shows.
     pub camera: bool,
-    /// The server for programs that control RustyObs.
+    /// The server for programs that control Umbercast.
     pub remote: Option<super::remote::Serving>,
     pub timers: bool,
     pub switcher: bool,
@@ -198,7 +198,7 @@ impl Desk {
         self.show_told(ui);
         self.show_arrival(ui);
         self.show_update(ui);
-        if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
+        if self.dialogs.about && modal(ui, "About Umbercast", 420.0, |ui| self.about(ui)) {
             self.dialogs.about = false;
         }
     }
@@ -271,7 +271,7 @@ impl Desk {
             (self.replay.is_some(), "The replay buffer ends, and what was not saved of it is lost."),
         ].iter().filter(|(on, _)| *on).map(|(_, text)| *text).collect();
         let (title, text, names) = match sure {
-            Sure::Close => ("Exit RustyObs?", running.as_str(), ["Stop and Exit", "Keep Going"]),
+            Sure::Close => ("Exit Umbercast?", running.as_str(), ["Stop and Exit", "Keep Going"]),
             Sure::StartStream => ("Start Streaming?", "Your viewers will see and hear what is in the program from now on.", ["Start Streaming", "Cancel"]),
             Sure::StopStream => ("Stop Streaming?", "The stream ends on all platforms.", ["Stop Streaming", "Keep Going"]),
             Sure::StopRecording => ("Stop Recording?", "What was recorded up to now is saved.", ["Stop Recording", "Keep Going"]),
@@ -301,9 +301,9 @@ impl Desk {
     fn about(&mut self, ui: &mut Ui) {
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-            look::mark(ui.painter(), rect, tone().panel);
+            look::mark(ui.painter(), rect);
             ui.vertical(|ui| {
-                ui.label(format!("RustyObs {}", env!("CARGO_PKG_VERSION")));
+                ui.label(format!("Umbercast {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Free software under the GNU General Public License, version 3. It comes with no warranty.");
                 ui.label("It is not connected to OBS Studio or the OBS Project.");
                 ui.horizontal(|ui| {

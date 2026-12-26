@@ -165,7 +165,7 @@ pub struct Desk {
     focused: bool,
     /// When the buttons for the stream, the recording, the replay buffer, the camera and the delay were pressed last.
     pressed: [Option<Instant>; 5],
-    /// RustyObs is the program that the user works with, as far as the window knows.
+    /// Umbercast is the program that the user works with, as far as the window knows.
     pub in_front: bool,
     /// Keys are for a text now, or for a hotkey that is chosen.
     typing: bool,
@@ -182,7 +182,7 @@ pub struct Desk {
     /// Whether the setup can replace this program, and how it is started. Tests start none.
     installed: fn() -> bool,
     start_update: fn(PathBuf) -> std::io::Result<()>,
-    /// For the programs that control RustyObs.
+    /// For the programs that control Umbercast.
     remote: remote::Remote,
     wake: Option<crate::remote::Wake>,
     /// The timers of the stream and of the recording.
@@ -228,7 +228,7 @@ impl Desk {
         devices.backend();
         let accounts = Accounts::open(home.join("accounts.dat"), web, &mut notices);
         if log.crashed_before() {
-            notices.push("RustyObs crashed the last time. What is known about it is in the menu Help, Crash Reports.".into());
+            notices.push("Umbercast crashed the last time. What is known about it is in the menu Help, Crash Reports.".into());
         }
         notices.iter().for_each(|text| log.say(text));
         let mut this = Self {
@@ -659,7 +659,7 @@ impl Desk {
     }
 
     fn ask(&mut self, purpose: Purpose) {
-        const JSON: (&str, &str) = ("RustyObs", "*.json");
+        const JSON: (&str, &str) = ("Umbercast", "*.json");
         let what = match &purpose {
             Purpose::Folder | Purpose::FolderOf(_) | Purpose::Obs => ask::What::Folder,
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),

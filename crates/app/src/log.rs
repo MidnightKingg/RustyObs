@@ -1,4 +1,4 @@
-//! What RustyObs did, in a file for each time that it ran, and what happened when it crashed. Nothing of it leaves the
+//! What Umbercast did, in a file for each time that it ran, and what happened when it crashed. Nothing of it leaves the
 //! computer by itself, and no stream key, log-in or address of a page is in it: people show these files to others.
 
 use std::fs::{self, File, OpenOptions};
@@ -69,7 +69,7 @@ impl Log {
         files(&self.crashes).pop()
     }
 
-    /// Whether RustyObs crashed the last time: after that log had begun, and so it is called later.
+    /// Whether Umbercast crashed the last time: after that log had begun, and so it is called later.
     pub fn crashed_before(&self) -> bool {
         let (crash, before) = (self.last_crash(), self.before());
         crash.is_some_and(|crash| before.is_some_and(|before| crash.file_name() >= before.file_name()))
@@ -91,7 +91,7 @@ impl Log {
     fn crashed(&self, what: &str, place: &str, from: &[String]) {
         let hidden = |text: &str| clean(text).unwrap_or_else(|| "left out, as a secret may be in it".into());
         let (now, long) = (clock::today(), self.begun.elapsed().as_secs());
-        let head = format!("RustyObs {} crashed: {now}, after {long} seconds\n\nWhat: {}\nWhere: {}\n", env!("CARGO_PKG_VERSION"), hidden(what), hidden(place));
+        let head = format!("Umbercast {} crashed: {now}, after {long} seconds\n\nWhat: {}\nWhere: {}\n", env!("CARGO_PKG_VERSION"), hidden(what), hidden(place));
         let text = format!("{head}Called from:\n    {}\n\nThe log up to then:\n{}", from.join("\n    "), end_of(&self.file, 20_000));
         // The first one says it: what comes after it in the same second comes from it.
         _ = OpenOptions::new().create_new(true).write(true).open(self.crashes.join(now + ".txt")).and_then(|mut file| file.write_all(text.as_bytes()));
@@ -132,7 +132,7 @@ mod tests {
 
     impl Home {
         fn new(name: &str) -> Self {
-            let home = std::env::temp_dir().join(format!("rustyobs-log-{name}-{}", std::process::id()));
+            let home = std::env::temp_dir().join(format!("umbercast-log-{name}-{}", std::process::id()));
             _ = fs::remove_dir_all(&home);
             Self(home)
         }
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn a_crash_leaves_a_report() {
-        const HOW: &str = "RUSTYOBS_TEST_CRASH";
+        const HOW: &str = "UMBERCAST_TEST_CRASH";
         fn deeper(n: u64) -> u64 {
             std::hint::black_box([n; 100])[7] + if n == u64::MAX { 0 } else { deeper(n + 1) }
         }
@@ -225,6 +225,6 @@ mod tests {
             report
         };
         assert!(run("panic", "What: refused •••\n").contains("Where: crates\\app\\src\\log.rs:"));
-        assert!(run("stack", "What: a stack is full\n").contains("Where: rustyobs-"));
+        assert!(run("stack", "What: a stack is full\n").contains("Where: umbercast-"));
     }
 }

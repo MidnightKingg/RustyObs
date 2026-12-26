@@ -1,4 +1,4 @@
-//! Whether there is a newer RustyObs, and how it gets here: from the releases of the project at GitHub, and from
+//! Whether there is a newer Umbercast, and how it gets here: from the releases of the project at GitHub, and from
 //! nowhere else. Nothing is told about the user or the computer.
 
 use std::path::PathBuf;
@@ -92,7 +92,7 @@ pub fn newest(web: &dyn Web) -> Result<Option<Release>, String> {
     let name = |one: &Value| text(one, "tag_name").trim_start_matches('v').to_owned();
     let news = newer.iter().map(|(_, one)| (name(one), text(one, "body").chars().take(5000).collect())).collect();
     let (tag, version) = (text(said, "tag_name"), name(said));
-    let (name, own) = (format!("RustyObs-{version}-Setup.exe"), format!("{PROJECT}/releases/download/"));
+    let (name, own) = (format!("Umbercast-{version}-Setup.exe"), format!("{PROJECT}/releases/download/"));
     let setup = said["assets"].as_array().into_iter().flatten().find(|file| text(file, "name") == name).and_then(|file| {
         let (from, size, sum) = (text(file, "browser_download_url"), file["size"].as_u64()? as usize, text(file, "digest").strip_prefix("sha256:")?.to_lowercase());
         // Only from the project itself, and only if it can be checked.
@@ -109,7 +109,7 @@ pub fn installed() -> bool {
 
 /// Where the setup of the next version waits.
 fn waits() -> PathBuf {
-    std::env::temp_dir().join("RustyObs-Update.exe")
+    std::env::temp_dir().join("Umbercast-Update.exe")
 }
 
 /// The one that brought this version is not needed any more.
@@ -153,14 +153,14 @@ pub mod tests {
     /// What GitHub says about a version whose setup is `bytes`.
     pub fn release(version: &str, bytes: &[u8]) -> Value {
         let sum: String = sha256(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        let name = format!("RustyObs-{version}-Setup.exe");
+        let name = format!("Umbercast-{version}-Setup.exe");
         json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": false, "body": NOTES, "assets": [
-            { "name": "notes.txt", "size": 1, "digest": "sha256:00", "browser_download_url": "https://github.com/MidnightKingg/RustyObs/releases/download/x/notes.txt" },
-            { "browser_download_url": format!("https://github.com/MidnightKingg/RustyObs/releases/download/v{version}/{name}"), "name": name, "size": bytes.len(), "digest": format!("sha256:{sum}") },
+            { "name": "notes.txt", "size": 1, "digest": "sha256:00", "browser_download_url": "https://github.com/MidnightKingg/Umbercast/releases/download/x/notes.txt" },
+            { "browser_download_url": format!("https://github.com/MidnightKingg/Umbercast/releases/download/v{version}/{name}"), "name": name, "size": bytes.len(), "digest": format!("sha256:{sum}") },
         ] })
     }
 
-    pub const FROM: &str = "GET https://api.github.com/repos/MidnightKingg/RustyObs/releases?per_page=30";
+    pub const FROM: &str = "GET https://api.github.com/repos/MidnightKingg/Umbercast/releases?per_page=30";
 
     fn told(what: Value) -> Result<Option<Release>, String> {
         let web = Pretend::default();
@@ -183,7 +183,7 @@ pub mod tests {
             if number(new) > number(MINE) {
                 let found = told(json!([release(new, b"setup")])).unwrap().unwrap();
                 assert_eq!((found.version.as_str(), found.fits()), (new, true));
-                assert_eq!(found.page, format!("https://github.com/MidnightKingg/RustyObs/releases/tag/v{new}"));
+                assert_eq!(found.page, format!("https://github.com/MidnightKingg/Umbercast/releases/tag/v{new}"));
             }
         }
         assert!(number("1.10.0") > number("1.9.9"));
@@ -222,11 +222,11 @@ pub mod tests {
             told(json!([said])).unwrap().unwrap().fits()
         };
         assert!(change("size", 5.into()));
-        assert!(!change("browser_download_url", "https://example.com/RustyObs-99.0.0-Setup.exe".into()));
-        assert!(!change("browser_download_url", "https://github.com/MidnightKingg/RustyObs.example.com/setup.exe".into()));
+        assert!(!change("browser_download_url", "https://example.com/Umbercast-99.0.0-Setup.exe".into()));
+        assert!(!change("browser_download_url", "https://github.com/MidnightKingg/Umbercast.example.com/setup.exe".into()));
         assert!(!change("digest", Value::Null));
         assert!(!change("size", (MOST + 1).into()));
-        assert!(!change("name", "RustyObs-99.0.0-Setup.zip".into()));
+        assert!(!change("name", "Umbercast-99.0.0-Setup.zip".into()));
     }
 
     #[test]

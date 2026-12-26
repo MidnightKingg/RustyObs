@@ -1,4 +1,4 @@
-//! Draws RustyObs' own window: triangles with pictures on them, as its interface library makes them.
+//! Draws Umbercast's own window: triangles with pictures on them, as its interface library makes them.
 
 use rusty_core::project::Size;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};

@@ -134,5 +134,5 @@ impl Pane {
 
 /// What is said where nothing can be drawn.
 pub fn no_card(e: &rusty_win::Error) -> String {
-    format!("RustyObs needs a graphics card with Direct3D 11: {}", say(e))
+    format!("Umbercast needs a graphics card with Direct3D 11: {}", say(e))
 }

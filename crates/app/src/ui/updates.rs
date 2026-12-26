@@ -1,4 +1,4 @@
-//! Tells of a newer RustyObs, and brings it here.
+//! Tells of a newer Umbercast, and brings it here.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ impl Desk {
         self.dialogs.update = match at {
             Update::Looks(found) => match found.try_recv() {
                 Ok(Ok(Some(new))) => Some(Update::There(new, None)),
-                Ok(Ok(None)) => Some(Update::Says(concat!("RustyObs ", env!("CARGO_PKG_VERSION"), " is the newest version.").into())),
+                Ok(Ok(None)) => Some(Update::Says(concat!("Umbercast ", env!("CARGO_PKG_VERSION"), " is the newest version.").into())),
                 Ok(Err(why)) => Some(Update::Says(why)),
                 Err(TryRecvError::Disconnected) => None,
                 Err(TryRecvError::Empty) => {
@@ -92,8 +92,8 @@ impl Desk {
                 Err(TryRecvError::Empty) => {
                     ui.request_repaint_after(Duration::from_millis(100));
                     let mut left = false;
-                    left |= modal(ui, "Updating RustyObs", 380.0, |ui| {
-                        ui.label(format!("Fetching version {}. RustyObs closes and opens again when it is here.", new.version));
+                    left |= modal(ui, "Updating Umbercast", 380.0, |ui| {
+                        ui.label(format!("Fetching version {}. Umbercast closes and opens again when it is here.", new.version));
                         ui.add_space(4.0);
                         ui.add(egui::ProgressBar::new(got.load(Ordering::Relaxed) as f32 / 100.0).show_percentage());
                         left = answers(ui, true, &["Cancel"]).is_some();
@@ -108,8 +108,8 @@ impl Desk {
     fn offer(&mut self, ui: &mut Ui, new: Release, wrong: Option<String>) -> Option<Update> {
         let here = new.fits() && (self.installed)();
         let mut answer = None;
-        let left = modal(ui, "A New Version of RustyObs", 460.0, |ui| {
-            ui.label(format!("RustyObs {} is ready for you. You have {}.", new.version, env!("CARGO_PKG_VERSION")));
+        let left = modal(ui, "A New Version of Umbercast", 460.0, |ui| {
+            ui.label(format!("Umbercast {} is ready for you. You have {}.", new.version, env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
             super::settings::heading(ui, "What's New");
             egui::Frame::NONE.fill(crate::look::tone().sunk).corner_radius(4).inner_margin(10).show(ui, |ui| {
@@ -122,7 +122,7 @@ impl Desk {
             });
             ui.add_space(4.0);
             if !here {
-                ui.label(quiet("This RustyObs was not installed by its setup, so you get the new one from its page."));
+                ui.label(quiet("This Umbercast was not installed by its setup, so you get the new one from its page."));
             }
             if let Some(why) = &wrong {
                 ui.colored_label(crate::look::tone().warn, why);

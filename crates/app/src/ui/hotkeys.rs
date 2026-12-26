@@ -1,4 +1,4 @@
-//! The page of the settings on which keys are chosen for what RustyObs can do.
+//! The page of the settings on which keys are chosen for what Umbercast can do.
 
 use egui::{Button, Event, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::keys::{Act, Combo, Held, Hotkey, clash};

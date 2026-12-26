@@ -481,7 +481,7 @@ impl Timer {
     }
 }
 
-/// The server for programs that control RustyObs, such as those for a Stream Deck.
+/// The server for programs that control Umbercast, such as those for a Stream Deck.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Remote {
@@ -516,7 +516,7 @@ pub enum When {
     Always,
     /// Another program is in front.
     Behind,
-    /// RustyObs is in front.
+    /// Umbercast is in front.
     InFront,
 }
 
@@ -666,7 +666,7 @@ impl Prefs {
 
 impl Default for Settings {
     fn default() -> Self {
-        let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
+        let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("Umbercast");
         Self {
             fps: 60,
             height: 0,
@@ -881,15 +881,26 @@ pub const LEAST_DELAY: u32 = 5;
 
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {
-    let own = std::env::var_os("RUSTYOBS_HOME").map(PathBuf::from);
-    own.or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("RustyObs"))).unwrap_or_else(|| PathBuf::from("."))
+    let own = std::env::var_os("UMBERCAST_HOME").map(PathBuf::from);
+    own.or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Umbercast"))).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Takes over what was kept until version 1.0.0, when the program had another name. If it is stopped in the middle, it
+/// goes on the next time.
+pub fn take_over(home: &Path) -> Result<(), String> {
+    for (from, to) in [(home.with_file_name("RustyObs"), home.to_owned()), (home.join("rustyobs.json"), prefs_file(home))] {
+        if from.exists() && !to.exists() {
+            fs::rename(&from, &to).map_err(|e| format!("{} cannot become {}: {e}\n\nClose the version before this one, then try again. Nothing is lost.", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads a file with `parse`. One that cannot be understood is kept under another name, and `trouble`
 /// says so. One that is there but cannot be read, as while it is backed up, is an error: the next save
 /// would write over it.
 fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<String>) -> Result<Option<T>, String> {
-    let cannot = |what: &str, e: std::io::Error| format!("{} cannot be {what}: {e}\n\nRustyObs does not start without it, so that nothing in it is lost.", file.display());
+    let cannot = |what: &str, e: std::io::Error| format!("{} cannot be {what}: {e}\n\nUmbercast does not start without it, so that nothing in it is lost.", file.display());
     let until = Instant::now() + PATIENCE;
     let bytes = loop {
         match fs::read(file) {
@@ -903,7 +914,7 @@ fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<St
     if parsed.is_none() {
         let kept = file.with_extension(format!("damaged {}.json", clock::today()));
         fs::rename(file, &kept).map_err(|e| cannot("kept under another name, though it is damaged", e))?;
-        trouble.push(format!("{} was damaged. It is kept as {}, and RustyObs starts with a new one.", file.display(), kept.display()));
+        trouble.push(format!("{} was damaged. It is kept as {}, and Umbercast starts with a new one.", file.display(), kept.display()));
     }
     Ok(parsed)
 }
@@ -917,7 +928,7 @@ pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Prefs, Project, S
 }
 
 fn prefs_file(home: &Path) -> PathBuf {
-    home.join("rustyobs.json")
+    home.join("umbercast.json")
 }
 
 /// What a new scene collection has.
@@ -1056,7 +1067,7 @@ mod tests {
 
     #[test]
     fn what_is_saved_is_loaded_and_holds_no_key() {
-        let home = std::env::temp_dir().join(format!("rustyobs-settings-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-settings-{}", std::process::id()));
         let mut settings = Settings::default();
         settings.add_destination(Platform::Kick);
         settings.destinations[0].sealed = secret::seal("sk_secret").unwrap();
@@ -1166,8 +1177,35 @@ mod tests {
     }
 
     #[test]
+    fn what_was_kept_under_the_first_name_is_taken_over_once() {
+        let all = std::env::temp_dir().join(format!("umbercast-take-over-{}", std::process::id()));
+        let (old, home) = (all.join("RustyObs"), all.join("Umbercast"));
+        fs::create_dir_all(&all).unwrap();
+        assert_eq!((take_over(&home), home.exists()), (Ok(()), false), "a new user has nothing");
+
+        let prefs = Prefs { profile: "Fast".into(), collection: "Show".into(), ..Prefs::default() };
+        let (project, settings) = (Project::new((1280, 720)), Settings { fps: 30, ..Settings::default() });
+        Saver::new(old.clone()).save(&prefs, &project, &settings);
+        fs::rename(prefs_file(&old), old.join("rustyobs.json")).unwrap();
+        // It is open.
+        let held = fs::File::open(old.join("rustyobs.json")).unwrap();
+        assert!(take_over(&home).is_err() && !home.exists());
+        drop(held);
+        assert_eq!(take_over(&home), Ok(()));
+        assert_eq!(load(&home, &mut Vec::new()).unwrap(), (prefs, project, settings));
+        assert!(!old.exists() && !home.join("rustyobs.json").exists());
+
+        // What is there already stays.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("rustyobs.json"), "{}").unwrap();
+        assert_eq!(take_over(&home), Ok(()));
+        assert!(old.join("rustyobs.json").exists() && load(&home, &mut Vec::new()).unwrap().0.profile == "Fast");
+        fs::remove_dir_all(all).unwrap();
+    }
+
+    #[test]
     fn what_cannot_be_saved_is_said_though_the_rest_is() {
-        let home = std::env::temp_dir().join(format!("rustyobs-unsaved-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-unsaved-{}", std::process::id()));
         let saver = Saver::new(home.clone());
         // Where a file should be, there is a folder.
         fs::create_dir_all(home.join("a.json")).unwrap();

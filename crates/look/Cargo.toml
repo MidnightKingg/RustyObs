@@ -1,6 +1,6 @@
 [package]
 name = "rusty-look"
-description = "How RustyObs looks, and the windows it is drawn in"
+description = "How Umbercast looks, and the windows it is drawn in"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

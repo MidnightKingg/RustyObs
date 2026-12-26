@@ -1,7 +1,7 @@
-# How RustyObs is made
+# How Umbercast is made
 
-A streaming and recording studio for Windows, written from scratch in Rust. It has the layout and the ideas of
-OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it.
+A streaming and recording studio for Windows, written from scratch in Rust: scenes, sources, a mixer, outputs, docks.
+It shares no code with other studios.
 
 ## Rules
 
@@ -15,7 +15,7 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
   to the disk with each key picture.
 - **One platform's trouble stays its own.** Each has its connection, its queue and its threads.
 - **Secrets are sealed.** Keys, log-ins and page addresses are encrypted by Windows for the user's account before
-  they reach a file, are never logged, and are never given to FFmpeg: what it encodes comes back to RustyObs, which
+  they reach a file, are never logged, and are never given to FFmpeg: what it encodes comes back to Umbercast, which
   sends it, or goes through a door on this computer that only opens once.
 - **What comes from outside is only read.** Overlay packs, collections, chat lines and videos can be broken or
   hostile. Scripts are not run, nothing on another computer is opened, and every length is checked.
@@ -27,10 +27,10 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 |---|---|---|
 | `crates/core` | The project (inputs, scenes, layers, undo), geometry, mixing and sound filters, the lists of codecs, MP4, MKV, FLV, RTMP, reading of OBS files, the remote protocol | no |
 | `crates/win` | Direct3D 11, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes |
-| `crates/camera` | The virtual camera: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes |
-| `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | yes |
+| `crates/camera` | The virtual camera: a DirectShow filter that other programs load, and the memory it shares with Umbercast | yes |
+| `crates/look` | How Umbercast looks: colours, letters, icons, a few controls, and the windows they are drawn in | yes |
 | `crates/app` | The studio that ties them together, the platforms, and the window | yes |
-| `crates/setup` | Installs RustyObs for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
+| `crates/setup` | Installs Umbercast for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
 
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.
@@ -53,8 +53,8 @@ not drawn.
 
 ## Look
 
-The layout, the names and the places of things are those of OBS Studio, so that nobody has to look for them. The name,
-the logo, the icons and the colours are RustyObs' own. Four themes are in `crates/look`: Dark, Black, Light, and
+The layout, the names and the places of things are the usual ones, so that nobody has to look for them. The name, the
+logo, the icons and the colours are Umbercast's own. Four themes are in `crates/look`: Dark, Black, Light, and
 Enamel, the green-grey paint of old studio equipment with iron that glows where something is running.
 
 | In Dark | Colour | Used for |

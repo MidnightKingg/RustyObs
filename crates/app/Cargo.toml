@@ -1,5 +1,5 @@
 [package]
-name = "rustyobs"
+name = "umbercast"
 description = "A streaming and recording studio for Windows"
 version.workspace = true
 edition.workspace = true

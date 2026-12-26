@@ -1,4 +1,4 @@
-//! How RustyObs looks: colours, letters, icons, and the few controls that the interface library does not
+//! How Umbercast looks: colours, letters, icons, and the few controls that the interface library does not
 //! have. The program and its setup both look like this.
 #![cfg(windows)]
 
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use egui::epaint::CornerRadiusF32;
 use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
 
-/// Where those who like RustyObs can leave a tip.
+/// Where those who like Umbercast can leave a tip.
 pub const TIP: &str = "https://streamelements.com/midnightkingg/tip";
 
 /// The orange of the mark.
@@ -424,16 +424,16 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
-/// The mark, as in `assets/logo.svg`, in a square on `ground`.
-pub fn mark(painter: &Painter, rect: Rect, ground: Color32) {
+/// The mark, as in `assets/logo.svg`, in a square.
+pub fn mark(painter: &Painter, rect: Rect) {
     let scale = rect.width() / 256.0;
     let p = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
-    painter.add(Shape::convex_polygon(vec![p(120.0, 140.0), p(160.0, 128.0), p(210.0, 212.0), p(163.0, 212.0)], RUST, Stroke::NONE));
-    let nut = (0..6).map(|n| (n as f32 * 60.0).to_radians()).map(|a| p(138.0 + 70.0 * a.cos(), 106.0 + 70.0 * a.sin())).collect();
-    painter.add(Shape::convex_polygon(nut, RUST, Stroke::NONE));
-    painter.circle_filled(p(138.0, 106.0), 36.0 * scale, ground);
-    painter.rect_filled(Rect::from_min_max(p(52.0, 45.0), p(90.0, 212.0)), CornerRadiusF32::same(6.0 * scale), rgb(0xECE6D6));
-    painter.circle_filled(p(138.0, 106.0), 18.0 * scale, rgb(0xF6AA44));
+    // The first goes on below the second, so that nothing shines through between them.
+    let left = vec![p(72.0, 45.0), p(72.0, 157.5), p(106.5, 192.0), p(132.0, 192.0)];
+    let right = vec![p(184.0, 45.0), p(184.0, 157.5), p(149.5, 192.0), p(128.0, 192.0)];
+    painter.add(Shape::line(left, Stroke::new(40.0 * scale, rgb(0xECE6D6))));
+    painter.add(Shape::line(right, Stroke::new(40.0 * scale, RUST)));
+    painter.circle_filled(p(128.0, 100.0), 22.0 * scale, rgb(0xF6AA44));
 }
 
 /// A button that is only an icon. `tip` says what it does, also to screen readers.

@@ -7,7 +7,7 @@ version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
-repository = "https://github.com/MidnightKingg/RustyObs"
+repository = "https://github.com/MidnightKingg/Umbercast"
 
 [workspace.dependencies]
 bytemuck = "1"

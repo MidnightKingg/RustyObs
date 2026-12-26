@@ -1,5 +1,5 @@
 //! What a setup carries: the program and its camera stand in its file behind the setup itself, one after the
-//! other. `build.bat` puts them there. A setup that carries nothing is the one that removes RustyObs.
+//! other. `build.bat` puts them there. A setup that carries nothing is the one that removes Umbercast.
 
 /// Where the program at the beginning of `file` ends, as its own head says. Nothing if it is cut off.
 fn end(file: &[u8]) -> Option<usize> {

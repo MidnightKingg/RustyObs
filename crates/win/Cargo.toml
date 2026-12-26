@@ -1,6 +1,6 @@
 [package]
 name = "rusty-win"
-description = "The parts of RustyObs that talk to Windows: Direct3D, capture, sound and encoders"
+description = "The parts of Umbercast that talk to Windows: Direct3D, capture, sound and encoders"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

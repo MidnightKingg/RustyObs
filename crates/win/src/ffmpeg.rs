@@ -1,4 +1,4 @@
-//! FFmpeg, a program of its own that the user may have: it knows the codecs that Windows does not. RustyObs
+//! FFmpeg, a program of its own that the user may have: it knows the codecs that Windows does not. Umbercast
 //! runs it beside itself and talks with it through pipes.
 
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ const ANSWER: Duration = Duration::from_secs(10);
 pub struct Ffmpeg {
     pub file: PathBuf,
     pub version: String,
-    /// The encoders that RustyObs uses and that this one has.
+    /// The encoders that Umbercast uses and that this one has.
     tools: HashSet<&'static str>,
     /// It writes MP4 and MOV so that they can be played although nobody ended them.
     pub lasting: bool,
@@ -31,7 +31,7 @@ pub struct Ffmpeg {
 type Known = (PathBuf, Option<Option<Arc<Ffmpeg>>>);
 static KNOWN: Mutex<Known> = Mutex::new((PathBuf::new(), None));
 
-/// Which one it is. Empty: the one that is beside RustyObs, or that Windows finds.
+/// Which one it is. Empty: the one that is beside Umbercast, or that Windows finds.
 pub fn choose(file: &Path) {
     let mut known = KNOWN.lock().unwrap();
     if known.0 != file {
@@ -54,7 +54,7 @@ fn candidates(chosen: &Path) -> Vec<PathBuf> {
     }
     let own = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
     let path = std::env::var_os("PATH").unwrap_or_default();
-    // Not one that lies where RustyObs happens to be started.
+    // Not one that lies where Umbercast happens to be started.
     own.into_iter().chain(std::env::split_paths(&path)).filter(|folder| folder.is_absolute()).map(|folder| folder.join("ffmpeg.exe")).collect()
 }
 

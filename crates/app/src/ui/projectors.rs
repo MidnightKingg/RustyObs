@@ -44,7 +44,7 @@ impl Desk {
         self.projectors.push(Projector { id, shows, display });
     }
 
-    /// Those that were open when RustyObs was closed.
+    /// Those that were open when Umbercast was closed.
     pub(super) fn open_projectors(&mut self) {
         for (shows, display) in self.prefs.projectors.open.clone() {
             self.project_on(shows, display);

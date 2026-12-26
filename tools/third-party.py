@@ -1,4 +1,4 @@
-"""Writes THIRD-PARTY.txt: the licences of all that is built into RustyObs. Run it when Cargo.lock changes:
+"""Writes THIRD-PARTY.txt: the licences of all that is built into Umbercast. Run it when Cargo.lock changes:
 py tools/third-party.py"""
 import json
 import pathlib
@@ -64,7 +64,7 @@ for package in sorted((packages[i] for i in used if i not in data["workspace_mem
 font = (ROOT / "assets/fonts/OFL.txt").read_text(encoding="utf-8").strip()
 texts[font] = ["Barlow, the typeface (OFL-1.1)"]
 texts[MICROSOFT.strip()] = ["WebView2 Loader by Microsoft, which comes with webview2-com-sys (BSD-3-Clause)"]
-out = ["RustyObs is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of\nothers. Their names and licences follow. Thank you!"]
+out = ["Umbercast is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of\nothers. Their names and licences follow. Thank you!"]
 for text, names in texts.items():
     out.append(f"{LINE}\n" + "\n".join(dict.fromkeys(names)) + f"\n{LINE}\n\n{text}")
 if silent:

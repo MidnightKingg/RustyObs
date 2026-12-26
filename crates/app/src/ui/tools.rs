@@ -135,7 +135,7 @@ impl Desk {
         let escape = modal(ui, "Automatic Scene Switcher", 560.0, |ui| {
             let Switcher { on, rules, otherwise } = &mut self.project.switcher;
             ui.checkbox(on, "Switch scenes by the window that is in front");
-            ui.label(quiet("The first line whose words are in the title of the window counts. While RustyObs itself is in front, nothing changes."));
+            ui.label(quiet("The first line whose words are in the title of the window counts. While Umbercast itself is in front, nothing changes."));
             ui.add_space(4.0);
             let mut gone = None;
             ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -190,12 +190,12 @@ impl Desk {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for (name, here) in [("Browse", false), ("Installed", true), ("Updates", false)] {
                     let button = Button::selectable(here, name).min_size(vec2(ui.available_width(), 30.0));
-                    ui.add_enabled(here, button).on_disabled_hover_text("Plugins come with RustyObs, and are updated with it.");
+                    ui.add_enabled(here, button).on_disabled_hover_text("Plugins come with Umbercast, and are updated with it.");
                 }
             });
             ui.scope_builder(UiBuilder::new().id_salt("page").max_rect(page), |ui| {
                 ui.label(RichText::new("Installed").font(look::strong(14.0)));
-                ui.label(quiet("These come with RustyObs."));
+                ui.label(quiet("These come with Umbercast."));
                 ui.add_space(4.0);
                 Frame::NONE.fill(tone().sunk).corner_radius(4).inner_margin(10).show(ui, |ui| {
                     ui.horizontal(|ui| {

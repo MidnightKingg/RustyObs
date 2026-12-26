@@ -1,42 +1,42 @@
 <p align="center"><img src="assets/logo.svg" width="112" alt=""></p>
 
-<h1 align="center">RustyObs</h1>
+<h1 align="center">Umbercast</h1>
 
 <p align="center">Stream to several platforms at once while you record.<br>A free studio for Windows, written from scratch in Rust.</p>
 
 <p align="center">
-  <a href="https://github.com/MidnightKingg/RustyObs/releases/latest"><img src="assets/download.svg" alt="Download for Windows"></a>
+  <a href="https://github.com/MidnightKingg/Umbercast/releases/latest"><img src="assets/download.svg" alt="Download for Windows"></a>
   <a href="https://streamelements.com/midnightkingg/tip"><img src="assets/tip.svg" alt="Leave a tip"></a>
 </p>
 
-![The RustyObs window: menus and the preview above; below it the docks for scenes, sources, the audio mixer, the platforms, scene transitions and controls](docs/window.png)
+![The Umbercast window: menus and the preview above; below it the docks for scenes, sources, the audio mixer, the platforms, scene transitions and controls](docs/window.png)
 
-RustyObs is laid out like OBS Studio and works like it, so if you know one you know the other. On top of
-that it streams to Twitch, YouTube, Kick and others **at the same time** while it records, logs in to them so
-that you need no stream key, and shows their chats together in one dock.
+Umbercast has scenes, sources, an audio mixer and docks, as you know them from streaming programs. It streams to
+Twitch, YouTube, Kick and others **at the same time** while it records, logs in to them so that you need no stream
+key, and shows their chats together in one dock.
 
-> **RustyObs is not OBS Studio.** It is a separate program, and every line of its code is new. It is not
-> made by, connected to, or endorsed by the OBS Project. "OBS" and "OBS Studio" belong to their owners.
+> Umbercast is a program of its own, and every line of its code is new. It is not made by, connected to, or endorsed by
+> the OBS Project, whose name is only used here to say which files and programs Umbercast works with.
 
 [Install](#install) · [First steps](#use-it) · [What it does](#what-it-does) · [Privacy](#your-keys-and-your-privacy) · [Build it yourself](#build-it-yourself) · [What is new](CHANGELOG.md)
 
 ## Install
 
-1. Download `RustyObs-1.0.0-Setup.exe` from the [newest release](https://github.com/MidnightKingg/RustyObs/releases/latest).
+1. Download `Umbercast-1.0.0-Setup.exe` from the [newest release](https://github.com/MidnightKingg/Umbercast/releases/latest).
 2. Start it and press **Install**. It needs no administrator.
-3. Open RustyObs from the start menu.
+3. Open Umbercast from the start menu.
 
 **Windows may say that it does not know this program.** Nobody has paid for a signature yet, so this is expected: choose
 **More info, Run anyway**, but only if you got it from this page. Some virus protection asks too. If you would rather trust
 nobody, [build it yourself](#build-it-yourself): that takes a double-click.
 
 The setup is built by GitHub from the source you see here, not on somebody's computer. GitHub's own program can prove it:
-`gh attestation verify RustyObs-1.0.0-Setup.exe --repo MidnightKingg/RustyObs`
+`gh attestation verify Umbercast-1.0.0-Setup.exe --repo MidnightKingg/Umbercast`
 
-When there is a newer version, RustyObs tells you at its start, with what is new. Press **Update Now**, and it fetches it,
+When there is a newer version, Umbercast tells you at its start, with what is new. Press **Update Now**, and it fetches it,
 closes, and opens again as the new one. **Help, Check for Updates** looks at any time. Your scenes and settings stay.
 
-To remove RustyObs, open Windows' **Settings, Apps, Installed apps**. It asks whether your scenes and settings should go too.
+To remove Umbercast, open Windows' **Settings, Apps, Installed apps**. It asks whether your scenes and settings should go too.
 
 You need:
 - Windows 11, 64-bit. Windows 10 (version 2004 or newer) should do, but nobody has tried it. The N editions need
@@ -44,23 +44,23 @@ You need:
 - A graphics card with Direct3D 11. NVIDIA and AMD encoders were tested, Intel's were not.
 - For web pages, Microsoft's WebView2, which comes with Windows 11.
 - Optional: [FFmpeg](https://ffmpeg.org), for the codecs that Windows does not have. It was tested with version 9. Put
-  `ffmpeg.exe` on the `PATH`, beside RustyObs, or choose it in the settings. Without it those codecs are not offered.
+  `ffmpeg.exe` on the `PATH`, beside Umbercast, or choose it in the settings. Without it those codecs are not offered.
 
 It runs on **Windows only** for now. Linux is next, then macOS: see [the plan](docs/PLAN.md). This is the first version. It has
 been tested with automatic tests and on one computer, not yet by many people, so make a test recording before something that
-matters, and please [tell what does not work](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
+matters, and please [tell what does not work](https://github.com/MidnightKingg/Umbercast/issues/new/choose).
 
 ## Use it
 
 1. Open **Settings, Stream**, add your platforms, and choose **Connect Account** or **Use Stream Key**.
 2. Add what you want to show with the plus in the **Sources** dock.
-3. Press **Start Streaming** or **Start Recording** in **Controls**. Recordings are kept in `Videos\RustyObs`.
+3. Press **Start Streaming** or **Start Recording** in **Controls**. Recordings are kept in `Videos\Umbercast`.
 
 To bring your OBS along: **File, Import from OBS…**
 
 ### Log in
 
-The platforms only let a program log in that is registered with them. As RustyObs has no server that could keep
+The platforms only let a program log in that is registered with them. As Umbercast has no server that could keep
 a secret, you register your own copy once. It is free, and the dialog shows each step and the address to enter:
 
 | Platform | Where | Good to know |
@@ -73,7 +73,7 @@ With a stream key you need none of this, but there is no chat then.
 
 ### Virtual camera
 
-Press **Start Virtual Camera** and choose "RustyObs Virtual Camera" in the other program. A program that was open
+Press **Start Virtual Camera** and choose "Umbercast Virtual Camera" in the other program. A program that was open
 when the camera was first started has to be started again. 32-bit programs, programs that run as administrator, and those that
 only know Windows' newest camera interface do not see it.
 
@@ -82,7 +82,7 @@ only know Windows' newest camera interface do not see it.
 Turn it on in **Tools, WebSocket Server Settings**, and enter the port and the password in the other program, where it asks
 for those of OBS. Programs that instead need a plugin inside OBS cannot work.
 
-With Live Delay on, the hotkeys `RustyObs.AddStreamDelay` and `RustyObs.BackToLive` add the delay and drop it.
+With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackToLive` add the delay and drop it.
 
 ## What it does
 
@@ -97,7 +97,7 @@ With Live Delay on, the hotkeys `RustyObs.AddStreamDelay` and `RustyObs.BackToLi
 **Scenes and sources**
 - Games, displays, windows, webcams, pictures, slide shows, videos (also see-through WebM), web pages for alerts and
   overlays, texts, colours, groups, and scenes inside scenes.
-- Game Capture as in OBS: any game that fills a display, one that you choose, or the one in front when you press a hotkey.
+- Game Capture: any game that fills a display, one that you choose, or the one in front when you press a hotkey.
   Windows takes the picture, nothing is put into the game. If a game stays black, set it to borderless window.
 - A bar below the preview has what you need most of the chosen source: its game, window, display or camera, its volume, its
   text, its colour, play and pause. If nothing is seen, it says why.
@@ -126,13 +126,13 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
 - Stream keys, log-ins, the addresses of web pages and the control password are encrypted by Windows for your
   user account. A copy of the files is worth nothing on another computer. Stream keys and log-ins are never
   written to a log or handed to FFmpeg.
-- RustyObs writes a log each time it runs, and a report if it crashes, for when you ask somebody for help: **Help, Log
-  Files** and **Crash Reports**. They stay in `%APPDATA%\RustyObs`, the newest ten of each, and are sent nowhere. In them are
+- Umbercast writes a log each time it runs, and a report if it crashes, for when you ask somebody for help: **Help, Log
+  Files** and **Crash Reports**. They stay in `%APPDATA%\Umbercast`, the newest ten of each, and are sent nowhere. In them are
   your Windows version and graphics card, when streams and recordings began and ended, what went wrong, and the names of
   your sources and of files that are missing. Look through them before you show them to others.
 - Twitch, YouTube and Kick are only spoken to over encrypted connections, and only if the server proves who it is.
   A server without encryption is refused until you allow it for that one server.
-- RustyObs speaks to the platforms, to the web pages you add, and at its start to GitHub: it asks there which version is the
+- Umbercast speaks to the platforms, to the web pages you add, and at its start to GitHub: it asks there which version is the
   newest. That tells GitHub your internet address, as opening this page does, and nothing else about you. You can turn it
   off in **Settings, General**. There is no server of ours and no telemetry. Links, such as the one for a tip, open in your
   browser when you click them. (Web pages are shown by Microsoft's WebView2, which may contact Microsoft by itself.)
@@ -147,7 +147,7 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
 - The control server is off until you turn it on. It then only listens to your own computer and always wants a
   password. It gives nobody your keys.
 - Your scenes, with the names of the windows and files in them, are kept as plain text in
-  `%APPDATA%\RustyObs`.
+  `%APPDATA%\Umbercast`.
 
 Encryption protects your keys on a stolen disk or in a backup. It does not protect them from a program that
 already runs as you on your computer: nothing that a program keeps can.
@@ -155,10 +155,10 @@ already runs as you on your computer: nothing that a program keeps can.
 ## Build it yourself
 
 1. Install [Rust](https://rustup.rs). Say yes when it offers the Visual Studio build tools.
-2. [Download the source code](https://github.com/MidnightKingg/RustyObs/archive/refs/heads/main.zip) and unpack it, or clone it with Git.
+2. [Download the source code](https://github.com/MidnightKingg/Umbercast/archive/refs/heads/main.zip) and unpack it, or clone it with Git.
 3. Double-click **`build.bat`**.
 
-The program and its setup are then in `target\release`. If you copy the program somewhere else, take `rustyobs_camera.dll`
+The program and its setup are then in `target\release`. If you copy the program somewhere else, take `umbercast_camera.dll`
 along, and give both a folder of their own, not the one for downloads: Windows also looks for parts of a program beside it.
 
 [docs/DESIGN.md](docs/DESIGN.md) says how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to run the tests
@@ -166,12 +166,12 @@ and send a change.
 
 ## Leave a tip
 
-RustyObs is free, without adverts and without a paid version. If it is worth something to you,
+Umbercast is free, without adverts and without a paid version. If it is worth something to you,
 [leave a tip](https://streamelements.com/midnightkingg/tip). A star on GitHub or a bug report helps too.
 
 ## Licence
 
-RustyObs is free software under the [GNU General Public License, version 3](LICENSE). It comes with no
+Umbercast is free software under the [GNU General Public License, version 3](LICENSE). It comes with no
 warranty.
 
 It is built with the work of others, all listed with their licences in

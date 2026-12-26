@@ -1,4 +1,4 @@
-//! Installs RustyObs and removes it, without a window. Everything belongs to one user, and nothing needs an
+//! Installs Umbercast and removes it, without a window. Everything belongs to one user, and nothing needs an
 //! administrator.
 
 use std::fs::{self, OpenOptions};
@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use rusty_win::{camera, install, registry, say};
 
-const PROGRAM: &str = "rustyobs.exe";
+const NAME: &str = "Umbercast";
+/// What it was called until version 1.0.0.
+const BEFORE: &str = "RustyObs";
 const REMOVER: &str = "uninstall.exe";
-/// All that is ever put into the folder. Only these are deleted again.
-const FILES: [&str; 5] = ["rustyobs_camera.dll", "LICENSE.txt", "THIRD-PARTY.txt", REMOVER, PROGRAM];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where everything goes.
 #[derive(Clone)]
 pub struct Places {
+    pub name: &'static str,
     pub folder: PathBuf,
     /// The shortcuts.
     pub menu: PathBuf,
@@ -25,24 +26,43 @@ pub struct Places {
     pub settings: PathBuf,
     /// Its entry among the installed programs.
     pub key: String,
+    /// The one with the name before, if it is there. This one replaces it.
+    pub before: Option<Box<Places>>,
 }
 
 impl Places {
-    /// The usual ones, or where RustyObs already is.
+    /// The usual ones, or where Umbercast already is.
     pub fn new() -> Result<Self, String> {
         let known = || -> rusty_win::Result<_> { Ok((install::programs()?, install::menu()?, install::desktop()?, install::settings()?)) };
         let (programs, menu, desktop, settings) = known().map_err(|e| format!("Windows does not say where programs go: {}.", say(&e)))?;
-        let mut places = Self {
-            folder: programs.join("RustyObs"),
-            menu: menu.join("RustyObs.lnk"),
-            desktop: desktop.join("RustyObs.lnk"),
-            settings: settings.join("RustyObs"),
-            key: install::ENTRY.into(),
+        let named = |name: &'static str| {
+            let (link, key) = (format!("{name}.lnk"), install::ENTRY.replace(NAME, name));
+            let mut places = Self { name, folder: programs.join(name), menu: menu.join(&link), desktop: desktop.join(&link), settings: settings.join(name), key, before: None };
+            let usual = places.folder.clone();
+            places.folder = places.entered().unwrap_or_default();
+            if !places.taken() {
+                places.folder = usual;
+            }
+            places
         };
-        if let Some(folder) = places.entered().filter(|folder| folder.join(PROGRAM).is_file()) {
-            places.folder = folder;
+        Ok(named(NAME).instead_of(named(BEFORE)))
+    }
+
+    /// Takes the place of `before`, if that is there.
+    fn instead_of(mut self, before: Self) -> Self {
+        if before.taken() {
+            if let Some(folder) = before.folder.parent().filter(|_| !self.taken()) {
+                self.choose(folder.into());
+            }
+            self.before = Some(before.into());
         }
-        Ok(places)
+        self
+    }
+
+    /// All that is ever put into the folder. Only these are deleted again.
+    fn files(&self) -> [String; 5] {
+        let own = self.name.to_lowercase();
+        [format!("{own}_camera.dll"), "LICENSE.txt".into(), "THIRD-PARTY.txt".into(), REMOVER.into(), format!("{own}.exe")]
     }
 
     fn entered(&self) -> Option<PathBuf> {
@@ -50,24 +70,30 @@ impl Places {
     }
 
     pub fn program(&self) -> PathBuf {
-        self.folder.join(PROGRAM)
+        let [.., program] = self.files();
+        self.folder.join(program)
     }
 
-    /// Whether RustyObs is there already.
+    /// The name of the one that is open, and cannot be replaced.
+    fn open(&self) -> Option<&'static str> {
+        [Some(self), self.before.as_deref()].into_iter().flatten().find(|one| in_use(&one.program())).map(|one| one.name)
+    }
+
+    /// Whether Umbercast is there already.
     pub fn taken(&self) -> bool {
         self.program().is_file() && self.entered().as_ref() == Some(&self.folder)
     }
 
-    /// Chooses a folder. RustyObs always gets one of its own in it, so that what else is there stays apart.
+    /// Chooses a folder. Umbercast always gets one of its own in it, so that what else is there stays apart.
     pub fn choose(&mut self, folder: PathBuf) {
-        let own = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("RustyObs"));
-        self.folder = if own { folder } else { folder.join("RustyObs") };
+        let own = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case(self.name));
+        self.folder = if own { folder } else { folder.join(self.name) };
     }
 
     /// Waits until the program has ended, as one does that is about to be replaced.
     pub fn wait(&self, patience: Duration) {
         let until = Instant::now() + patience;
-        while in_use(&self.program()) && Instant::now() < until {
+        while self.open().is_some() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -76,12 +102,12 @@ impl Places {
     pub fn install(&self, carried: &[Vec<u8>; 3], desktop: bool) -> Result<(), String> {
         let cannot = |what: &Path, e: &dyn std::fmt::Display| format!("{} cannot be written: {e}", what.display());
         fs::create_dir_all(&self.folder).map_err(|e| cannot(&self.folder, &e))?;
-        if in_use(&self.program()) {
-            return Err("RustyObs is open. Close it, then try again.".into());
+        if let Some(name) = self.open() {
+            return Err(format!("{name} is open. Close it, then try again."));
         }
         let [remover, program, camera] = carried;
         let texts: [&[u8]; 2] = [include_bytes!("../../../LICENSE"), include_bytes!("../../../THIRD-PARTY.txt")];
-        for (name, bytes) in FILES.iter().zip([&camera[..], texts[0], texts[1], remover, program]) {
+        for (name, bytes) in self.files().iter().zip([&camera[..], texts[0], texts[1], remover, program]) {
             let file = self.folder.join(name);
             put(&file, bytes).map_err(|e| cannot(&file, &e))?;
         }
@@ -90,14 +116,17 @@ impl Places {
         if desktop {
             said(&self.desktop, install::shortcut(&self.desktop, &self.program(), "Streams and records what you show"))?;
         }
-        said(Path::new("The entry among the installed apps"), self.enter(carried.iter().map(Vec::len).sum()))
+        said(Path::new("The entry among the installed apps"), self.enter(carried.iter().map(Vec::len).sum()))?;
+        // This one is there and works. If the one before cannot be removed now, it can be among the installed apps.
+        _ = self.before.as_ref().map(|before| before.remove(false));
+        Ok(())
     }
 
     /// Tells Windows, so that it is among the installed programs and can be removed there.
     fn enter(&self, size: usize) -> rusty_win::Result<()> {
         let (folder, program, remover) = (self.folder.to_string_lossy(), self.program(), self.folder.join(REMOVER));
         let texts = [
-            ("DisplayName", "RustyObs".to_owned()),
+            ("DisplayName", self.name.to_owned()),
             ("DisplayVersion", VERSION.into()),
             ("DisplayIcon", program.to_string_lossy().into()),
             ("Publisher", "MidnightKingg".into()),
@@ -113,17 +142,18 @@ impl Places {
     /// Removes it, and with `settings` also all that it keeps. Returns what other programs still hold on to.
     pub fn remove(&self, settings: bool) -> Result<Vec<PathBuf>, String> {
         if self.entered().as_ref() != Some(&self.folder) {
-            return Err(format!("RustyObs is not installed in {}.", self.folder.display()));
+            return Err(format!("{} is not installed in {}.", self.name, self.folder.display()));
         }
         if in_use(&self.program()) {
-            return Err("RustyObs is open. Close it, then try again.".into());
+            return Err(format!("{} is open. Close it, then try again.", self.name));
         }
         camera::remove_from(&self.folder).map_err(|e| format!("The virtual camera cannot be removed: {}.", say(&e)))?;
         if settings {
             gone(fs::remove_dir_all(&self.settings)).map_err(|e| format!("{} cannot be deleted: {e}", self.settings.display()))?;
         }
         let mut left = Vec::new();
-        for name in FILES {
+        let files = self.files();
+        for name in &files {
             let file = self.folder.join(name);
             for file in [beside(&file, "new"), beside(&file, "old"), file] {
                 // The one who started this is in this folder too, and may not have ended yet.
@@ -138,7 +168,7 @@ impl Places {
             }
         }
         // Only if it is empty: whatever else is there is not from here. A virus protection may still look into it.
-        let others = || fs::read_dir(&self.folder).is_ok_and(|mut all| all.any(|file| file.is_ok_and(|file| !FILES.iter().any(|name| file.file_name() == *name))));
+        let others = || fs::read_dir(&self.folder).is_ok_and(|mut all| all.any(|file| file.is_ok_and(|file| !files.iter().any(|name| file.file_name() == **name))));
         let until = Instant::now() + Duration::from_secs(5);
         while gone(fs::remove_dir(&self.folder)).is_err() && !others() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
@@ -195,10 +225,22 @@ pub mod tests {
     impl Trial {
         pub fn new() -> Self {
             static COUNT: AtomicU32 = AtomicU32::new(0);
-            let name = format!("RustyObs-Setup-Test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-            let all = std::env::temp_dir().join(&name);
+            let trial = format!("Umbercast-Setup-Test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+            let all = std::env::temp_dir().join(&trial);
             fs::create_dir_all(all.join("A menu")).unwrap();
-            Self(Places { folder: all.join("Some programs").join("RustyObs"), menu: all.join("A menu").join("RustyObs.lnk"), desktop: all.join("RustyObs.lnk"), settings: all.join("Settings"), key: format!("Software\\{name}") }, all)
+            Self(Self::named(NAME, &all, format!("Software\\{trial}")), all)
+        }
+
+        fn named(name: &'static str, all: &Path, key: String) -> Places {
+            let link = format!("{name}.lnk");
+            Places { name, folder: all.join("Some programs").join(name), menu: all.join("A menu").join(&link), desktop: all.join(link), settings: all.join("Settings"), key, before: None }
+        }
+
+        /// One with the name before, in a folder that somebody chose.
+        fn before(&self) -> Places {
+            let mut places = Self::named(BEFORE, &self.1, self.0.key.clone() + "\\Before");
+            places.choose(self.1.join("Chosen"));
+            places
         }
     }
 
@@ -229,11 +271,11 @@ pub mod tests {
         assert!(!places.taken());
         places.install(&[b"setup".to_vec(), b"one".to_vec(), b"camera".to_vec()], false).unwrap();
         assert!(places.taken());
-        assert_eq!(there(&places.folder), ["LICENSE.txt", "THIRD-PARTY.txt", "rustyobs.exe", "rustyobs_camera.dll", "uninstall.exe"]);
-        assert_eq!([fs::read(places.program()).unwrap(), fs::read(places.folder.join("rustyobs_camera.dll")).unwrap(), fs::read(places.folder.join("uninstall.exe")).unwrap()], [&b"one"[..], b"camera", b"setup"]);
+        assert_eq!(there(&places.folder), ["LICENSE.txt", "THIRD-PARTY.txt", "umbercast.exe", "umbercast_camera.dll", "uninstall.exe"]);
+        assert_eq!([fs::read(places.program()).unwrap(), fs::read(places.folder.join("umbercast_camera.dll")).unwrap(), fs::read(places.folder.join("uninstall.exe")).unwrap()], [&b"one"[..], b"camera", b"setup"]);
         assert!(places.menu.is_file() && !places.desktop.exists());
         let entry = |name| registry::get(&places.key, name).unwrap();
-        assert_eq!((entry("DisplayName"), entry("DisplayVersion")), ("RustyObs".into(), VERSION.into()));
+        assert_eq!((entry("DisplayName"), entry("DisplayVersion")), ("Umbercast".into(), VERSION.into()));
         assert_eq!(entry("UninstallString"), format!("\"{}\"", places.folder.join("uninstall.exe").display()));
 
         places.install(&[b"setup".to_vec(), b"two".to_vec(), b"camera".to_vec()], true).unwrap();
@@ -248,6 +290,28 @@ pub mod tests {
         places.install(&[vec![], vec![], vec![]], true).unwrap();
         assert_eq!(places.remove(true), Ok(vec![]));
         assert!(!places.settings.exists());
+    }
+
+    #[test]
+    fn it_replaces_the_one_with_the_name_before() {
+        let trial = Trial::new();
+        let (before, carried) = (trial.before(), [b"setup".to_vec(), b"new".to_vec(), vec![]]);
+        assert!(trial.0.clone().instead_of(before.clone()).before.is_none(), "there is none");
+        before.install(&[vec![], b"old".to_vec(), vec![]], true).unwrap();
+        assert_eq!(there(&before.folder), ["LICENSE.txt", "THIRD-PARTY.txt", "rustyobs.exe", "rustyobs_camera.dll", "uninstall.exe"]);
+        fs::create_dir_all(before.settings.join("scenes")).unwrap();
+
+        let places = trial.0.clone().instead_of(before.clone());
+        assert_eq!(places.folder, before.folder.with_file_name("Umbercast"), "beside it");
+        let runs = hold(&before.program());
+        assert_eq!(places.install(&carried, false), Err("RustyObs is open. Close it, then try again.".into()));
+        assert!(before.taken() && !places.taken());
+        drop(runs);
+        places.install(&carried, true).unwrap();
+        assert!(places.taken() && places.menu.is_file() && places.desktop.is_file());
+        assert!(!before.folder.exists() && !before.menu.exists() && !before.desktop.exists() && before.entered().is_none());
+        assert!(before.settings.join("scenes").exists(), "the program takes them over");
+        assert_eq!(places.remove(false), Ok(vec![]));
     }
 
     #[test]
@@ -281,7 +345,7 @@ pub mod tests {
         let (places, carried) = (&trial.0, [vec![], b"program".to_vec(), vec![]]);
         places.install(&carried, false).unwrap();
         let runs = hold(&places.program());
-        let open = "RustyObs is open. Close it, then try again.";
+        let open = "Umbercast is open. Close it, then try again.";
         assert_eq!((places.install(&carried, false), places.remove(true)), (Err(open.into()), Err(open.into())));
         assert_eq!(there(&places.folder).len(), 5);
         drop(runs);
@@ -293,7 +357,7 @@ pub mod tests {
         let trial = Trial::new();
         let places = &trial.0;
         places.install(&[vec![], vec![], b"old".to_vec()], false).unwrap();
-        let camera = places.folder.join("rustyobs_camera.dll");
+        let camera = places.folder.join("umbercast_camera.dll");
         let _call = hold(&camera);
         places.install(&[vec![], vec![], b"new".to_vec()], false).unwrap();
         assert_eq!(fs::read(&camera).unwrap(), b"new");
@@ -307,7 +371,7 @@ pub mod tests {
         other.folder = trial.0.folder.with_file_name("Built by myself");
         fs::create_dir_all(&other.folder).unwrap();
         fs::write(other.program(), "mine").unwrap();
-        assert_eq!(other.remove(true), Err(format!("RustyObs is not installed in {}.", other.folder.display())));
+        assert_eq!(other.remove(true), Err(format!("Umbercast is not installed in {}.", other.folder.display())));
         assert!(other.program().is_file() && trial.0.taken() && trial.0.menu.is_file());
     }
 
@@ -316,10 +380,10 @@ pub mod tests {
         let trial = Trial::new();
         let mut places = trial.0.clone();
         places.choose("D:\\".into());
-        assert_eq!(places.folder, Path::new("D:\\RustyObs"));
-        places.choose("D:\\Programs\\rustyobs".into());
-        assert_eq!(places.folder, Path::new("D:\\Programs\\rustyobs"));
+        assert_eq!(places.folder, Path::new("D:\\Umbercast"));
+        places.choose("D:\\Programs\\umbercast".into());
+        assert_eq!(places.folder, Path::new("D:\\Programs\\umbercast"));
         places.choose("D:\\Programs".into());
-        assert_eq!(places.folder, Path::new("D:\\Programs\\RustyObs"));
+        assert_eq!(places.folder, Path::new("D:\\Programs\\Umbercast"));
     }
 }

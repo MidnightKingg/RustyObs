@@ -2,10 +2,12 @@
 
 ## Next version
 
-- Plugin Manager, in the menu Tools: extras that come with RustyObs, each off until you turn it on.
+- A new name and a new logo: Umbercast. Your scenes, settings and log-ins come along, and the setup replaces the version
+  before. In programs that use the virtual camera, choose "Umbercast Virtual Camera" once.
+- Plugin Manager, in the menu Tools: extras that come with Umbercast, each off until you turn it on.
 - Live Delay, the first plugin: add a delay while you are live, against stream snipers, and drop it again to talk with
   your chat. The stream never stops. With a button, hotkeys and from a Stream Deck.
-- Log Files and Crash Reports, in the menu Help: what RustyObs did, and what happened if it crashed. They stay on your
+- Log Files and Crash Reports, in the menu Help: what Umbercast did, and what happened if it crashed. They stay on your
   computer until you show them to somebody, and stream keys, log-ins and the addresses of web pages are not in them.
 - What's New, in the menu Help: this list.
 

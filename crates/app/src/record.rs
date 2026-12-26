@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn two_that_begin_at_once_have_a_file_each() {
-        let folder = std::env::temp_dir().join(format!("rustyobs-names-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("umbercast-names-{}", std::process::id()));
         let names: Vec<PathBuf> = std::thread::scope(|s| {
             let all: Vec<_> = (0..8).map(|_| s.spawn(|| free_file(&folder, "now", Container::Mkv.ending(), &Naming::default()))).collect();
             all.into_iter().map(|one| one.join().unwrap()).inspect(|(_, made)| assert!(made.is_ok())).map(|(path, _)| path).collect()
@@ -601,7 +601,7 @@ mod tests {
     /// Writes with `Writer` what `all` has, and says when each picture is, in each file, in hundredths.
     fn write(take: &Take, wishes: &Wishes, all: impl IntoIterator<Item = (usize, Packet)>) -> Vec<Vec<(usize, i64)>> {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let folder = std::env::temp_dir().join(format!("rustyobs-writer-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let folder = std::env::temp_dir().join(format!("umbercast-writer-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let formats = (VideoFormat { codec: Codec::H264, width: 64, height: 36, fps: 30, config: vec![1, 100, 0, 30], bitrate: 0 }, vec![AudioFormat { name: String::new(), config: vec![0x11, 0x90], bitrate: 0 }]);
         let (status, (path, made)) = (Told::default(), free_file(&folder, "first", "mkv", &take.naming));
         wishes.files.lock().unwrap().push(path.clone());

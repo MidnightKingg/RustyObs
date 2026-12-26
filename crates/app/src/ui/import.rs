@@ -1,4 +1,4 @@
-//! What comes from elsewhere: scenes of RustyObs and of OBS, overlay packs, and a whole OBS with all its settings.
+//! What comes from elsewhere: scenes of Umbercast and of OBS, overlay packs, and a whole OBS with all its settings.
 
 use std::path::{Path, PathBuf};
 
@@ -255,7 +255,7 @@ impl Desk {
         };
         let read = Project::parse(&bytes).map(own).or_else(|| import::read(file, &bytes, self.project.canvas, &Computer).map(|i| (i.name, i.project, i.notes)));
         let Some((name, project, notes)) = read else {
-            return self.notice(format!("{} holds no scenes of RustyObs or OBS.", file.display()));
+            return self.notice(format!("{} holds no scenes of Umbercast or OBS.", file.display()));
         };
         let new = Arrival { name: library::clean(&name).unwrap_or_else(stem), opens: opens(&project), project, notes };
         if new.opens.is_empty() { self.arrived(new) } else { self.dialogs.arrival = Some(new) }
@@ -265,7 +265,7 @@ impl Desk {
         let Some(new) = self.dialogs.arrival.take() else { return };
         let mut answer = None;
         let left = modal(ui, "Import These Scenes?", 440.0, |ui| {
-            ui.label(format!("\"{}\" has {}. RustyObs opens them as soon as it uses these scenes.", new.name, new.opens.join(", ")));
+            ui.label(format!("\"{}\" has {}. Umbercast opens them as soon as it uses these scenes.", new.name, new.opens.join(", ")));
             ui.add_space(4.0);
             ui.label("Import it only if you trust who made it.");
             answer = answers(ui, true, &["Import", "Cancel"]);

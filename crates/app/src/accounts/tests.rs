@@ -132,7 +132,7 @@ fn logins_that_cannot_be_read_for_a_moment_are_not_lost() {
 }
 
 fn file(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("rustyobs-accounts-{name}-{}.dat", std::process::id()))
+    std::env::temp_dir().join(format!("umbercast-accounts-{name}-{}.dat", std::process::id()))
 }
 
 fn open(name: &str, web: &Arc<Pretend>) -> Arc<Accounts> {
@@ -324,7 +324,7 @@ fn a_broadcast_is_made_at_youtube_and_taken_back_if_nothing_came_of_it() {
     let accounts = open("broadcast", &web);
     Pretend::log_in(&accounts, Platform::YouTube, "UC1", "Channel");
     let api = "https://youtube.googleapis.com/youtube/v3";
-    let stream = json!({ "id": "s1", "snippet": { "title": "RustyObs" }, "cdn": { "ingestionType": "rtmp", "ingestionInfo": { "rtmpsIngestionAddress": "rtmps://a.rtmps.youtube.com/live2", "streamName": "yt-key" } } });
+    let stream = json!({ "id": "s1", "snippet": { "title": "Umbercast" }, "cdn": { "ingestionType": "rtmp", "ingestionInfo": { "rtmpsIngestionAddress": "rtmps://a.rtmps.youtube.com/live2", "streamName": "yt-key" } } });
     web.answer(&format!("GET {api}/liveStreams"), 200, json!({ "items": [] }));
     web.answer(&format!("POST {api}/liveStreams"), 200, stream);
     web.answer(&format!("GET {api}/liveBroadcasts?part=id%2Csnippet%2CcontentDetails&broadcastStatus=active"), 200, json!({ "items": [] }));

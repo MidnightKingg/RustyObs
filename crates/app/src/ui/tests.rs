@@ -63,10 +63,10 @@ impl Stand {
     fn new(project: Project, settings: Settings) -> Self {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self::again(std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id())), project, settings)
+        Self::again(std::env::temp_dir().join(format!("umbercast-ui-{}-{n}", std::process::id())), project, settings)
     }
 
-    /// Where RustyObs has been before.
+    /// Where Umbercast has been before.
     fn again(home: PathBuf, project: Project, settings: Settings) -> Self {
         let gpu = Gpu::new().unwrap();
         let studio = Studio::start(&gpu, &project, 60, home.join("Browser"), || {}).unwrap();
@@ -164,7 +164,7 @@ impl Stand {
 
     /// Where pictures of the window go, for those who want to look at them.
     fn shots(&self) -> PathBuf {
-        let shots = std::env::var_os("RUSTYOBS_SHOTS").map_or_else(|| self.home.clone(), PathBuf::from);
+        let shots = std::env::var_os("UMBERCAST_SHOTS").map_or_else(|| self.home.clone(), PathBuf::from);
         std::fs::create_dir_all(&shots).unwrap();
         shots
     }
@@ -295,12 +295,12 @@ fn quiet_project() -> Project {
 }
 
 fn folder() -> Settings {
-    Settings { folder: std::env::temp_dir().join(format!("rustyobs-ui-films-{}", std::process::id())), ..Settings::default() }
+    Settings { folder: std::env::temp_dir().join(format!("umbercast-ui-films-{}", std::process::id())), ..Settings::default() }
 }
 
 /// Where the camera of a test is: other programs do not look there.
 fn camera_place() -> String {
-    format!("Local\\RustyObs-Test-Ui-{}", std::process::id())
+    format!("Local\\Umbercast-Test-Ui-{}", std::process::id())
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
     s.web.answer(FROM, 200, json!([release("0.9.0", b"setup")]));
     s.click("Help");
     s.click("Check for Updates");
-    until(&mut s, &format!("RustyObs {} is the newest version.", env!("CARGO_PKG_VERSION")));
+    until(&mut s, &format!("Umbercast {} is the newest version.", env!("CARGO_PKG_VERSION")));
     s.click("Close");
 
     s.web.forget(FROM);
@@ -335,7 +335,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
     s.click("Check for Updates");
     until(&mut s, "Open the Page");
     s.click("Open the Page");
-    assert_eq!(*s.web.pages.lock().unwrap(), ["https://github.com/MidnightKingg/RustyObs/releases/tag/v99.0.0"]);
+    assert_eq!(*s.web.pages.lock().unwrap(), ["https://github.com/MidnightKingg/Umbercast/releases/tag/v99.0.0"]);
 
     s.desk.installed = || true;
     s.desk.start_update = |setup| {
@@ -368,7 +368,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
 #[test]
 fn a_tip_and_the_source_code_open_in_the_browser() {
     let mut s = Stand::new(Project::new((1280, 720)), Settings::default());
-    s.click("Leave a tip for the maker of RustyObs");
+    s.click("Leave a tip for the maker of Umbercast");
     s.click("Help");
     s.click("Leave a Tip");
     s.click("Help");
@@ -376,7 +376,7 @@ fn a_tip_and_the_source_code_open_in_the_browser() {
     s.click("Leave a tip");
     s.click("Source code");
     let tip = "https://streamelements.com/midnightkingg/tip";
-    assert_eq!(*s.web.pages.lock().unwrap(), [tip, tip, tip, "https://github.com/MidnightKingg/RustyObs"]);
+    assert_eq!(*s.web.pages.lock().unwrap(), [tip, tip, tip, "https://github.com/MidnightKingg/Umbercast"]);
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     let near = |is: Option<(Size, u8)>, light: u8| is.is_some_and(|(size, is)| size == (1920, 1080) && is.abs_diff(light) <= 1);
     assert_eq!(seen(), None);
     s.click("Start Virtual Camera");
-    assert!(s.desk.notices.iter().any(|n| n.contains("RustyObs Virtual Camera")));
+    assert!(s.desk.notices.iter().any(|n| n.contains("Umbercast Virtual Camera")));
     s.desk.notices.clear();
     s.until("the program", |_| near(seen(), 188));
     // It also goes on while nobody looks at the window.
@@ -632,7 +632,7 @@ fn scenes_follow_the_window_in_front_and_a_timer_ends_a_recording() {
     assert_eq!(s.desk.project.current, first, "nothing is chosen for other windows");
     FRONT.set(Some("Chess Masters".into()));
     s.until("the scene of the game", |desk| desk.program.on.scene.id == second);
-    // RustyObs itself is in front.
+    // Umbercast itself is in front.
     FRONT.set(None);
     s.desk.show_scene(first);
     s.wait(40);
@@ -1130,7 +1130,7 @@ fn a_delay_is_added_and_dropped_while_it_streams() {
     // From a Stream Deck.
     let mut deck = with_a_deck(&mut s, false);
     s.until("enough is kept again", |d| d.can(Act::AddDelay));
-    asked(&mut s, &mut deck, "TriggerHotkeyByName", json!({ "hotkeyName": "RustyObs.AddStreamDelay" })).unwrap();
+    asked(&mut s, &mut deck, "TriggerHotkeyByName", json!({ "hotkeyName": "Umbercast.AddStreamDelay" })).unwrap();
     assert_eq!(delay(&s), 2);
 
     // A platform that comes later is no window into what the others hold back.
@@ -1357,7 +1357,7 @@ fn each_text_has_its_own_undo() {
 
 #[test]
 fn a_crop_outlasts_a_smaller_picture() {
-    let file = std::env::temp_dir().join(format!("rustyobs-crop-{}.bmp", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-crop-{}.bmp", std::process::id()));
     std::fs::write(&file, sunset(64, 36)).unwrap();
     let mut project = quiet_project();
     let id = project.add_input(Source::Picture { file: file.clone() }, project.whole());
@@ -1377,7 +1377,7 @@ fn dialogs_can_be_answered_in_a_low_window() {
     let id = s.add("Text");
     s.size = (1100, 480);
     s.wait(5);
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     let input = s.desk.project.layer(id).unwrap().input;
     type Open = fn(&mut Desk, Id);
     let all: [(&str, Open, &str); 5] = [
@@ -2028,7 +2028,7 @@ fn a_group_that_is_turned_and_filtered_is_where_it_was() {
 /// The letters of a text stay as large as they are when its file says something else.
 #[test]
 fn a_text_from_a_file_grows_with_what_it_says() {
-    let file = std::env::temp_dir().join(format!("rustyobs-says-{}.txt", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-says-{}.txt", std::process::id()));
     std::fs::write(&file, "One").unwrap();
     let mut s = Stand::new(quiet_project(), folder());
     let id = s.add("Text");
@@ -2100,7 +2100,7 @@ fn a_scene_is_shown_in_another_one() {
 /// A scene that shows something without showing anybody's screen.
 fn demo() -> Project {
     let mut p = quiet_project();
-    let file = std::env::temp_dir().join(format!("rustyobs-demo-{}.bmp", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-demo-{}.bmp", std::process::id()));
     std::fs::write(&file, sunset(960, 540)).unwrap();
     let text = |text: &str, size: f32, bold: bool| Source::Text(Text { text: text.into(), size, bold, rgb: [0xEC, 0xE6, 0xD6], ..Text::default() });
     p.add_input(Source::Picture { file: file.clone() }, p.whole());
@@ -2143,12 +2143,12 @@ fn sunset(w: usize, h: usize) -> Vec<u8> {
     file
 }
 
-/// Draws the window into the folder RUSTYOBS_SHOTS names.
+/// Draws the window into the folder UMBERCAST_SHOTS names.
 #[test]
 #[ignore = "makes pictures to look at"]
 fn pictures_of_the_window() {
-    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
-        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    let Some(to) = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: UMBERCAST_SHOTS names no folder");
     };
     let mut project = demo();
     project.add_input(Source::Desktop { device: Some("none".into()) }, project.whole());
@@ -2386,7 +2386,7 @@ struct Made(PathBuf);
 
 impl Made {
     fn new(name: &str, args: &str) -> Self {
-        let file = std::env::temp_dir().join(format!("rustyobs-ui-{}-{name}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-ui-{}-{name}", std::process::id()));
         let made = std::process::Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args.split(' ')).arg(&file).output().expect("these tests need FFmpeg");
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         Self(file)
@@ -2466,10 +2466,10 @@ fn films_are_added_played_and_moved_through() {
 }
 
 #[test]
-#[ignore = "pictures of the bar for each source, for RUSTYOBS_SHOTS"]
+#[ignore = "pictures of the bar for each source, for UMBERCAST_SHOTS"]
 fn pictures_of_the_bar() {
-    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
-        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    let Some(to) = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: UMBERCAST_SHOTS names no folder");
     };
     let film = Made::new("bar.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset ultrafast -pix_fmt yuv420p");
     let page = written("bar", "<body style='background:#1b2340'>");
@@ -2663,8 +2663,8 @@ fn films_that_are_dropped_play_and_missing_ones_say_so() {
     s.sees_at(960, 540, [200, 0, 0]);
     let input = s.desk.project.inputs[0].id;
     let Source::Media(media) = &mut s.desk.project.input_mut(input).unwrap().source else { panic!() };
-    media.files = vec![std::env::temp_dir().join("rustyobs-not-there.mp4")];
-    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("rustyobs-not-there.mp4")));
+    media.files = vec![std::env::temp_dir().join("umbercast-not-there.mp4")];
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("umbercast-not-there.mp4")));
 }
 
 #[test]
@@ -2712,7 +2712,7 @@ fn a_stinger_plays_over_the_change_of_scenes() {
 
 /// A page in a file, for as long as this is kept.
 fn written(name: &str, page: &str) -> Made {
-    let file = std::env::temp_dir().join(format!("rustyobs-page-{}-{name}.html", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-page-{}-{name}.html", std::process::id()));
     std::fs::write(&file, format!("<!doctype html><meta charset=utf-8>{page}")).unwrap();
     Made(file)
 }
@@ -2831,7 +2831,7 @@ fn answer_twitch(web: &Pretend) {
 #[test]
 fn an_account_is_connected_and_its_chat_is_there() {
     use serde_json::json;
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     let picture = |s: &mut Stand, name: &str| {
         s.wait(12);
         s.frame(shots.as_ref().map(|to| to.join(format!("{name}.ppm"))).as_deref());
@@ -2896,7 +2896,7 @@ fn an_account_is_connected_and_its_chat_is_there() {
     // Nothing of the login is in a file that can be read.
     s.desk.save();
     s.desk.saver.wait();
-    for file in ["rustyobs.json", "accounts.dat", "profiles/Untitled.json"] {
+    for file in ["umbercast.json", "accounts.dat", "profiles/Untitled.json"] {
         let text = std::fs::read_to_string(s.home.join(file)).unwrap();
         assert!(!text.contains("token_secret") && !text.contains("kick.com/popout"), "{file}");
     }
@@ -2924,7 +2924,7 @@ fn a_whole_obs_comes_in() {
         ("basic/scenes/Show.json", &scenes("Show")),
     ]);
     // Pictures of it, for whoever wants to look.
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     s.click("File");
     s.click("Import from OBS…");
     s.wait(20);
@@ -3022,7 +3022,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     s.click("Untitled");
     s.wait(3);
     assert_eq!(s.desk.project.scene().layers.len(), 1);
-    // One of RustyObs that somebody changed opens nothing elsewhere either, and what is no such file says so.
+    // One of Umbercast that somebody changed opens nothing elsewhere either, and what is no such file says so.
     let mut own = quiet_project();
     own.add_input(Source::Picture { file: r"\\evil\share\x.png".into() }, own.whole());
     let file = s.home.join("Given.json");
@@ -3097,12 +3097,12 @@ fn the_settings_never_go_into_another_collection() {
     std::fs::remove_dir(&file).unwrap();
 }
 
-/// Imports the scene collection or pack that RUSTYOBS_IMPORT names, and draws each of its scenes.
+/// Imports the scene collection or pack that UMBERCAST_IMPORT names, and draws each of its scenes.
 #[test]
 #[ignore = "needs a file to import"]
 fn a_real_one_comes_in() {
-    let (Some(file), Some(to)) = (std::env::var_os("RUSTYOBS_IMPORT").map(PathBuf::from), std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from)) else {
-        return println!("nothing to import: RUSTYOBS_IMPORT names no file, or RUSTYOBS_SHOTS no folder");
+    let (Some(file), Some(to)) = (std::env::var_os("UMBERCAST_IMPORT").map(PathBuf::from), std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from)) else {
+        return println!("nothing to import: UMBERCAST_IMPORT names no file, or UMBERCAST_SHOTS no folder");
     };
     let mut s = Stand::new(quiet_project(), folder());
     let begun = Instant::now();

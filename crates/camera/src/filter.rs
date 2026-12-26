@@ -52,7 +52,7 @@ impl Format {
         self.layout.bytes(self.size)
     }
 
-    /// All there are, the best one first: that of RustyObs, if it is there.
+    /// All there are, the best one first: that of Umbercast, if it is there.
     fn all() -> Vec<Self> {
         let (own, fps) = Reader::new(PLACE).like().unwrap_or((SIZES[0], 30));
         let sizes = std::iter::once(own).chain(SIZES.into_iter().filter(|s| *s != own));
@@ -916,7 +916,7 @@ mod tests {
             let call = ComObject::new(Call { takes: wanted.kind(), agreed: Mutex::new(None), pictures: Mutex::new(Vec::new()) });
             let input: IPin = call.to_interface();
             unsafe { pin.Connect(&input, None) }.unwrap();
-            assert_eq!(*call.agreed.lock().unwrap(), Some(wanted), "the size and speed of RustyObs come first");
+            assert_eq!(*call.agreed.lock().unwrap(), Some(wanted), "the size and speed of Umbercast come first");
             assert!(unsafe { pin.Connect(&input, None) }.is_err());
             thread::sleep(Duration::from_millis(50));
             assert!(call.pictures.lock().unwrap().is_empty(), "nothing before it runs");
@@ -925,7 +925,7 @@ mod tests {
             assert!(unsafe { pin.Disconnect() }.is_err());
             let last = || call.pictures.lock().unwrap().last().map(|p| (p.0.len(), p.0[0]));
             wait("its picture", || last() == Some((wanted.bytes(), 200)));
-            // Without RustyObs there is the sign, and with it its pictures again.
+            // Without Umbercast there is the sign, and with it its pictures again.
             drop(writer);
             wait("the sign", || last() == Some((wanted.bytes(), 32)));
             let writer = Writer::start(PLACE).unwrap();

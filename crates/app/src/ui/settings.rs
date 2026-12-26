@@ -488,7 +488,7 @@ impl Desk {
         }
         ui.label(quiet(match sheet.settings.file {
             Container::Avi => "If the computer stops in the middle, an AVI file may be lost. MP4 and MKV can still be played.",
-            _ => "If RustyObs is stopped in the middle, the file can still be played; the last seconds are missing.",
+            _ => "If Umbercast is stopped in the middle, the file can still be played; the last seconds are missing.",
         }));
     }
 
@@ -639,7 +639,7 @@ impl Desk {
             }
             open
         });
-        ui.label(quiet("Everything that RustyObs knows is in this folder, and stays on this computer."));
+        ui.label(quiet("Everything that Umbercast knows is in this folder, and stays on this computer."));
         heading(ui, "FFmpeg");
         let backend = self.devices.backend();
         let there = backend.as_ref().and_then(|b| b.ffmpeg.as_ref());
@@ -667,7 +667,7 @@ impl Desk {
             _ if sheet.prefs.ffmpeg != self.prefs.ffmpeg => "It is looked at when you press Apply.".to_owned(),
             (None, _) => "Looking for it".to_owned(),
             (_, Some(ffmpeg)) => format!("Version {}. It encodes what Windows cannot, and writes MOV, WebM and AVI. It gets the picture and the sound, and never a stream key.", ffmpeg.version),
-            (_, None) => "Not found. RustyObs records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
+            (_, None) => "Not found. Umbercast records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));
     }
 }
@@ -949,7 +949,7 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
     ui.checkbox(&mut prefs.projectors.on_top, "Make projectors always on top");
     ui.checkbox(&mut prefs.projectors.keep, "Save projectors on exit");
     heading(ui, "Window");
-    ui.checkbox(&mut prefs.hidden, "Hide RustyObs windows from screen capture");
+    ui.checkbox(&mut prefs.hidden, "Hide Umbercast windows from screen capture");
     ui.checkbox(&mut prefs.on_top, "Always On Top");
 }
 

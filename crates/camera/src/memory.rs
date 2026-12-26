@@ -1,4 +1,4 @@
-//! The memory that RustyObs and the programs that show its camera share. Three pictures are in it by turns: while
+//! The memory that Umbercast and the programs that show its camera share. Three pictures are in it by turns: while
 //! one is written, the one before it can be read.
 
 use std::ffi::c_void;
@@ -12,7 +12,7 @@ use windows::core::{Error, HSTRING, Result};
 pub type Size = (u32, u32);
 
 /// It is there for the programs of this user in this session.
-pub const PLACE: &str = if cfg!(test) { "Local\\RustyObs-Camera-Test" } else { "Local\\RustyObs-Camera" };
+pub const PLACE: &str = if cfg!(test) { "Local\\Umbercast-Camera-Test" } else { "Local\\Umbercast-Camera" };
 const PICTURES: u32 = 3;
 /// As many bytes as a picture has at most: that of Full HD, as NV12.
 const MOST: usize = 1920 * 1080 * 3 / 2;
@@ -105,7 +105,7 @@ impl Memory {
     }
 }
 
-/// RustyObs' side.
+/// Umbercast's side.
 pub struct Writer(Memory);
 
 impl Writer {
@@ -116,7 +116,7 @@ impl Writer {
         let (head, me) = (this.0.head(), std::process::id());
         let taken = head.owner.load(Ordering::Acquire) != me && head.owner.load(Ordering::Acquire) != 0 && is_fresh(head);
         if taken {
-            return Err(Error::new(E_ACCESSDENIED, "Another RustyObs has the virtual camera."));
+            return Err(Error::new(E_ACCESSDENIED, "Another Umbercast has the virtual camera."));
         }
         head.owner.store(me, Ordering::Release);
         head.version.store(VERSION, Ordering::Release);
@@ -167,7 +167,7 @@ impl Reader {
         Self { place: place.into(), memory: None }
     }
 
-    /// The memory, if RustyObs is there. It is let go of when RustyObs is not.
+    /// The memory, if Umbercast is there. It is let go of when Umbercast is not.
     fn memory(&mut self) -> Option<&Memory> {
         if self.memory.is_none() {
             let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &self.place) }.ok()?;

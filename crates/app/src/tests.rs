@@ -1,5 +1,5 @@
 //! The whole way: from a scene and a sound to a file and to servers. These need `ffmpeg` and `ffprobe`:
-//! `cargo test -p rustyobs -- --ignored`.
+//! `cargo test -p umbercast -- --ignored`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,7 +27,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("rustyobs-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umbercast-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -62,7 +62,7 @@ impl Signal {
     }
 
     fn of(project: Project, fps: u32) -> Self {
-        let studio = Studio::start(&Gpu::new().unwrap(), &project, fps, std::env::temp_dir().join("rustyobs-no-pages"), || {}).unwrap();
+        let studio = Studio::start(&Gpu::new().unwrap(), &project, fps, std::env::temp_dir().join("umbercast-no-pages"), || {}).unwrap();
         let line = studio.mixer.fake(99);
         Self { studio, project, line, heard: sample(now()), light: [255; 3] }
     }

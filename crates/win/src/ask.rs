@@ -102,5 +102,5 @@ pub fn room(folder: &Path) -> Option<u64> {
 
 /// Says something before there is a window to say it in.
 pub fn tell(text: &str) {
-    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("RustyObs"), MB_OK | MB_ICONWARNING) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Umbercast"), MB_OK | MB_ICONWARNING) };
 }

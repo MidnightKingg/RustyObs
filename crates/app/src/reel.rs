@@ -80,7 +80,7 @@ impl Reel {
         feed.wait_for_audio(tracks);
         let every = i64::from(kit.stage.fps() / settings.fps).max(1);
         kit.stage.outputs.lock().unwrap().push(Output { id, encoder, size: settings.size, every, lost: lost.clone() });
-        Ok((Self { kit, id, settings, feed, lost, _awake: Awake::new("RustyObs streams or records") }, items))
+        Ok((Self { kit, id, settings, feed, lost, _awake: Awake::new("Umbercast streams or records") }, items))
     }
 
     /// The next picture is one that needs no other, if the encoder can do that.

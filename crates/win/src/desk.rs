@@ -97,7 +97,7 @@ pub struct Window {
     pub title: String,
 }
 
-/// The windows that can be seen or are minimized, the topmost first. Not RustyObs' own.
+/// The windows that can be seen or are minimized, the topmost first. Not Umbercast's own.
 pub fn windows() -> Vec<Window> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
         unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
@@ -129,7 +129,7 @@ fn window(window: HWND) -> Option<Window> {
     }
 }
 
-/// The title of the window that the user works with. Nothing if that is RustyObs, or if there is none.
+/// The title of the window that the user works with. Nothing if that is Umbercast, or if there is none.
 pub fn in_front() -> Option<String> {
     let (mut title, mut process) = ([0; 512], 0);
     unsafe {
@@ -140,7 +140,7 @@ pub fn in_front() -> Option<String> {
     }
 }
 
-/// The window that the user works with, unless it is one of RustyObs or of Windows itself.
+/// The window that the user works with, unless it is one of Umbercast or of Windows itself.
 pub fn front_window() -> Option<isize> {
     let front = window(unsafe { GetForegroundWindow() })?;
     (!front.program.eq_ignore_ascii_case("explorer.exe")).then_some(front.handle)
@@ -273,7 +273,7 @@ pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3], dark: bool) {
     }
 }
 
-/// Leaves a window of RustyObs out of what is captured, or no longer does.
+/// Leaves a window of Umbercast out of what is captured, or no longer does.
 pub fn hide_from_capture(handle: isize, hide: bool) {
     // Before Windows 10 2004 it stays in: nothing to be done about it.
     _ = unsafe { SetWindowDisplayAffinity(HWND(handle as _), if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
@@ -308,7 +308,7 @@ pub fn copy_secret(text: &str) {
     }
 }
 
-/// Whether this is the first RustyObs with this `name`; it is until it ends.
+/// Whether this is the first Umbercast with this `name`; it is until it ends.
 pub fn only_one(name: &str) -> bool {
     let Ok(first) = (unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }) else { return false };
     let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -388,7 +388,7 @@ mod tests {
     #[ignore = "opens a window beside all displays for the test after this"]
     fn another_program() {
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE};
-        let Ok(title) = std::env::var("RUSTYOBS_WINDOW") else { return };
+        let Ok(title) = std::env::var("UMBERCAST_WINDOW") else { return };
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         unsafe { CreateWindowExW(WS_EX_NOACTIVATE, windows::core::w!("STATIC"), PCWSTR(title.as_ptr()), WS_POPUP | WS_VISIBLE, -30_000, -30_000, 640, 360, None, None, None, None).unwrap() };
         std::thread::sleep(std::time::Duration::from_secs(20));
@@ -399,7 +399,7 @@ mod tests {
     fn a_game_of_another_program_is_found_and_shown() {
         use crate::{capture::{Capture, Target}, gpu::Gpu};
         let (me, title) = (std::env::current_exe().unwrap(), format!("Game {}", std::process::id()));
-        let mut child = std::process::Command::new(&me).args(["--ignored", "--exact", "desk::tests::another_program"]).env("RUSTYOBS_WINDOW", &title).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = std::process::Command::new(&me).args(["--ignored", "--exact", "desk::tests::another_program"]).env("UMBERCAST_WINDOW", &title).stdout(std::process::Stdio::null()).spawn().unwrap();
         let program = me.file_name().unwrap().to_str().unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let own = |list: Vec<Window>| list.into_iter().filter(|w| w.title == title).collect::<Vec<_>>();
@@ -430,7 +430,7 @@ mod tests {
         unsafe {
             let station = CreateWindowStationW(None, 0, all, None).unwrap();
             SetProcessWindowStation(station).unwrap();
-            let desktop = CreateDesktopW(w!("RustyObs test"), None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
+            let desktop = CreateDesktopW(w!("Umbercast test"), None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
             SetThreadDesktop(desktop).unwrap();
             copy_secret("pass wörd");
             for asks in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_second_one_knows_that_it_is() {
-        let name = format!("RustyObs-test-{}", std::process::id());
+        let name = format!("Umbercast-test-{}", std::process::id());
         assert!(only_one(&name) && !only_one(&name));
     }
 

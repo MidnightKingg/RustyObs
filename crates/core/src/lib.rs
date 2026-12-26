@@ -1,4 +1,4 @@
-//! The parts of RustyObs that need no Windows.
+//! The parts of Umbercast that need no Windows.
 
 pub mod amf;
 pub mod back;

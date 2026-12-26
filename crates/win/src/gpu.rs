@@ -247,7 +247,7 @@ pub enum Stage {
     Pixel,
 }
 
-/// Compiles the function `name` of a shader's text. Its texts are RustyObs' own, so a mistake in one is
+/// Compiles the function `name` of a shader's text. Its texts are Umbercast's own, so a mistake in one is
 /// a mistake in the program, and says where.
 pub fn compile(text: &str, name: &str, stage: Stage) -> Result<ID3DBlob> {
     let target = match stage {

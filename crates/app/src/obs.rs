@@ -289,7 +289,7 @@ fn effort(preset: &str) -> Effort {
     }
 }
 
-/// What is set for an encoder. Which one it is, RustyObs finds out by itself: the best one that this computer has.
+/// What is set for an encoder. Which one it is, Umbercast finds out by itself: the best one that this computer has.
 fn coding(encoder: &str, of: &Value) -> Coding {
     let usual = Coding::default();
     let whole = |key: &str| of[key].as_f64().map(|n| n as u32).filter(|n| *n > 0);
@@ -297,7 +297,7 @@ fn coding(encoder: &str, of: &Value) -> Coding {
     Coding { codec: codec(encoder), rate: whole("bitrate").unwrap_or(usual.rate), key: whole("keyint_sec").unwrap_or(usual.key), effort: effort(preset), ..usual }
 }
 
-/// A name for files with the signs that RustyObs has. OBS also knows those of other programs.
+/// A name for files with the signs that Umbercast has. OBS also knows those of other programs.
 fn pattern(of: &str) -> String {
     const OTHERS: [(&str, &str); 10] = [("%CRES", "%RES"), ("%ORES", "%RES"), ("%Y", "%CCYY"), ("%y", "%YY"), ("%m", "%MM"), ("%d", "%DD"), ("%H", "%hh"), ("%I", "%II"), ("%M", "%mm"), ("%S", "%ss")];
     let (mut out, mut rest) = (String::new(), of);
@@ -327,7 +327,7 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
     let platform = Platform::ALL.into_iter().find(is).unwrap_or(Platform::Other);
     settings.add_destination(platform);
     let Some(new) = settings.destinations.last_mut() else { return };
-    // As it was in OBS, and not as RustyObs would choose it.
+    // As it was in OBS, and not as Umbercast would choose it.
     new.way = Way::Shared;
     let encrypted = address.is_some_and(|a| a.encrypted);
     if platform == Platform::Other {
@@ -336,11 +336,11 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
             told(About::Other, format!("Stream: the server of {} is not encrypted. Before anything is sent there, you have to allow it: Settings, Stream.", new.title()));
         }
     } else if encrypted {
-        // For any other, RustyObs has an encrypted one of the same platform.
+        // For any other, Umbercast has an encrypted one of the same platform.
         new.server = server.into();
     }
     if of["use_auth"] == true {
-        told(About::Other, format!("Stream: {} wants a user name and a password from OBS. RustyObs only sends a stream key.", new.title()));
+        told(About::Other, format!("Stream: {} wants a user name and a password from OBS. Umbercast only sends a stream key.", new.title()));
     }
     match (keys && !key.is_empty()).then(|| secret::seal(key)) {
         Some(Some(sealed)) => new.sealed = sealed,
@@ -421,7 +421,7 @@ mod tests {
 
     /// A folder for one test, with these files in it.
     fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let all = std::env::temp_dir().join(format!("rustyobs-obs-{name}-{}", std::process::id()));
+        let all = std::env::temp_dir().join(format!("umbercast-obs-{name}-{}", std::process::id()));
         for (file, text) in files {
             let file = all.join(file);
             fs::create_dir_all(file.parent().unwrap()).unwrap();

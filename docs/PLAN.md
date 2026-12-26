@@ -1,8 +1,8 @@
 # Plan
 
-RustyObs is to have the layout, the style and the features of OBS Studio 33, and what OBS needs plugins
+Umbercast is to have the usual layout and all the features of a streaming studio, and what others need plugins
 for: several platforms at once, one chat for all of them. Every line is new, and the name, the logo and the
-icons are RustyObs' own.
+icons are Umbercast's own.
 
 `[x]` is built and tested, `[ ]` is not yet.
 
@@ -77,7 +77,7 @@ icons are RustyObs' own.
 - [x] Virtual camera; projectors, multiview
 - [x] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
 - [x] A setup of our own; updates from the releases at GitHub, with what is new in each
-- [x] Plugin Manager for extras that come with RustyObs; the first is Live Delay, which is added and dropped while the
+- [x] Plugin Manager for extras that come with Umbercast; the first is Live Delay, which is added and dropped while the
       stream runs. How the players of the platforms take the jump has to be seen on real streams
 - [x] What's New: the list of changes in the window
 - [x] A log for each time that it ran and a report of each crash, on the user's computer only: nothing is uploaded, and
@@ -86,7 +86,7 @@ icons are RustyObs' own.
 
 ## 9. Linux and macOS
 
-RustyObs is to run on all three. `crates/core` has no Windows in it. What is in `crates/win` and `crates/camera` has to be
+Umbercast is to run on all three. `crates/core` has no Windows in it. What is in `crates/win` and `crates/camera` has to be
 built once more for each of the others, behind the same functions, so that `crates/app` stays one for all.
 
 | Part | Windows, built | Linux | macOS |

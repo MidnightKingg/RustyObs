@@ -1,4 +1,4 @@
-//! RustyObs records and streams what is on a canvas: displays, windows, webcams, pictures and texts, with
+//! Umbercast records and streams what is on a canvas: displays, windows, webcams, pictures and texts, with
 //! the sound of the computer and of microphones.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -48,13 +48,13 @@ use crate::stage::Studio;
 use crate::ui::Desk;
 use crate::look::window::{Pane, no_card};
 
-const TITLE: &str = "RustyObs";
+const TITLE: &str = "Umbercast";
 
 /// Everything is finished: the program can be ended.
 static OVER: AtomicBool = AtomicBool::new(false);
 
 /// Set for the one that takes over after the graphics card was lost: to what the user has to know.
-const AGAIN: &str = "RUSTYOBS_AGAIN";
+const AGAIN: &str = "UMBERCAST_AGAIN";
 
 enum Event {
     /// The stage has a new picture.
@@ -206,11 +206,11 @@ impl Open {
     }
 
     /// If the graphics card was lost, as when its driver is updated, everything on it is gone. A new
-    /// RustyObs begins where this one was.
+    /// Umbercast begins where this one was.
     fn check_card(&mut self, events: &ActiveEventLoop) {
         let Some(why) = self.gpu.lost() else { return };
         let ended = if self.desk.busy() { " What was recorded up to then is saved, and streams have ended." } else { "" };
-        let told = format!("The graphics card was restarted, and RustyObs with it: {}.{ended}", say(&why).trim_end_matches('.'));
+        let told = format!("The graphics card was restarted, and Umbercast with it: {}.{ended}", say(&why).trim_end_matches('.'));
         self.desk.notice(told.as_str());
         self.end(events);
         if std::env::var_os(AGAIN).is_some() && self.since.elapsed() < Duration::from_secs(30) {
@@ -351,7 +351,7 @@ impl ApplicationHandler<Event> for App {
 fn main() {
     let mut home = DefaultHasher::new();
     settings::home().hash(&mut home);
-    let name = format!("RustyObs-{:x}", home.finish());
+    let name = format!("Umbercast-{:x}", home.finish());
     let until = Instant::now() + Duration::from_secs(if std::env::var_os(AGAIN).is_some() { 10 } else { 0 });
     while !desk::only_one(&name) {
         if Instant::now() >= until {
@@ -359,16 +359,20 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // A folder that somebody chose is not from the time of the first name.
+    if std::env::var_os("UMBERCAST_HOME").is_none() && let Err(why) = settings::take_over(&settings::home()) {
+        return ask::tell(&why);
+    }
     let log = Log::begin(&settings::home());
     log.watch();
-    log.say(&format!("RustyObs {} on {}", env!("CARGO_PKG_VERSION"), desk::system()));
+    log.say(&format!("Umbercast {} on {}", env!("CARGO_PKG_VERSION"), desk::system()));
     let begun = EventLoop::<Event>::with_user_event().build().and_then(|events| {
         let mut app = App { log: log.clone(), proxy: events.create_proxy(), open: None };
         events.run_app(&mut app)
     });
     if let Err(why) = begun {
         log.say(&why.to_string());
-        ask::tell(&format!("RustyObs cannot start: {why}"));
+        ask::tell(&format!("Umbercast cannot start: {why}"));
     }
-    log.say("RustyObs ended");
+    log.say("Umbercast ended");
 }

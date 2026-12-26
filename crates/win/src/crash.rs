@@ -59,7 +59,7 @@ pub fn callers() -> Vec<String> {
     stack().into_iter().take_while(|at| *at != 0).map(place).collect()
 }
 
-/// `RustyObs.exe+0x1a2b3c`: which file the code is from and where in it. With the file of the symbols that belongs to it
+/// `Umbercast.exe+0x1a2b3c`: which file the code is from and where in it. With the file of the symbols that belongs to it
 /// this can be turned into a line.
 fn place(at: usize) -> String {
     let (mut module, mut file) = (HMODULE::default(), [0u16; 512]);
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn an_error_outside_of_rust_is_heard_of() {
-        const CHILD: &str = "RUSTYOBS_TEST_FAULT";
+        const CHILD: &str = "UMBERCAST_TEST_FAULT";
         if std::env::var_os(CHILD).is_some() {
             watch(|what, place, from| eprintln!("{what} at {place}, {}", from.len()));
             unsafe { std::ptr::without_provenance::<u8>(8).read_volatile() };

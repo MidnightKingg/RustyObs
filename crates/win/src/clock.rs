@@ -1,4 +1,4 @@
-//! The one clock: Windows' performance counter, from the moment RustyObs first looked at it.
+//! The one clock: Windows' performance counter, from the moment Umbercast first looked at it.
 
 use std::sync::OnceLock;
 use std::time::Duration;

@@ -1,4 +1,4 @@
-RustyObs is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of
+Umbercast is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of
 others. Their names and licences follow. Thank you!
 
 ====================================================================================================

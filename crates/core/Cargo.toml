@@ -1,6 +1,6 @@
 [package]
 name = "rusty-core"
-description = "The parts of RustyObs that need no Windows: scenes, mixing, MP4 and RTMP"
+description = "The parts of Umbercast that need no Windows: scenes, mixing, MP4 and RTMP"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

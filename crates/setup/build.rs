@@ -5,6 +5,6 @@ fn main() {
     println!("cargo:rerun-if-changed=../app/app.manifest");
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon("../../assets/logo.ico").set_manifest_file("../app/app.manifest");
-    resource.set("ProductName", "RustyObs").set("FileDescription", "RustyObs Setup").set("LegalCopyright", "GPL-3.0-only");
+    resource.set("ProductName", "Umbercast").set("FileDescription", "Umbercast Setup").set("LegalCopyright", "GPL-3.0-only");
     resource.compile().expect("the icon goes into the setup");
 }

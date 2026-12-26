@@ -46,7 +46,7 @@ impl About {
         match self {
             Self::Lost => "These files are not there. Choose them again in the properties of the source.",
             Self::Font => "These fonts are not installed. Until they are, Windows uses another one.",
-            Self::Unknown => "RustyObs has nothing like these. They were left out.",
+            Self::Unknown => "Umbercast has nothing like these. They were left out.",
             Self::Away => "These are on another computer or on the internet. They were left out, so that nothing is opened there without you.",
             Self::Other => "These may look or work a little differently.",
         }
@@ -1113,7 +1113,7 @@ mod tests {
             // That of the picture and of its mask is the same line.
             assert_eq!(got.notes[&About::Away].len(), 7, "{away}: {:?}", got.notes);
         }
-        // One that RustyObs saved, and somebody changed.
+        // One that Umbercast saved, and somebody changed.
         let mut own = Project::new((1920, 1080));
         own.add_input(Source::Picture { file: r"\\evil\x.png".into() }, Rect::new(0.0, 0.0, 9.0, 9.0));
         own.add_input(Source::Picture { file: std::env::current_exe().unwrap() }, Rect::new(0.0, 0.0, 9.0, 9.0));

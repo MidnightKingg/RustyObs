@@ -154,7 +154,7 @@ mod tests {
     };
 
     /// Of this thread. Windows never comes back from ending a capture if the same thread has just closed the window, so
-    /// the capture goes first. RustyObs only captures windows of other programs, where that does not happen.
+    /// the capture goes first. Umbercast only captures windows of other programs, where that does not happen.
     fn window() -> HWND {
         unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -30_000, -30_000, 64, 64, None, None, None, None).unwrap() }
     }
