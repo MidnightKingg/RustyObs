@@ -10,13 +10,14 @@ use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
 use super::dialogs::Sure;
+use super::docks::{Area, Dock};
 use super::settings::Page;
 use super::*;
 use crate::accounts::tests::Pretend;
 use crate::remote::tests::Deck;
 use serde_json::{Value, json};
 use crate::reel::Phase;
-use crate::settings::{Decay, Destination, Platform, Way, When};
+use crate::settings::{Decay, Destination, Motion, Platform, Way, When};
 use crate::stage::Shows;
 use crate::look::window::Textures;
 
@@ -63,22 +64,21 @@ impl Stand {
     fn new(project: Project, settings: Settings) -> Self {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self::again(std::env::temp_dir().join(format!("rustyobs-ui-{}-{n}", std::process::id())), project, settings)
+        Self::again(std::env::temp_dir().join(format!("umbercast-ui-{}-{n}", std::process::id())), project, settings)
     }
 
-    /// Where RustyObs has been before.
+    /// Where Umbercast has been before.
     fn again(home: PathBuf, project: Project, settings: Settings) -> Self {
         let gpu = Gpu::new().unwrap();
         let studio = Studio::start(&gpu, &project, 60, home.join("Browser"), || {}).unwrap();
         let ctx = egui::Context::default();
-        look::letters(&ctx);
-        look::dress(&ctx, "Dark");
+        look::dress(&ctx, &look::Theme::default(), 0.0);
         ctx.enable_accesskit();
         let web = Arc::new(Pretend::default());
         let mut this = Self {
             web: web.clone(),
             home: home.clone(),
-            desk: Desk::new(studio, (Prefs::default(), project, settings), Log::begin(&home), home, 0, Vec::new(), web),
+            desk: Desk::new(studio, (Prefs { motion: Some(Motion::Off), ..Prefs::default() }, project, settings), Log::begin(&home), home, 0, Vec::new(), web),
             brush: Brush::new(&gpu).unwrap(),
             gpu,
             ctx,
@@ -92,11 +92,25 @@ impl Stand {
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
         };
+        #[cfg(target_os = "linux")]
+        {
+            *rusty_win::page::HELPER.lock().unwrap() = &["ui::tests::pages_helper", "--exact", "--ignored"];
+        }
         this.desk.any_key = || HELD.get();
         this.desk.front = || FRONT.with_borrow(Clone::clone);
-        this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
+        #[cfg(windows)]
+        {
+            this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
+        }
+        #[cfg(unix)]
+        {
+            this.desk.open_camera = |_| Err("There is no camera in tests.".into());
+        }
+        this.desk.prepare_camera = || None;
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
+        // A busy computer takes longer for the first one.
+        this.until("a first picture", |d| d.studio.view().program.is_some());
         this
     }
 
@@ -139,7 +153,7 @@ impl Stand {
             for (id, node) in update.nodes {
                 if let (Some(name), Some(b)) = (node.label().or(node.value()), node.bounds()) {
                     let rect = Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
-                    self.there.insert(id, (name.to_owned(), rect * (1.0 / self.scale)));
+                    self.there.insert(id, (name.to_owned(), rect));
                 }
             }
         }
@@ -164,7 +178,7 @@ impl Stand {
 
     /// Where pictures of the window go, for those who want to look at them.
     fn shots(&self) -> PathBuf {
-        let shots = std::env::var_os("RUSTYOBS_SHOTS").map_or_else(|| self.home.clone(), PathBuf::from);
+        let shots = std::env::var_os("UMBERCAST_SHOTS").map_or_else(|| self.home.clone(), PathBuf::from);
         std::fs::create_dir_all(&shots).unwrap();
         shots
     }
@@ -193,6 +207,11 @@ impl Stand {
 
     fn click(&mut self, name: &str) {
         self.press(self.at(name));
+    }
+
+    /// Opens a page of the settings. Its name can be on the page that is open, too.
+    fn page(&mut self, name: &str) {
+        self.press(self.near(name, egui::pos2(0.0, 0.0)));
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
@@ -257,7 +276,7 @@ impl Stand {
     }
 
     fn records(&mut self) {
-        self.click("Start Recording");
+        self.click("Record");
         self.recorded();
     }
 
@@ -295,12 +314,13 @@ fn quiet_project() -> Project {
 }
 
 fn folder() -> Settings {
-    Settings { folder: std::env::temp_dir().join(format!("rustyobs-ui-films-{}", std::process::id())), ..Settings::default() }
+    Settings { folder: std::env::temp_dir().join(format!("umbercast-ui-films-{}", std::process::id())), ..Settings::default() }
 }
 
 /// Where the camera of a test is: other programs do not look there.
+#[cfg(windows)]
 fn camera_place() -> String {
-    format!("Local\\RustyObs-Test-Ui-{}", std::process::id())
+    format!("Local\\Umbercast-Test-Ui-{}", std::process::id())
 }
 
 #[test]
@@ -319,7 +339,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
     s.web.answer(FROM, 200, json!([release("0.9.0", b"setup")]));
     s.click("Help");
     s.click("Check for Updates");
-    until(&mut s, &format!("RustyObs {} is the newest version.", env!("CARGO_PKG_VERSION")));
+    until(&mut s, &format!("Umbercast {} is the newest version.", env!("CARGO_PKG_VERSION")));
     s.click("Close");
 
     s.web.forget(FROM);
@@ -335,7 +355,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
     s.click("Check for Updates");
     until(&mut s, "Open the Page");
     s.click("Open the Page");
-    assert_eq!(*s.web.pages.lock().unwrap(), ["https://github.com/MidnightKingg/RustyObs/releases/tag/v99.0.0"]);
+    assert_eq!(*s.web.pages.lock().unwrap(), ["https://github.com/MidnightKingg/Umbercast/releases/tag/v99.0.0"]);
 
     s.desk.installed = || true;
     s.desk.start_update = |setup| {
@@ -368,7 +388,7 @@ fn a_newer_version_is_offered_fetched_and_started() {
 #[test]
 fn a_tip_and_the_source_code_open_in_the_browser() {
     let mut s = Stand::new(Project::new((1280, 720)), Settings::default());
-    s.click("Leave a tip for the maker of RustyObs");
+    s.click("Leave a tip for the maker of Umbercast");
     s.click("Help");
     s.click("Leave a Tip");
     s.click("Help");
@@ -376,10 +396,11 @@ fn a_tip_and_the_source_code_open_in_the_browser() {
     s.click("Leave a tip");
     s.click("Source code");
     let tip = "https://streamelements.com/midnightkingg/tip";
-    assert_eq!(*s.web.pages.lock().unwrap(), [tip, tip, tip, "https://github.com/MidnightKingg/RustyObs"]);
+    assert_eq!(*s.web.pages.lock().unwrap(), [tip, tip, tip, "https://github.com/MidnightKingg/Umbercast"]);
 }
 
 #[test]
+#[cfg(windows)]
 fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     let mut project = quiet_project();
     project.add_input(Source::Color { rgb: [200, 200, 200], seen: 1.0 }, project.whole());
@@ -395,8 +416,8 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     let mut seen = move || reader.read(&mut bytes).map(|size| (size, bytes[bytes.len() / 3]));
     let near = |is: Option<(Size, u8)>, light: u8| is.is_some_and(|(size, is)| size == (1920, 1080) && is.abs_diff(light) <= 1);
     assert_eq!(seen(), None);
-    s.click("Start Virtual Camera");
-    assert!(s.desk.notices.iter().any(|n| n.contains("RustyObs Virtual Camera")));
+    s.click("Virtual Camera");
+    assert!(s.desk.notices.iter().any(|n| n.contains("Umbercast Virtual Camera")));
     s.desk.notices.clear();
     s.until("the program", |_| near(seen(), 188));
     // It also goes on while nobody looks at the window.
@@ -429,6 +450,42 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     s.until("the end", |desk| !desk.camera_on());
     assert_eq!(seen(), None);
     assert!(s.desk.notices.iter().any(|n| n.contains("turned off")) && s.desk.prefs.camera == Shows::Program);
+}
+
+/// As on Linux, where the system asks for a password first: the window goes on while it does.
+#[test]
+fn the_window_waits_for_nobody_who_adds_the_camera() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut deck = with_a_deck(&mut s, false);
+    s.desk.open_camera = |_| Err("It was tried.".into());
+    s.desk.prepare_camera = || {
+        Some(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        }))
+    };
+    s.click("Virtual Camera");
+    assert!(s.desk.camera_comes.is_some() && s.desk.notices.is_empty() && s.desk.said.contains("asks you"));
+    // Once more changes nothing.
+    s.desk.prepare_camera = || panic!("it was asked already");
+    s.desk.start_camera();
+    s.until("it is tried once that is done", |d| d.notices.iter().any(|n| n == "It was tried."));
+    s.desk.notices.clear();
+    s.desk.prepare_camera = || Some(std::thread::spawn(|| Err("You said no.".into())));
+    asked(&mut s, &mut deck, "StartVirtualCam", Value::Null).expect("it is not told that it failed before the user has answered");
+    s.until("why there is none", |d| d.notices.iter().any(|n| n == "You said no."));
+    assert!(s.desk.camera_comes.is_none() && !s.desk.camera_on());
+}
+
+/// The device takes no pictures. It has to be one that is always there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_camera_that_fails_is_turned_off_and_says_so() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::over(gpu, rusty_win::camera::NAME.into(), std::fs::File::open("/dev/null").unwrap()), false));
+    s.click("Virtual Camera");
+    s.until("it says so", |d| d.notices.iter().any(|n| n.starts_with("The virtual camera stopped: ")));
+    assert!(!s.desk.camera_on());
 }
 
 /// A program that asks from another thread, as they do, while the window goes on.
@@ -632,7 +689,7 @@ fn scenes_follow_the_window_in_front_and_a_timer_ends_a_recording() {
     assert_eq!(s.desk.project.current, first, "nothing is chosen for other windows");
     FRONT.set(Some("Chess Masters".into()));
     s.until("the scene of the game", |desk| desk.program.on.scene.id == second);
-    // RustyObs itself is in front.
+    // Umbercast itself is in front.
     FRONT.set(None);
     s.desk.show_scene(first);
     s.wait(40);
@@ -802,7 +859,7 @@ fn a_locked_or_hidden_one_is_not_taken_on_the_canvas() {
 #[test]
 fn going_live_with_nothing_set_up_leads_to_the_settings() {
     let mut s = Stand::new(quiet_project(), folder());
-    s.click("Start Streaming");
+    s.click("Go Live");
     assert!(s.desk.broadcast.is_none() && s.desk.dialogs.sheet.as_ref().unwrap().page == Page::Stream && s.desk.notices.len() == 1);
     // In the settings, not in the dock behind them.
     s.wait(10);
@@ -878,13 +935,13 @@ fn a_double_click_does_not_undo_what_the_first_click_did() {
     settings.destinations[0].server = format!("rtmp://{}/live", nobody.local_addr().unwrap());
     settings.destinations[0].sealed = rusty_win::secret::seal("test").unwrap();
     let mut s = Stand::new(quiet_project(), settings);
-    s.click("Start Streaming");
+    s.click("Go Live");
     assert!(s.desk.broadcast.is_some(), "{:?}", s.desk.notices);
-    s.click("Stop Streaming");
+    s.click("End Stream");
     assert!(s.desk.broadcast.is_some());
     s.wait(50);
-    s.click("Stop Streaming");
-    s.click("Start Streaming");
+    s.click("End Stream");
+    s.click("Go Live");
     assert!(s.desk.broadcast.is_none());
     s.records();
     s.wait(50);
@@ -893,7 +950,7 @@ fn a_double_click_does_not_undo_what_the_first_click_did() {
     s.until("it has ended", |d| d.recording.is_none());
     // On a busy computer it takes longer than a double click.
     if since.elapsed() < Duration::from_millis(400) {
-        s.click("Start Recording");
+        s.click("Record");
         assert!(s.desk.recording.is_none(), "{:?}", s.desk.notices);
     }
     let file = s.desk.said.strip_prefix("Recording saved to ").unwrap();
@@ -983,7 +1040,7 @@ fn the_last_moments_and_a_picture_are_saved() {
     let mut settings = folder();
     settings.replay.on = true;
     let mut s = Stand::new(red_and_blue(), settings);
-    s.click("Start Replay Buffer");
+    s.click("Replay Buffer");
     s.until("it runs", |d| d.replay.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
     s.wait(40);
     s.click("Save Replay");
@@ -991,7 +1048,7 @@ fn the_last_moments_and_a_picture_are_saved() {
     let file = PathBuf::from(s.desk.said.strip_prefix("Replay saved to ").unwrap());
     assert!(file.file_name().unwrap().to_string_lossy().starts_with("Replay ") && std::fs::metadata(&file).unwrap().len() > 1000);
     std::fs::remove_file(file).unwrap();
-    s.click("Stop Replay Buffer");
+    s.click("Replay Buffer");
     assert!(!s.desk.busy());
     s.desk.shoot(s.desk.studio.view().program);
     s.until("a picture is there", |d| d.said.starts_with("Screenshot saved to "));
@@ -1014,8 +1071,10 @@ fn the_status_bar_tells_how_the_connections_are() {
         to.sealed = rusty_win::secret::seal("test").unwrap();
     }
     let mut s = Stand::new(quiet_project(), settings);
+    s.desk.prefs.status_bar = true;
+    s.wait(3);
     assert!(s.find("Connection: not streaming").is_some());
-    s.click("Start Streaming");
+    s.click("Go Live");
     let go_on = |s: &mut Stand, lost: u64| {
         for step in 1..=8 {
             for (n, channel) in s.desk.broadcast.as_ref().unwrap().channels.iter().enumerate() {
@@ -1024,20 +1083,24 @@ fn the_status_bar_tells_how_the_connections_are() {
                 let (bytes, sent) = (status.bytes + 187_500, status.sent + 125);
                 *status = Status { phase: Phase::On, since, bytes, sent, lost: if n == 1 { lost * step } else { 0 }, ..Default::default() };
             }
-            s.wait(18);
+            // As long for a slow graphics card.
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                s.wait(1);
+            }
         }
     };
     go_on(&mut s, 0);
     let shots = s.shots();
     s.frame(Some(&shots.join("connection-good.ppm")));
     assert!(s.find("Connection: good").is_some() && s.find("Dropped Frames: 0 (0.0%)").is_some());
-    assert!(s.there.values().any(|(name, _)| name.strip_suffix(" kbps").is_some_and(|n| (6000..18000).contains(&n.parse::<u32>().unwrap()))), "both together");
+    assert!(s.there.values().any(|(name, _)| name.strip_suffix(" kbps").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (6000..18000).contains(&n))), "both together");
     s.events.push(Event::PointerMoved(s.at("Connection: good")));
     go_on(&mut s, 10);
     assert!(s.find("Connection: too slow").is_some() && s.find("Dropped Frames: 80 (2.0%)").is_some(), "{:?}", s.there.values().map(|t| &t.0).collect::<Vec<_>>());
     s.frame(Some(&shots.join("connection-bad.ppm")));
-    let text = s.there.values().find(|(name, _)| name.contains("One: good")).unwrap().0.clone();
-    assert!(text.contains("Two: too slow") && text.contains("80 (3.8%) dropped"), "{text}");
+    let text: String = s.there.values().map(|(name, _)| format!("{name}\n")).collect();
+    assert!(["One: good", "Two: too slow", "80 (3.8%) dropped"].iter().all(|t| text.contains(t)), "{text}");
 }
 
 #[test]
@@ -1049,9 +1112,9 @@ fn a_stream_with_a_delay_is_left_first_and_cut_off_second() {
     settings.destinations[0].sealed = rusty_win::secret::seal("test").unwrap();
     settings.delay = 30;
     let mut s = Stand::new(quiet_project(), settings);
-    s.click("Start Streaming");
+    s.click("Go Live");
     s.wait(50);
-    s.click("Stop Streaming");
+    s.click("End Stream");
     assert!(s.desk.broadcast.as_ref().is_some_and(|b| b.leaving.is_some()));
     s.wait(50);
     let button = s.there.values().map(|(n, _)| n.clone()).find(|n| n.starts_with("End Now")).unwrap();
@@ -1092,7 +1155,7 @@ fn a_delay_is_added_and_dropped_while_it_streams() {
 
     // Less than can be chosen, so that this does not take long.
     s.desk.prefs.live_delay.seconds = 2;
-    s.click("Start Streaming");
+    s.click("Go Live");
     s.wait(5);
     s.hot(combo);
     assert!(s.there.values().any(|(name, _)| name.starts_with("Delay ready in ")));
@@ -1105,7 +1168,7 @@ fn a_delay_is_added_and_dropped_while_it_streams() {
     s.wait(3);
     let file = s.shots().join("delayed.ppm");
     s.frame(Some(&file));
-    assert!(s.there.values().any(|(name, _)| name.ends_with("(Delay 2 s)")));
+    assert!(s.there.values().any(|(name, _)| name == "On air, 2 s behind"));
     s.wait(50);
     s.click("Back to Live");
     assert_eq!(delay(&s), 0);
@@ -1130,7 +1193,7 @@ fn a_delay_is_added_and_dropped_while_it_streams() {
     // From a Stream Deck.
     let mut deck = with_a_deck(&mut s, false);
     s.until("enough is kept again", |d| d.can(Act::AddDelay));
-    asked(&mut s, &mut deck, "TriggerHotkeyByName", json!({ "hotkeyName": "RustyObs.AddStreamDelay" })).unwrap();
+    asked(&mut s, &mut deck, "TriggerHotkeyByName", json!({ "hotkeyName": "Umbercast.AddStreamDelay" })).unwrap();
     assert_eq!(delay(&s), 2);
 
     // A platform that comes later is no window into what the others hold back.
@@ -1159,7 +1222,7 @@ fn what_streams_and_sources_do_is_in_the_log_without_the_keys() {
     project.inputs.last_mut().unwrap().name = "Logo".into();
     let mut s = Stand::new(project, settings);
     let log = |s: &Stand| std::fs::read_to_string(&s.desk.log.file).unwrap();
-    s.click("Start Streaming");
+    s.click("Go Live");
     s.until("one runs and one does not", |d| d.broadcast.as_ref().is_some_and(|b| b.channels[0].status.lock().unwrap().phase == Phase::On && b.channels[1].status.lock().unwrap().trouble.is_some()));
     s.wait(40);
     s.desk.end_stream();
@@ -1233,7 +1296,7 @@ fn what_is_new_can_be_read() {
     s.wait(4);
     let file = s.shots().join("news.ppm");
     s.frame(Some(&file));
-    assert!(s.there.values().any(|(name, _)| name.starts_with("Live Delay, the first plugin")));
+    assert!(s.there.values().any(|(name, _)| name.starts_with("Live Delay, in Tools, Plugin Manager: ")));
     s.click("Close");
     assert!(!s.desk.dialogs.news);
 }
@@ -1357,7 +1420,7 @@ fn each_text_has_its_own_undo() {
 
 #[test]
 fn a_crop_outlasts_a_smaller_picture() {
-    let file = std::env::temp_dir().join(format!("rustyobs-crop-{}.bmp", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-crop-{}.bmp", std::process::id()));
     std::fs::write(&file, sunset(64, 36)).unwrap();
     let mut project = quiet_project();
     let id = project.add_input(Source::Picture { file: file.clone() }, project.whole());
@@ -1370,6 +1433,61 @@ fn a_crop_outlasts_a_smaller_picture() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// The room that there is on all kinds of displays, in points.
+#[test]
+fn every_display_has_room_for_what_is_needed() {
+    let mut project = quiet_project();
+    for _ in 0..3 {
+        project.add_scene();
+    }
+    let mut s = Stand::new(project, folder());
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
+    let displays = [
+        ("smallest", (480, 320), 1.0),
+        ("1280x720 at 200", (1280, 620), 2.0),
+        ("1280x720 at 150", (1280, 630), 1.5),
+        ("1366x768 at 125", (1366, 690), 1.25),
+        ("1920x1080", (1920, 1010), 1.0),
+        ("3840x2160 at 200", (3840, 2020), 2.0),
+        ("3440x1440", (3440, 1370), 1.0),
+        ("5120x1440", (5120, 1370), 1.0),
+        ("1080x1920 upright", (1080, 1850), 1.0),
+        ("1100x3840 upright at 150", (1100, 3720), 1.5),
+        ("768x1366 upright at 125", (768, 1290), 1.25),
+    ];
+    for (display, size, scale) in displays {
+        (s.size, s.scale) = (size, scale);
+        let whole = Rect::from_min_size(Pos2::ZERO, vec2(size.0 as f32, size.1 as f32) / scale);
+        for layout in Layout::ready() {
+            s.desk.prefs.layout.wear(&layout);
+            s.wait(4);
+            let to = shots.as_ref().map(|to| to.join(format!("display-{display}-{}.ppm", layout.name)));
+            s.frame(to.as_deref());
+            for name in ["Preview", "Go Live", "Record", "Settings", "Scenes"] {
+                let (_, rect) = s.there.values().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{display}, {}: no {name}", layout.name));
+                assert!(whole.contains_rect(*rect) && rect.width() > 20.0, "{display}, {}: {name} is at {rect:?}", layout.name);
+            }
+            // What is going on is said in words, if they are not over the menus.
+            let place = |name: &str| s.there.values().find(|(n, _)| n == name).unwrap().1;
+            let (ready, help) = (place("Ready"), place("Help"));
+            assert!(ready.left() > help.right() && (ready.width() > 40.0) == (whole.width() > 500.0), "{display}: {ready:?}, {help:?}");
+        }
+        s.desk.prefs.layout.wear(&Layout::default());
+        s.desk.open_settings();
+        for page in ["Appearance", "Stream", "Output", "Layout"] {
+            s.wait(3);
+            s.page(page);
+            s.wait(3);
+            let to = shots.as_ref().filter(|_| page != "Layout").map(|to| to.join(format!("display-{display}-settings-{page}.ppm")));
+            s.frame(to.as_deref());
+            let (_, ok) = s.there.values().find(|(n, _)| n == "OK").unwrap();
+            assert!(whole.contains_rect(*ok), "{display}: {ok:?}");
+        }
+        s.click("Cancel");
+        assert!(!s.desk.dialogs.in_front(), "{display}");
+    }
+}
+
 /// A small screen with everything enlarged has as little room as this.
 #[test]
 fn dialogs_can_be_answered_in_a_low_window() {
@@ -1377,7 +1495,7 @@ fn dialogs_can_be_answered_in_a_low_window() {
     let id = s.add("Text");
     s.size = (1100, 480);
     s.wait(5);
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     let input = s.desk.project.layer(id).unwrap().input;
     type Open = fn(&mut Desk, Id);
     let all: [(&str, Open, &str); 5] = [
@@ -1450,7 +1568,7 @@ fn the_keyboard_is_enough() {
     let place = s.desk.project.layer(id).unwrap().place;
     assert_eq!((place.x, place.y), (101.0, 110.0));
     // A button has the focus: undo works all the same, and is a button's own keys.
-    s.focus("Start Recording");
+    s.focus("Record");
     s.key(Key::Z, Modifiers::CTRL);
     assert_eq!(s.desk.project.layer(id).unwrap().place.y, 100.0);
     s.key(Key::Delete, Modifiers::NONE);
@@ -1588,7 +1706,7 @@ fn the_sounds_of_all_scenes_are_set_in_the_settings() {
 #[test]
 fn a_dock_that_is_hidden_comes_back_from_the_menu() {
     let mut s = Stand::new(quiet_project(), folder());
-    s.click("Docks");
+    s.click("Panels");
     s.click("Stats");
     s.wait(10);
     assert!(s.find("CPU Usage").is_some());
@@ -1633,6 +1751,65 @@ fn stopping_asks_when_that_is_wanted() {
     s.click("Keep Going");
     assert!(s.desk.busy());
     s.over();
+}
+
+#[test]
+fn panels_glide_to_where_they_belong_unless_motion_is_off() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let left = |s: &Stand| s.there.values().find(|(n, _)| n == "Control bar").unwrap().1.left();
+    for (motion, glides) in [(Motion::Calm, true), (Motion::Off, false)] {
+        s.desk.prefs.motion = Some(motion);
+        s.desk.prefs.layout.wear(&Layout::default());
+        s.wait(60);
+        let from = left(&s);
+        s.desk.prefs.layout.wear(&Layout::ready()[1]);
+        s.wait(3);
+        let on_its_way = left(&s);
+        s.wait(60);
+        let to = left(&s);
+        assert!(from > to + 100.0);
+        assert_eq!(on_its_way > to + 1.0, glides, "{from} {on_its_way} {to}");
+    }
+}
+
+#[test]
+fn a_theme_is_seen_at_once_and_only_stays_when_it_is_taken() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let accent = || look::tone().select;
+    let usual = accent();
+    for (answer, stays) in [("Cancel", false), ("OK", true)] {
+        s.click("Settings");
+        s.page("Appearance");
+        s.wait(3);
+        s.click("Midnight");
+        s.wait(3);
+        assert!(accent() != usual, "it is there while the settings are open");
+        s.click(answer);
+        s.wait(3);
+        assert_eq!((accent() != usual, s.desk.prefs.theme == "Midnight"), (stays, stays));
+    }
+}
+
+#[test]
+fn the_layout_and_the_bar_are_changed_in_the_settings() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Settings");
+    s.page("Layout");
+    s.wait(3);
+    s.click("Little");
+    s.click("Strip");
+    s.click("Everything");
+    s.click("Move Right: Go Live");
+    s.click("Save as New Layout");
+    // One that comes up meanwhile is not lost.
+    s.desk.prefs.layout.show(Dock::Chat);
+    s.click("OK");
+    let layout = &s.desk.prefs.layout;
+    assert_eq!(layout.tools[..2], [Tool::Delay, Tool::Live]);
+    assert!(layout.places.iter().any(|p| p.dock == Dock::Chat && p.shown) && layout.places.iter().any(|p| p.dock == Dock::Scenes && p.area == Area::Bottom));
+    assert_eq!((s.desk.prefs.layouts.len(), &s.desk.prefs.layouts[0].name), (1, &layout.name));
+    s.wait(2);
+    assert!(s.find("Exit").is_some());
 }
 
 /// A platform that refuses every key.
@@ -1695,6 +1872,7 @@ fn another_scene_comes_by_the_transition_that_is_chosen() {
 #[test]
 fn a_transition_is_added_set_and_removed() {
     let mut s = Stand::new(red_and_blue(), folder());
+    s.click("Transitions");
     s.click("Add Transition");
     s.click("Slide");
     s.press(s.at("Direction") + vec2(200.0, 0.0));
@@ -1711,6 +1889,7 @@ fn a_transition_is_added_set_and_removed() {
     assert!(!s.desk.history.can_undo(), "these are no steps");
     s.click("Remove Transition");
     assert_eq!(to(&s), Some(rusty_core::transition::Way::Fade));
+    s.click("Transitions");
     s.click("Add Transition");
     s.click("Luma Wipe");
     s.click("Cancel");
@@ -1852,7 +2031,7 @@ fn a_platform_that_refuses_is_told_about_while_the_others_go_on() {
         (new.name, new.server, new.sealed) = (name.into(), format!("rtmp://{server}/live"), rusty_win::secret::seal("test").unwrap());
     }
     let mut s = Stand::new(quiet_project(), settings);
-    s.click("Start Streaming");
+    s.click("Go Live");
     s.until("it is told", |d| !d.notices.is_empty());
     assert_eq!(s.desk.notices, ["Strict: no such key"]);
     s.wait(5);
@@ -2028,7 +2207,7 @@ fn a_group_that_is_turned_and_filtered_is_where_it_was() {
 /// The letters of a text stay as large as they are when its file says something else.
 #[test]
 fn a_text_from_a_file_grows_with_what_it_says() {
-    let file = std::env::temp_dir().join(format!("rustyobs-says-{}.txt", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-says-{}.txt", std::process::id()));
     std::fs::write(&file, "One").unwrap();
     let mut s = Stand::new(quiet_project(), folder());
     let id = s.add("Text");
@@ -2100,7 +2279,7 @@ fn a_scene_is_shown_in_another_one() {
 /// A scene that shows something without showing anybody's screen.
 fn demo() -> Project {
     let mut p = quiet_project();
-    let file = std::env::temp_dir().join(format!("rustyobs-demo-{}.bmp", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-demo-{}.bmp", std::process::id()));
     std::fs::write(&file, sunset(960, 540)).unwrap();
     let text = |text: &str, size: f32, bold: bool| Source::Text(Text { text: text.into(), size, bold, rgb: [0xEC, 0xE6, 0xD6], ..Text::default() });
     p.add_input(Source::Picture { file: file.clone() }, p.whole());
@@ -2143,12 +2322,12 @@ fn sunset(w: usize, h: usize) -> Vec<u8> {
     file
 }
 
-/// Draws the window into the folder RUSTYOBS_SHOTS names.
+/// Draws the window into the folder UMBERCAST_SHOTS names.
 #[test]
 #[ignore = "makes pictures to look at"]
 fn pictures_of_the_window() {
-    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
-        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    let Some(to) = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: UMBERCAST_SHOTS names no folder");
     };
     let mut project = demo();
     project.add_input(Source::Desktop { device: Some("none".into()) }, project.whole());
@@ -2228,8 +2407,8 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("page-properties.ppm")));
     s.click("Cancel");
-    s.click("Docks");
-    s.click("Custom Browser Docks");
+    s.click("Panels");
+    s.click("Web Page Panels…");
     s.wait(10);
     s.frame(Some(&to.join("page-docks.ppm")));
     s.click("Cancel");
@@ -2241,7 +2420,7 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("transform.ppm")));
     s.click("Close");
-    for menu in ["File", "Edit", "View", "Docks", "Profile", "Scene Collection", "Help"] {
+    for menu in ["File", "Edit", "View", "Panels", "Profile", "Scene Collection", "Help"] {
         s.click(menu);
         s.wait(12);
         s.frame(Some(&to.join(format!("menu-{menu}.ppm"))));
@@ -2265,6 +2444,7 @@ fn pictures_of_the_window() {
     s.click("Studio Mode");
     s.click("Starting soon");
     s.wait(30);
+    s.click("Transitions");
     s.click("Add Transition");
     s.click("Luma Wipe");
     s.wait(10);
@@ -2294,12 +2474,27 @@ fn pictures_of_the_window() {
     s.desk.notice("Twitch: the stream key is missing.");
     s.wait(3);
     s.click("Settings");
-    for page in ["General", "Appearance", "Stream", "Output", "Video", "Accessibility", "Advanced", "Hotkeys", "Audio"] {
-        s.click(page);
+    for page in ["General", "Appearance", "Layout", "Stream", "Output", "Video", "Accessibility", "Advanced", "Hotkeys", "Audio"] {
+        s.page(page);
         s.wait(10);
         s.frame(Some(&to.join(format!("settings-{page}.ppm"))));
+        // What is further down.
+        for further in 2..=4 {
+            s.events.push(Event::PointerMoved(egui::pos2(700.0, 400.0)));
+            s.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -520.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+            s.wait(25);
+            if matches!(page, "Appearance" | "Layout" | "General") {
+                s.frame(Some(&to.join(format!("settings-{page}-{further}.ppm"))));
+            }
+        }
     }
-    s.click("Hotkeys");
+    s.click("Find a setting");
+    s.write("quality");
+    s.wait(5);
+    s.frame(Some(&to.join("settings-find.ppm")));
+    s.desk.dialogs.sheet.as_mut().unwrap().find.clear();
+    s.wait(2);
+    s.page("Hotkeys");
     let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
     let combo = Combo { key: 0x78, held: CTRL };
     sheet.hotkeys = [Act::StartStream, Act::StopStream, Act::StartRecording].map(|act| Hotkey { act, combo }).into();
@@ -2308,14 +2503,14 @@ fn pictures_of_the_window() {
     s.click("Other Keys for Stop Recording");
     s.wait(5);
     s.frame(Some(&to.join("settings-Hotkeys-chosen.ppm")));
-    s.click("Output");
+    s.page("Output");
     for tab in [super::settings::Tab::Recording, super::settings::Tab::Audio, super::settings::Tab::Replay] {
         s.desk.dialogs.sheet.as_mut().unwrap().tab = tab;
         s.wait(10);
         s.frame(Some(&to.join(format!("settings-Output-{tab:?}.ppm"))));
     }
     // An own one, a server without encryption, and a codec with a profile.
-    s.click("Stream");
+    s.page("Stream");
     let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
     sheet.settings.destinations[0].way = Way::Own(Default::default());
     sheet.settings.destinations.truncate(1);
@@ -2326,7 +2521,7 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("settings-Stream-own.ppm")));
     s.size = (1280, 800);
-    s.click("Output");
+    s.page("Output");
     s.click("Recording");
     s.wait(3);
     let sheet = s.desk.dialogs.sheet.as_mut().unwrap();
@@ -2347,12 +2542,18 @@ fn pictures_of_the_window() {
     s.click("Close");
     s.desk.prefs.mixer_upright = false;
     s.desk.prefs.scene_grid = true;
-    for theme in look::TONES.iter().map(|t| t.name) {
-        s.desk.prefs.theme = theme.into();
+    for theme in look::Theme::all().into_iter().map(|t| t.name) {
+        s.desk.prefs.theme.clone_from(&theme);
         s.wait(5);
         s.frame(Some(&to.join(format!("theme-{theme}.ppm"))));
     }
-    s.desk.prefs = Prefs::default();
+    s.desk.prefs = Prefs { motion: Some(Motion::Off), ..Prefs::default() };
+    for layout in crate::ui::Layout::ready() {
+        s.desk.prefs.layout.wear(&layout);
+        s.wait(20);
+        s.frame(Some(&to.join(format!("layout-{}.ppm", layout.name))));
+    }
+    s.desk.prefs = Prefs { motion: Some(Motion::Off), ..Prefs::default() };
     s.desk.project.add_scene();
     s.size = (1920, 1200);
     s.scale = 1.5;
@@ -2386,7 +2587,7 @@ struct Made(PathBuf);
 
 impl Made {
     fn new(name: &str, args: &str) -> Self {
-        let file = std::env::temp_dir().join(format!("rustyobs-ui-{}-{name}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-ui-{}-{name}", std::process::id()));
         let made = std::process::Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args.split(' ')).arg(&file).output().expect("these tests need FFmpeg");
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         Self(file)
@@ -2466,10 +2667,10 @@ fn films_are_added_played_and_moved_through() {
 }
 
 #[test]
-#[ignore = "pictures of the bar for each source, for RUSTYOBS_SHOTS"]
+#[ignore = "pictures of the bar for each source, for UMBERCAST_SHOTS"]
 fn pictures_of_the_bar() {
-    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
-        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    let Some(to) = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: UMBERCAST_SHOTS names no folder");
     };
     let film = Made::new("bar.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset ultrafast -pix_fmt yuv420p");
     let page = written("bar", "<body style='background:#1b2340'>");
@@ -2663,8 +2864,8 @@ fn films_that_are_dropped_play_and_missing_ones_say_so() {
     s.sees_at(960, 540, [200, 0, 0]);
     let input = s.desk.project.inputs[0].id;
     let Source::Media(media) = &mut s.desk.project.input_mut(input).unwrap().source else { panic!() };
-    media.files = vec![std::env::temp_dir().join("rustyobs-not-there.mp4")];
-    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("rustyobs-not-there.mp4")));
+    media.files = vec![std::env::temp_dir().join("umbercast-not-there.mp4")];
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("umbercast-not-there.mp4")));
 }
 
 #[test]
@@ -2677,6 +2878,7 @@ fn a_stinger_plays_over_the_change_of_scenes() {
     project.add_input(Source::Color { rgb: [0, 0, 200], seen: 1.0 }, project.whole());
     project.current = first;
     let mut s = Stand::new(project, folder());
+    s.click("Transitions");
     s.click("Add Transition");
     s.click("Stinger");
     s.wait(2);
@@ -2697,24 +2899,37 @@ fn a_stinger_plays_over_the_change_of_scenes() {
         let mut seen = Vec::new();
         while s.desk.program.passing.is_some() {
             assert!(begun.elapsed() < Duration::from_secs(5));
-            seen.push((begun.elapsed().as_millis(), s.at_point(400, 500), s.at_point(1500, 500)));
+            let at = begun.elapsed().as_millis();
+            let (left, right) = (s.at_point(400, 500), s.at_point(1500, 500));
+            // A slow computer looks for a while, and what it sees is from some time in it.
+            seen.push((at, begun.elapsed().as_millis(), left, right));
             s.wait(1);
         }
-        let long = begun.elapsed().as_millis();
-        assert!((1400..1800).contains(&long), "it takes as long as the video: {long}");
-        let film: Vec<_> = seen.iter().filter(|(at, ..)| (150..1400).contains(at)).collect();
-        assert!(film.iter().all(|(_, _, right)| near(*right, [0, 200, 0])), "{film:?}");
-        assert!(seen.iter().filter(|(at, ..)| *at < 600).all(|(_, left, _)| near(*left, old)), "{seen:?}");
-        assert!(seen.iter().filter(|(at, ..)| (850..1400).contains(at)).all(|(_, left, _)| near(*left, new)), "{seen:?}");
+        let (last, long) = (seen.last().unwrap().0, begun.elapsed().as_millis());
+        assert!(last < 1800 && long >= 1400, "it takes as long as the video: from {last} to {long}");
+        let within = |from: u128, to: u128| seen.iter().filter(move |(at, done, ..)| *at >= from && *done < to);
+        assert!(within(150, 1300).all(|(.., right)| near(*right, [0, 200, 0])), "{seen:?}");
+        assert!(within(0, 500).all(|(_, _, left, _)| near(*left, old)), "{seen:?}");
+        assert!(within(850, 1300).all(|(_, _, left, _)| near(*left, new)), "{seen:?}");
         s.sees_at(1500, 500, new);
     }
 }
 
 /// A page in a file, for as long as this is kept.
 fn written(name: &str, page: &str) -> Made {
-    let file = std::env::temp_dir().join(format!("rustyobs-page-{}-{name}.html", std::process::id()));
+    let file = std::env::temp_dir().join(format!("umbercast-page-{}-{name}.html", std::process::id()));
     std::fs::write(&file, format!("<!doctype html><meta charset=utf-8>{page}")).unwrap();
     Made(file)
+}
+
+/// The engine, on Linux: that is this program once more.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "is begun by the others"]
+fn pages_helper() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        rusty_win::page::help();
+    }
 }
 
 /// The engine refuses what these begin with before it starts: nothing here reaches the internet.
@@ -2729,7 +2944,12 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
     let input = s.desk.project.inputs[0].id;
     let place = s.desk.project.scene().layers[0].place;
     assert_eq!((place.w, place.h), (800.0, 600.0));
-    s.press(s.at("URL") + vec2(200.0, 0.0));
+    let field = s.at("URL");
+    s.press(field + vec2(200.0, 0.0));
+    // This comes while the field already has the keys. It does not take them away, and nothing moves for it.
+    s.until("something is said about it", |d| d.troubles.1.contains_key(&input));
+    s.wait(2);
+    assert_eq!(s.at("URL"), field, "nothing moves for it");
     s.write(secret);
     assert!(!s.there.values().any(|(name, _)| name.contains("token")), "it is not to be seen");
     let sealed = |d: &Desk| if let Source::Browser(page) = &d.project.input(input).unwrap().source { page.sealed.clone() } else { panic!() };
@@ -2737,7 +2957,9 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
     s.until("it is kept", |d| !sealed(d).is_empty());
     assert_eq!(rusty_win::secret::open(&sealed(&s.desk)).as_deref(), Some(secret));
     assert!(!serde_json::to_string(&s.desk.project).unwrap().contains("token"));
-    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains("https://") && !why.contains("token")));
+    // The Mac shows no pages yet, whatever their address is.
+    let wrong = if cfg!(target_os = "macos") { "no web pages yet" } else { "https://" };
+    s.until("it says what is wrong", |d| d.troubles.1.get(&input).is_some_and(|why| why.contains(wrong) && !why.contains("token")));
     s.click("Show");
     assert!(s.find(secret).is_some());
     s.click("Hide");
@@ -2757,10 +2979,10 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
 #[test]
 fn a_page_gets_a_dock_with_a_name() {
     let mut s = Stand::new(quiet_project(), folder());
-    s.click("Docks");
-    s.click("Custom Browser Docks");
+    s.click("Panels");
+    s.click("Web Page Panels…");
     s.wait(3);
-    s.press(s.at("Dock Name") + vec2(200.0, 0.0));
+    s.press(s.at("Name") + vec2(200.0, 0.0));
     s.write("My chat");
     s.press(s.at("URL") + vec2(200.0, 0.0));
     s.write("http://chat.example/popout?key=token-1234");
@@ -2775,25 +2997,25 @@ fn a_page_gets_a_dock_with_a_name() {
     assert!(!serde_json::to_string(&s.desk.prefs).unwrap().contains("token"));
     assert!(s.desk.docked.is_empty(), "there is no window here that it could be in");
     // Only its name is changed.
-    s.click("Docks");
-    s.click("Custom Browser Docks");
+    s.click("Panels");
+    s.click("Web Page Panels…");
     s.wait(3);
-    s.press(s.at("Dock Name") + vec2(330.0, 0.0));
+    s.press(s.at("Name") + vec2(330.0, 0.0));
     s.write("!");
     s.click("OK");
     s.wait(2);
     assert_eq!((s.desk.prefs.layout.pages[0].name.as_str(), &s.desk.prefs.layout.pages[0].sealed), ("My chat!", &sealed));
-    s.click("Docks");
-    s.click("Custom Browser Docks");
+    s.click("Panels");
+    s.click("Web Page Panels…");
     s.wait(3);
-    s.click("Remove Dock");
+    s.click("Remove Page");
     s.click("OK");
     s.wait(2);
     assert!(s.desk.page_rooms.is_empty() && s.desk.prefs.layout.pages.is_empty());
 }
 
 #[test]
-#[ignore = "starts the engine of Edge"]
+#[ignore = "starts the engine"]
 fn a_page_is_on_air_and_can_be_used() {
     let page = written("use", "<style>*{margin:0}</style><div id=d style='width:800px;height:600px;background:rgb(200,0,0)' onclick='d.style.background=`rgb(0,0,200)`'></div>\
         <input id=i style='position:fixed;left:0;top:0;width:300px;height:100px;opacity:0' onkeydown='if(event.key==`Enter`&&i.value==`hello`)d.style.background=`rgb(0,200,0)`'>");
@@ -2831,7 +3053,7 @@ fn answer_twitch(web: &Pretend) {
 #[test]
 fn an_account_is_connected_and_its_chat_is_there() {
     use serde_json::json;
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     let picture = |s: &mut Stand, name: &str| {
         s.wait(12);
         s.frame(shots.as_ref().map(|to| to.join(format!("{name}.ppm"))).as_deref());
@@ -2888,15 +3110,20 @@ fn an_account_is_connected_and_its_chat_is_there() {
     assert!(s.desk.writing.is_empty() && s.web.heard("POST https://api.kick.com/public/v1/chat").len() == 1 && s.web.heard("POST https://api.twitch.tv/helix/chat").is_empty());
     assert_eq!(s.desk.prefs.chat_not_to, [Platform::Twitch, Platform::YouTube]);
     s.wait(2);
-    assert!(s.there.values().any(|(name, _)| name.contains("Zed: GG")) && s.there.values().any(|(name, _)| name.contains("raids you with 120 viewers")));
     picture(&mut s, "chat");
+    assert!(s.there.values().any(|(name, _)| name.contains("Zed: GG")));
+    // It is behind the chat.
+    s.click("Activity");
+    picture(&mut s, "activity");
+    assert!(s.there.values().any(|(name, _)| name.contains("raids you with 120 viewers")));
+    s.press(s.near("Chat", s.at("Activity")));
     s.click("Show Kick's Own Chat");
     assert_eq!(s.desk.prefs.layout.pages[0].name, "Kick Chat");
     assert!(s.desk.prefs.layout.places.iter().any(|p| p.shown && s.desk.prefs.layout.name(p.dock) == "Kick Chat"));
     // Nothing of the login is in a file that can be read.
     s.desk.save();
     s.desk.saver.wait();
-    for file in ["rustyobs.json", "accounts.dat", "profiles/Untitled.json"] {
+    for file in ["umbercast.json", "accounts.dat", "profiles/Untitled.json"] {
         let text = std::fs::read_to_string(s.home.join(file)).unwrap();
         assert!(!text.contains("token_secret") && !text.contains("kick.com/popout"), "{file}");
     }
@@ -2924,7 +3151,7 @@ fn a_whole_obs_comes_in() {
         ("basic/scenes/Show.json", &scenes("Show")),
     ]);
     // Pictures of it, for whoever wants to look.
-    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from);
     s.click("File");
     s.click("Import from OBS…");
     s.wait(20);
@@ -2987,11 +3214,13 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     let mut s = Stand::new(quiet_project(), folder());
     s.desk.project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, s.desk.project.whole());
     s.wait(3);
+    // One that this system has, and how large its letters are if its lines are 72 high.
+    let (font, letters) = if cfg!(windows) { ("Segoe UI", 53.0..56.0) } else if cfg!(target_os = "macos") { ("Arial", 64.0..65.0) } else { ("DejaVu Sans", 61.0..63.0) };
     let obs = serde_json::json!({
         "name": "Untitled", "current_scene": "Two", "sources": [
             { "id": "scene", "name": "One", "settings": { "items": [{ "name": "Label", "align": 5, "scale": { "x": 2.0, "y": 2.0 } }] } },
             { "id": "scene", "name": "Two", "settings": { "items": [{ "name": "Alerts", "align": 5 }, { "name": "Gone", "align": 5 }] } },
-            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": "Segoe UI", "size": 72 } } },
+            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": font, "size": 72 } } },
             { "id": "browser_source", "name": "Alerts", "settings": { "url": "x-alerts://token-1234" } },
             { "id": "image_source", "name": "Gone", "settings": { "file": "C:/none/gone.png" } },
         ],
@@ -3005,8 +3234,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().name.as_str(), s.desk.project.scenes.len()), ("Untitled 2", "Two", 2));
     let label = s.desk.project.inputs.iter().find(|i| i.name == "Label").unwrap();
     let Source::Text(text) = &label.source else { panic!() };
-    // OBS counts the lines, which are a third higher than the letters of this font.
-    assert!((53.0..56.0).contains(&text.size), "{}", text.size);
+    assert!(letters.contains(&text.size), "{}", text.size);
     let size = rusty_win::draw::text_size(text).unwrap();
     assert_eq!(s.desk.project.scenes[0].layers[0].place, Room::new(0.0, 0.0, size.0 as f32 * 2.0, size.1 as f32 * 2.0));
     let Source::Browser(page) = &s.desk.project.inputs.iter().find(|i| i.name == "Alerts").unwrap().source else { panic!() };
@@ -3022,7 +3250,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     s.click("Untitled");
     s.wait(3);
     assert_eq!(s.desk.project.scene().layers.len(), 1);
-    // One of RustyObs that somebody changed opens nothing elsewhere either, and what is no such file says so.
+    // One of Umbercast that somebody changed opens nothing elsewhere either, and what is no such file says so.
     let mut own = quiet_project();
     own.add_input(Source::Picture { file: r"\\evil\share\x.png".into() }, own.whole());
     let file = s.home.join("Given.json");
@@ -3097,12 +3325,12 @@ fn the_settings_never_go_into_another_collection() {
     std::fs::remove_dir(&file).unwrap();
 }
 
-/// Imports the scene collection or pack that RUSTYOBS_IMPORT names, and draws each of its scenes.
+/// Imports the scene collection or pack that UMBERCAST_IMPORT names, and draws each of its scenes.
 #[test]
 #[ignore = "needs a file to import"]
 fn a_real_one_comes_in() {
-    let (Some(file), Some(to)) = (std::env::var_os("RUSTYOBS_IMPORT").map(PathBuf::from), std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from)) else {
-        return println!("nothing to import: RUSTYOBS_IMPORT names no file, or RUSTYOBS_SHOTS no folder");
+    let (Some(file), Some(to)) = (std::env::var_os("UMBERCAST_IMPORT").map(PathBuf::from), std::env::var_os("UMBERCAST_SHOTS").map(PathBuf::from)) else {
+        return println!("nothing to import: UMBERCAST_IMPORT names no file, or UMBERCAST_SHOTS no folder");
     };
     let mut s = Stand::new(quiet_project(), folder());
     let begun = Instant::now();

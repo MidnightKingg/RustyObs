@@ -11,8 +11,9 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SPI_GETCLIENTAREAANIMATION, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -97,7 +98,7 @@ pub struct Window {
     pub title: String,
 }
 
-/// The windows that can be seen or are minimized, the topmost first. Not RustyObs' own.
+/// The windows that can be seen or are minimized, the topmost first. Not Umbercast's own.
 pub fn windows() -> Vec<Window> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
         unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
@@ -129,7 +130,7 @@ fn window(window: HWND) -> Option<Window> {
     }
 }
 
-/// The title of the window that the user works with. Nothing if that is RustyObs, or if there is none.
+/// The title of the window that the user works with. Nothing if that is Umbercast, or if there is none.
 pub fn in_front() -> Option<String> {
     let (mut title, mut process) = ([0; 512], 0);
     unsafe {
@@ -140,10 +141,15 @@ pub fn in_front() -> Option<String> {
     }
 }
 
-/// The window that the user works with, unless it is one of RustyObs or of Windows itself.
+/// The window that the user works with, unless it is one of Umbercast or of Windows itself.
 pub fn front_window() -> Option<isize> {
     let front = window(unsafe { GetForegroundWindow() })?;
     (!front.program.eq_ignore_ascii_case("explorer.exe")).then_some(front.handle)
+}
+
+/// Gives a window of ours the keyboard back, which a page in it had.
+pub fn take_keyboard(window: isize) {
+    _ = unsafe { SetFocus(Some(HWND(window as _))) };
 }
 
 /// The window that the user works with, if that is a game which fills its display.
@@ -273,7 +279,48 @@ pub fn dress(handle: isize, bar: [u8; 3], text: [u8; 3], dark: bool) {
     }
 }
 
-/// Leaves a window of RustyObs out of what is captured, or no longer does.
+/// Puts a window where it was the last time, `at` its corner. All of it is then on one of the displays that are
+/// there now, so on a smaller one it becomes smaller.
+pub fn settle(handle: isize, at: Option<(i32, i32)>) {
+    let window = HWND(handle as _);
+    let quietly = SWP_NOZORDER | SWP_NOACTIVATE;
+    if let Some((x, y)) = at {
+        // At first only there: with another display, it can get another scale, and with that another size.
+        _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | quietly) };
+    }
+    let mut now = RECT::default();
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetWindowRect(window, &mut now) }.is_err() || !unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool() {
+        return;
+    }
+    let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    let to = within(sides(now), sides(info.rcWork));
+    if to != sides(now) {
+        _ = unsafe { SetWindowPos(window, None, to[0], to[1], to[2] - to[0], to[3] - to[1], quietly) };
+    }
+}
+
+/// Moves something until it is in `room`, and makes it smaller if it has to be. Both are left, top, right and bottom.
+fn within(it: [i32; 4], room: [i32; 4]) -> [i32; 4] {
+    // Windows draws nothing in the outermost pixels of a window, except at the top.
+    const EDGE: i32 = 12;
+    let along = |n: usize, least: i32, most: i32| {
+        let size = (it[n + 2] - it[n]).min(most - least);
+        let from = it[n].clamp(least, most - size);
+        (from, from + size)
+    };
+    let ((left, right), (top, bottom)) = (along(0, room[0] - EDGE, room[2] + EDGE), along(1, room[1], room[3] + EDGE));
+    [left, top, right, bottom]
+}
+
+/// Whether the user wants things to move in windows: Windows' settings, Accessibility, Visual effects.
+pub fn animations() -> bool {
+    let mut on = BOOL::from(true);
+    _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    on.as_bool()
+}
+
+/// Leaves a window of Umbercast out of what is captured, or no longer does.
 pub fn hide_from_capture(handle: isize, hide: bool) {
     // Before Windows 10 2004 it stays in: nothing to be done about it.
     _ = unsafe { SetWindowDisplayAffinity(HWND(handle as _), if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
@@ -308,7 +355,7 @@ pub fn copy_secret(text: &str) {
     }
 }
 
-/// Whether this is the first RustyObs with this `name`; it is until it ends.
+/// Whether this is the first Umbercast with this `name`; it is until it ends.
 pub fn only_one(name: &str) -> bool {
     let Ok(first) = (unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }) else { return false };
     let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -355,6 +402,31 @@ pub fn bring_up(title: &str) {
 mod tests {
     use super::*;
 
+    /// Only this thread's idea of who has it: the windows are hidden, and the user's keyboard stays where it is.
+    #[test]
+    fn a_window_takes_the_keyboard_back_from_what_is_in_it() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_POPUP};
+        let new = |style, more: WINDOW_EX_STYLE, parent| unsafe { CreateWindowExW(more, w!("STATIC"), None, style, 0, 0, 1, 1, parent, None, None, None) }.unwrap();
+        let main = new(WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, None);
+        let page = new(WS_CHILD, WINDOW_EX_STYLE::default(), Some(main));
+        unsafe { SetFocus(Some(page)) }.unwrap_or_default();
+        assert_eq!(unsafe { GetFocus() }, page);
+        take_keyboard(main.0 as isize);
+        assert_eq!(unsafe { GetFocus() }, main);
+        unsafe { DestroyWindow(main) }.unwrap();
+    }
+
+    #[test]
+    fn a_window_comes_back_on_a_display_that_is_there() {
+        let (first, tall) = ([0, 0, 1920, 1032], [1920, -1393, 3020, 2375]);
+        assert_eq!(within([100, 100, 1380, 900], first), [100, 100, 1380, 900], "where it was");
+        assert_eq!(within([-8, 0, 960, 1040], first), [-8, 0, 960, 1040], "at the edge, as Windows puts it");
+        assert_eq!(within([2200, 500, 3480, 1300], first), [652, 244, 1932, 1044], "its display is gone");
+        assert_eq!(within([2000, -900, 3920, 300], tall), [1908, -900, 3032, 300], "it is not as wide");
+        assert_eq!(within([-5000, -5000, 5000, 5000], tall), [1908, -1393, 3032, 2387]);
+    }
+
     #[test]
     fn a_window_is_found_again_by_title_and_then_by_program() {
         let window = |handle, program: &str, title: &str| Window { handle, program: program.into(), title: title.into() };
@@ -388,7 +460,7 @@ mod tests {
     #[ignore = "opens a window beside all displays for the test after this"]
     fn another_program() {
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE};
-        let Ok(title) = std::env::var("RUSTYOBS_WINDOW") else { return };
+        let Ok(title) = std::env::var("UMBERCAST_WINDOW") else { return };
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         unsafe { CreateWindowExW(WS_EX_NOACTIVATE, windows::core::w!("STATIC"), PCWSTR(title.as_ptr()), WS_POPUP | WS_VISIBLE, -30_000, -30_000, 640, 360, None, None, None, None).unwrap() };
         std::thread::sleep(std::time::Duration::from_secs(20));
@@ -399,7 +471,7 @@ mod tests {
     fn a_game_of_another_program_is_found_and_shown() {
         use crate::{capture::{Capture, Target}, gpu::Gpu};
         let (me, title) = (std::env::current_exe().unwrap(), format!("Game {}", std::process::id()));
-        let mut child = std::process::Command::new(&me).args(["--ignored", "--exact", "desk::tests::another_program"]).env("RUSTYOBS_WINDOW", &title).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = std::process::Command::new(&me).args(["--ignored", "--exact", "desk::tests::another_program"]).env("UMBERCAST_WINDOW", &title).stdout(std::process::Stdio::null()).spawn().unwrap();
         let program = me.file_name().unwrap().to_str().unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let own = |list: Vec<Window>| list.into_iter().filter(|w| w.title == title).collect::<Vec<_>>();
@@ -430,7 +502,7 @@ mod tests {
         unsafe {
             let station = CreateWindowStationW(None, 0, all, None).unwrap();
             SetProcessWindowStation(station).unwrap();
-            let desktop = CreateDesktopW(w!("RustyObs test"), None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
+            let desktop = CreateDesktopW(w!("Umbercast test"), None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
             SetThreadDesktop(desktop).unwrap();
             copy_secret("pass wörd");
             for asks in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
@@ -445,7 +517,7 @@ mod tests {
 
     #[test]
     fn the_second_one_knows_that_it_is() {
-        let name = format!("RustyObs-test-{}", std::process::id());
+        let name = format!("Umbercast-test-{}", std::process::id());
         assert!(only_one(&name) && !only_one(&name));
     }
 

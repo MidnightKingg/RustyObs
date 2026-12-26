@@ -1,7 +1,7 @@
 //! Which scene viewers see and how the next one comes; and the Studio Mode, in which the next one is made
 //! ready beside the one that is on.
 
-use egui::{Button, CornerRadius, DragValue, Popup, Rect, ScrollArea, Slider, TextEdit, Ui, pos2, vec2};
+use egui::{Button, DragValue, Popup, Rect, ScrollArea, Slider, TextEdit, Ui, pos2, vec2};
 use rusty_core::project::{Id, Project};
 use rusty_core::transition::{LONGEST, Pace, Quick, SHORTEST, Shape, Shot, Side, Timed, Transition, Way};
 use rusty_win::clock::{SECOND, now};
@@ -39,7 +39,7 @@ fn there(project: &Project, scene: Id) -> bool {
     project.scenes.iter().any(|s| s.id == scene)
 }
 
-fn duration(ui: &mut Ui, millis: &mut u32) -> egui::Response {
+pub(super) fn duration(ui: &mut Ui, millis: &mut u32) -> egui::Response {
     ui.add(DragValue::new(millis).range(SHORTEST..=LONGEST).speed(10.0).suffix(" ms"))
 }
 
@@ -190,7 +190,7 @@ impl Desk {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(wide - 28.0, 24.0), egui::Sense::hover());
-            look::short_text(ui.painter(), rect.left_center(), rect.width(), "Quick Transitions", egui::FontId::proportional(12.0), tone().dim);
+            look::short_text(ui.painter(), rect.left_center(), rect.width(), "Quick Transitions", look::plain(12.0), tone().dim);
             let add = look::icon_button(ui, Icon::Add, "Add Quick Transition");
             Popup::menu(&add).show(|ui| {
                 let mut new = None;
@@ -441,7 +441,7 @@ fn edit_way(ui: &mut Ui, way: &mut Way) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for (one, name) in Shape::ALL {
-                    let button = Button::selectable(shape == &one, name).corner_radius(CornerRadius::same(4));
+                    let button = Button::selectable(shape == &one, name).corner_radius(look::corners());
                     if ui.add(button.min_size(vec2(122.0, 26.0))).clicked() {
                         *shape = one;
                     }

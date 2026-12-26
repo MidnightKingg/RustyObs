@@ -43,7 +43,7 @@ impl Desk {
         look::icon(ui.painter(), rect, super::sources::icon_of(&input.source), ink);
         let narrow = room.width() < NARROW;
         let (rect, name) = ui.allocate_exact_size(vec2(if narrow { room.width() * 0.2 } else { 150.0 }, 24.0), Sense::hover());
-        look::short_text(ui.painter(), Rect::left_center(&rect), rect.width(), &input.name, egui::FontId::proportional(13.0), tone().text);
+        look::short_text(ui.painter(), Rect::left_center(&rect), rect.width(), &input.name, look::plain(13.0), tone().text);
         name.on_hover_text(trouble.as_ref().map_or_else(|| input.name.clone(), |why| format!("{}: {why}", input.name)));
         let button = |ui: &mut Ui, icon, name: &str| if narrow { look::icon_button(ui, icon, name).clicked() } else { ui.button(name).clicked() };
         if ui.add_enabled_ui(!input.source.has_layers(), |ui| button(ui, Icon::Settings, "Properties")).inner {
@@ -73,7 +73,10 @@ impl Desk {
             Source::Game(game) => self.quick_game(ui, input, game),
             Source::Window { program, title, .. } | Source::Program { program, title } => {
                 let heard = input.source.is_sound();
-                list(ui, "Window", &window_label(program, title), if heard { 230.0 } else { 0.0 }, |ui| _ = window_list(ui, &self.devices.found().windows, program, title));
+                list(ui, "Window", &window_label(program, title), if heard { 230.0 } else { 0.0 }, |ui| {
+                    let found = self.devices.found();
+                    window_list(ui, if heard { &found.programs } else { &found.windows }, program, title);
+                });
                 if heard {
                     self.quick_sound(ui, input);
                 }
@@ -99,7 +102,7 @@ impl Desk {
             }
             Source::Desktop { device } | Source::Microphone { device } => {
                 let speakers = matches!(input.source, Source::Desktop { .. });
-                let of = |found: &Found| if speakers { found.speakers.clone() } else { found.microphones.clone() };
+                let of = |found: &Found| found.heard(speakers).to_vec();
                 let mine = match device {
                     None => "Default".to_owned(),
                     Some(id) => of(&known).into_iter().find(|d| d.id == *id).map_or("Not connected".into(), |d| d.name),

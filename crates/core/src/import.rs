@@ -45,8 +45,8 @@ impl About {
     pub fn title(self) -> &'static str {
         match self {
             Self::Lost => "These files are not there. Choose them again in the properties of the source.",
-            Self::Font => "These fonts are not installed. Until they are, Windows uses another one.",
-            Self::Unknown => "RustyObs has nothing like these. They were left out.",
+            Self::Font => "These fonts are not installed. Until they are, another one is used.",
+            Self::Unknown => "Umbercast has nothing like these. They were left out.",
             Self::Away => "These are on another computer or on the internet. They were left out, so that nothing is opened there without you.",
             Self::Other => "These may look or work a little differently.",
         }
@@ -136,12 +136,16 @@ pub fn stay_here(project: &mut Project) -> Notes {
     notes
 }
 
+/// Whether this leads to another computer.
+pub fn is_away(path: &str) -> bool {
+    path.contains("://") || path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/', '?'])
+}
+
 fn check(notes: &mut Notes, of: &str, files: Vec<&mut PathBuf>) {
     for file in files {
         let path = file.to_string_lossy().into_owned();
         // Even to look whether it is there would tell the other computer who the user is.
-        let away = path.contains("://") || path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/', '?']);
-        if away {
+        if is_away(&path) {
             note(notes, About::Away, format!("{of}: {path}"));
             *file = PathBuf::new();
         } else if !path.is_empty() && !file.exists() {
@@ -424,7 +428,7 @@ impl<'a> Import<'a> {
                 let (usual, address) = (Page::default(), word(of, "url"));
                 let sealed = if address.is_empty() { Some(String::new()) } else { self.here.seal(address) };
                 if sealed.is_none() {
-                    note(&mut self.notes, About::Other, format!("{name}: Windows cannot encrypt its address. Write it again in the properties."));
+                    note(&mut self.notes, About::Other, format!("{name}: its address cannot be encrypted. Write it again in the properties."));
                 }
                 Source::Browser(Page {
                     sealed: sealed.unwrap_or_default(),
@@ -438,12 +442,14 @@ impl<'a> Import<'a> {
                     refresh: yes(of, "restart_when_active", false),
                 })
             }
-            "monitor_capture" => {
-                let device = self.here.display(word(of, "monitor_id")).or_else(|| {
+            // On a Mac, the newer one is also for windows and programs, which it knows by numbers that do not last.
+            "monitor_capture" | "display_capture" | "screen_capture" if kind != "screen_capture" || whole(of, "type", 0) == 0 => {
+                let (called, cursor) = if kind == "monitor_capture" { ("monitor_id", "capture_cursor") } else { ("display_uuid", "show_cursor") };
+                let device = self.here.display(word(of, called)).or_else(|| {
                     note(&mut self.notes, About::Other, format!("{name}: its display is not there. The main one is used."));
                     self.here.display("")
                 });
-                Source::Display { device: device?, cursor: yes(of, "capture_cursor", true) }
+                Source::Display { device: device?, cursor: yes(of, cursor, true) }
             }
             "window_capture" => {
                 let (program, title) = window(of)?;
@@ -460,8 +466,8 @@ impl<'a> Import<'a> {
                 };
                 Source::Game(Game { pick, program, title, cursor: yes(of, "capture_cursor", true) })
             }
-            "dshow_input" => {
-                let called = word(of, "video_device_id").replace("#3A", ":").replace("#22", "#");
+            "dshow_input" | "v4l2_input" => {
+                let called = if kind == "v4l2_input" { word(of, "device_id").to_owned() } else { word(of, "video_device_id").replace("#3A", ":").replace("#22", "#") };
                 let device = self.here.webcam(&called).unwrap_or_else(|| {
                     note(&mut self.notes, About::Other, format!("{name}: its camera is not there. Choose one in its properties."));
                     // Not empty: that would be any camera.
@@ -470,7 +476,12 @@ impl<'a> Import<'a> {
                 Source::Webcam { device, off: !yes(of, "active", true) }
             }
             "wasapi_output_capture" => Source::Desktop { device: device() },
-            "wasapi_input_capture" => Source::Microphone { device: device() },
+            // It has the name of what listens to the speakers, and not theirs.
+            "pulse_output_capture" => Source::Desktop { device: device().map(|d| d.strip_suffix(".monitor").unwrap_or(&d).to_owned()) },
+            // A Mac gives the sound of all of them.
+            "coreaudio_output_capture" => Source::Desktop { device: None },
+            "sck_audio_capture" if whole(of, "type", 0) == 0 => Source::Desktop { device: None },
+            "wasapi_input_capture" | "pulse_input_capture" | "coreaudio_input_capture" => Source::Microphone { device: device() },
             "wasapi_process_output_capture" => {
                 let (program, title) = window(of)?;
                 Source::Program { program, title }
@@ -1040,6 +1051,38 @@ mod tests {
     }
 
     #[test]
+    fn what_obs_has_on_linux_comes_along() {
+        let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
+            "DesktopAudioDevice1": { "id": "pulse_output_capture", "name": "Speakers", "settings": { "device_id": "alsa_output.usb.monitor" } },
+            "AuxAudioDevice1": { "id": "pulse_input_capture", "name": "Mic", "settings": { "device_id": "default" } },
+            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Face", "id": 1 }, { "name": "Old", "id": 2 }] } },
+                { "name": "Face", "id": "v4l2_input", "settings": { "device_id": "Cam:/dev/video0" } }, { "name": "Old", "id": "v4l2_input", "settings": { "device_id": "/dev/video9" } }] }));
+        let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).unwrap().source.clone();
+        assert_eq!(of("Speakers"), Source::Desktop { device: Some("alsa_output.usb".into()) });
+        assert_eq!(of("Mic"), Source::Microphone { device: None });
+        assert_eq!(of("Face"), Source::Webcam { device: "Cam:/dev/video0".into(), off: false });
+        assert_eq!(of("Old"), Source::Webcam { device: "not there: /dev/video9".into(), off: false });
+        assert_eq!(got.notes[&About::Other].iter().filter(|n| n.contains("its camera is not there")).count(), 1, "{:?}", got.notes);
+    }
+
+    #[test]
+    fn what_obs_has_on_a_mac_comes_along() {
+        let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
+            "DesktopAudioDevice1": { "id": "coreaudio_output_capture", "name": "Speakers", "settings": { "device_id": "BlackHole2ch_UID" } },
+            "AuxAudioDevice1": { "id": "coreaudio_input_capture", "name": "Mic", "settings": { "device_id": "BuiltInMicrophoneDevice" } },
+            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Screen", "id": 1 }, { "name": "Old", "id": 2 }, { "name": "App", "id": 3 }] } },
+                { "name": "Screen", "id": "screen_capture", "settings": { "type": 0, "display_uuid": "second", "show_cursor": false } },
+                { "name": "Old", "id": "display_capture", "settings": { "display_uuid": "second" } },
+                { "name": "App", "id": "screen_capture", "settings": { "type": 2, "application": "com.example" } }] }));
+        let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).map(|i| i.source.clone());
+        assert_eq!(of("Speakers"), Some(Source::Desktop { device: None }));
+        assert_eq!(of("Mic"), Some(Source::Microphone { device: Some("BuiltInMicrophoneDevice".into()) }));
+        let screen = |cursor| Some(Source::Display { device: "display second".into(), cursor });
+        assert_eq!((of("Screen"), of("Old"), of("App")), (screen(false), screen(true), None));
+        assert_eq!(got.notes[&About::Unknown], ["App (screen_capture)"]);
+    }
+
+    #[test]
     fn groups_without_an_end_do_no_harm() {
         // Each in the one before, and scenes that show the next one four times.
         let mut sources: Vec<Value> = (0..3000).map(|n| json!({ "name": format!("g{n}"), "id": "group", "settings": { "items": [{ "name": format!("g{}", n + 1), "id": 1 }] } })).collect();
@@ -1113,7 +1156,7 @@ mod tests {
             // That of the picture and of its mask is the same line.
             assert_eq!(got.notes[&About::Away].len(), 7, "{away}: {:?}", got.notes);
         }
-        // One that RustyObs saved, and somebody changed.
+        // One that Umbercast saved, and somebody changed.
         let mut own = Project::new((1920, 1080));
         own.add_input(Source::Picture { file: r"\\evil\x.png".into() }, Rect::new(0.0, 0.0, 9.0, 9.0));
         own.add_input(Source::Picture { file: std::env::current_exe().unwrap() }, Rect::new(0.0, 0.0, 9.0, 9.0));

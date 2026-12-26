@@ -1,4 +1,4 @@
-//! The one clock: Windows' performance counter, from the moment RustyObs first looked at it.
+//! The one clock: Windows' performance counter, from the moment Umbercast first looked at it.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -37,6 +37,9 @@ pub fn now() -> i64 {
     let start = start();
     counter() - start
 }
+
+/// Waits this long.
+pub use std::thread::sleep as rest;
 
 pub fn date() -> Date {
     let t = unsafe { GetLocalTime() };

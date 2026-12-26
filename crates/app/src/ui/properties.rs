@@ -13,7 +13,7 @@ use super::dialogs::{answers, leaves, window};
 use super::pages::Typed;
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
-use crate::look::tone;
+use crate::look::{self, tone};
 use crate::sources::read;
 
 pub(super) struct Properties {
@@ -65,13 +65,21 @@ impl Desk {
             let tall = ui.ctx().content_rect().height();
             // In a low window, the settings are more important than the picture.
             let seen = !source.is_sound() && tall > 560.0;
+            let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), if seen { 200.0 } else { 18.0 }), Sense::hover());
             if seen {
-                let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
                 self.input_picture(ui, &input, room);
                 ui.add_space(4.0);
             }
+            // It comes and goes by itself, so it has room where nothing has to move for it: the user may be about to click.
             if let Some(why) = self.troubles.1.get(&input.id).filter(|why| !why.is_empty()) {
-                ui.add(egui::Label::new(RichText::new(why).color(tone().warn)).wrap());
+                let words = ui.painter().layout(why.clone(), look::plain(13.0), tone().warn, room.width() - 16.0);
+                let ground = if seen { room.with_min_y((room.bottom() - words.size().y - 10.0).max(room.top())) } else { room };
+                ui.painter().rect_filled(ground, look::corners(), tone().panel);
+                let label = egui::Label::new(RichText::new(why).font(look::plain(13.0)).color(tone().warn));
+                ui.new_child(egui::UiBuilder::new().max_rect(if seen { ground.shrink2(vec2(8.0, 5.0)) } else { room })).add(if seen { label.wrap() } else { label.truncate() });
+            } else {
+                // Or the fields below would be others when it comes or goes, and the one that is typed in would lose the keys.
+                ui.skip_ahead_auto_ids(1);
             }
             // As high as it can be at once: without `min_scrolled_height`, it would grow a little with every frame.
             let high = (tall - if seen { 420.0 } else { 216.0 }).max(80.0);
@@ -153,6 +161,15 @@ impl Desk {
         }
     }
 
+    /// Where the desktop asks what is captured: what was chosen can be the wrong one, or was not allowed.
+    fn choose_again(&self, ui: &mut Ui, id: Id) {
+        let open = self.studio.sources.open();
+        let Some(mut screen) = open.inputs.get(&id).and_then(|live| live.screen()).map(|s| s.lock().unwrap()).filter(|s| s.asks()) else { return };
+        if field(ui, "", |ui| ui.button("Choose Again")).on_hover_text("Your desktop asks you once more what Umbercast may show").clicked() {
+            screen.ask_again();
+        }
+    }
+
     fn edit_source(&mut self, ui: &mut Ui, id: Id, source: &mut Source) {
         let found = self.devices.found();
         let choose = |ui: &mut Ui, name: &str, mine: &str, list: &mut dyn FnMut(&mut Ui)| {
@@ -168,10 +185,12 @@ impl Desk {
                     }
                 });
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
+                self.choose_again(ui, id);
             }
             Source::Window { program, title, cursor } => {
                 choose_window(ui, &found.windows, program, title);
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
+                self.choose_again(ui, id);
             }
             Source::Game(game) => {
                 choose(ui, "Mode", game.pick.name(), &mut |ui| {
@@ -190,7 +209,7 @@ impl Desk {
                 };
                 field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{more}Nothing is put into the game. If it stays black, set the game to borderless window."))).wrap()));
             }
-            Source::Program { program, title } => choose_window(ui, &found.windows, program, title),
+            Source::Program { program, title } => choose_window(ui, &found.programs, program, title),
             Source::Webcam { device, off } => {
                 let mine = found.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 choose(ui, "Device", mine, &mut |ui| {
@@ -247,7 +266,7 @@ impl Desk {
             Source::Browser(page) => self.edit_page(ui, id, page),
             Source::Scene { .. } | Source::Group(_) => {}
             Source::Desktop { device } | Source::Microphone { device } => {
-                let list = if let Source::Desktop { .. } = before { &found.speakers } else { &found.microphones };
+                let list = found.heard(matches!(before, Source::Desktop { .. }));
                 device_choice(ui, list, device);
             }
         }

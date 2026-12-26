@@ -1,4 +1,4 @@
-//! The page of the settings on which keys are chosen for what RustyObs can do.
+//! The page of the settings on which keys are chosen for what Umbercast can do.
 
 use egui::{Button, Event, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::keys::{Act, Combo, Held, Hotkey, clash};
@@ -124,7 +124,7 @@ fn row(ui: &mut Ui, sheet: &mut Sheet, act: Act, name: &str, group: &str, all: &
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() * 0.45, 24.0), Sense::hover());
             if at == 0 {
-                look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 12.0, name, egui::FontId::proportional(13.0), tone().text);
+                look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 12.0, name, look::plain(13.0), tone().text);
             }
             let combo = mine.get(at).copied();
             let other = combo.and_then(|combo| clash(&sheet.hotkeys, &Hotkey { act, combo }));

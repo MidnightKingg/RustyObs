@@ -1,4 +1,4 @@
-# Checks every change on Windows and builds the setup. A tag such as v1.0.0 also makes a draft of its release.
+# Checks every change on Windows, on Linux and on a Mac, and builds what each of them installs. A tag such as v1.0.0 also makes a draft of its release.
 name: Build
 on:
   push:
@@ -35,16 +35,112 @@ jobs:
         shell: pwsh
       - name: Install it, start it, and remove it again
         shell: pwsh
-        run: ./tools/try-setup.ps1 (Get-Item target/release/RustyObs-*-Setup.exe)
+        run: ./tools/try-setup.ps1 (Get-Item target/release/Umbercast-*-Setup.exe)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: setup
-          path: target/release/RustyObs-*-Setup.exe
+          path: target/release/Umbercast-*-Setup.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      # For the build, for the tests, and a graphics card made of software.
+      - run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev libssl-dev ffmpeg
+          xvfb openbox xdotool dbus pipewire pipewire-pulse wireplumber pulseaudio-utils gnome-keyring mesa-vulkan-drivers
+          fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # One after the other: many of them watch how long something takes, and this computer is small.
+      - run: tools/world.sh cargo test --locked --no-fail-fast -- --test-threads 1
+      - run: ./build.sh
+      - name: Install it, start it, and remove it again
+        run: |
+          sudo apt-get install -y ./target/release/Umbercast-*.deb
+          test -e /etc/apparmor.d/umbercast
+          timeout 60 tools/world.sh sh -c 'umbercast & xdotool search --sync --onlyvisible --class umbercast && kill $! && wait $!'
+          sudo apt-get remove -y umbercast
+      # The package brought the engine of web pages along.
+      - run: tools/world.sh cargo test --locked -p rusty-win -- --ignored --exact page::tests::nothing_is_seen_before_the_page_is
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: target/release/Umbercast-*-Linux-*
+          if-no-files-found: error
+
+  mac:
+    # The oldest that GitHub has, and the newest.
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 80
+    env:
+      # As in build.sh.
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy && rustup default 1.98.1
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # A Mac is rarely free here, so one run shows all that is wrong, also after a step that failed or that hangs.
+      # This computer has no speakers and no microphone. BlackHole is both: what is played on it is heard from it.
+      - name: FFmpeg, and something to hear
+        if: ${{ !cancelled() }}
+        run: |
+          brew install --quiet ffmpeg switchaudio-osx
+          brew install --quiet --cask blackhole-2ch
+          sudo killall coreaudiod && sleep 5
+          SwitchAudioSource -t output -s "BlackHole 2ch"
+          SwitchAudioSource -t input -s "BlackHole 2ch"
+      # Not as an app, which would have to be allowed to see the screen first. And before one: it asks whether it may hear the
+      # microphone, nobody answers, and from then on no other program here gets sound.
+      - name: The tests that need a Mac to themselves
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
+      - run: tools/as-app.sh cargo test --locked --no-fail-fast -- --test-threads 1
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+      # What this Mac encodes with, and whether it records and streams with all of them.
+      - name: Record and stream
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        # Each up to three times: this Mac is shared, and stands still for a moment now and then, which costs a picture. What
+        # is wrong with Umbercast is wrong each time.
+        run: |
+          tools/as-app.sh bash -c '
+            wrong=0
+            for test in $(cargo test --locked -p umbercast -- --ignored --list | sed -n "s/^\(tests::.*\): test$/\1/p"); do
+              for try in 1 2 3; do
+                echo "=== $test, try $try"
+                cargo test --locked -p umbercast -- --ignored --nocapture --exact "$test" && continue 2
+              done
+              wrong=1
+            done
+            exit $wrong
+          '
+      - run: ./build.sh
+        if: ${{ !cancelled() }}
+      - name: Install it, start it, and remove it again
+        if: ${{ !cancelled() }}
+        run: tools/try-app.sh target/release/Umbercast-*-Mac-*.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.system }}
+          path: target/release/Umbercast-*-Mac-*.dmg
           if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,19 +150,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # RustyObs shows this to everybody who has an older version.
+      # Umbercast shows this to everybody who has an older version.
       - name: What is new, from the changelog
         run: awk -v version="${GITHUB_REF_NAME#v}" '/^## / { on = $2 == version; next } on' CHANGELOG.md | tee notes.md && grep -q '[a-z]' notes.md
+      # That of the older Mac: it is the one that also runs on both.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: setup
-      - name: The setup has to be the one of this tag
-        run: test -f "RustyObs-${GITHUB_REF_NAME#v}-Setup.exe"
-      # Proves that the setup was built here from this source: gh attestation verify <file> --repo <this one>
+          pattern: "{setup,linux,macos-15}"
+          merge-multiple: true
+          path: files
+      - name: They have to be those of this tag, and all of them
+        run: |
+          cd files && ls -l
+          version=${GITHUB_REF_NAME#v}
+          test -f "Umbercast-$version-Setup.exe" -a -f "Umbercast-$version-Linux-x86_64.deb" -a -f "Umbercast-$version-Linux-x86_64.tar.gz" -a -f "Umbercast-$version-Mac-arm64.dmg"
+          test "$(ls | wc -l)" = 4
+      # Proves that they were built here from this source: gh attestation verify <file> --repo <this one>
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: RustyObs-*-Setup.exe
-      - run: sha256sum RustyObs-*-Setup.exe | tee SHA256SUMS.txt
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "RustyObs ${GITHUB_REF_NAME#v}" --notes-file notes.md RustyObs-*-Setup.exe SHA256SUMS.txt
+          subject-path: files/*
+      - run: cd files && sha256sum * | tee ../SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Umbercast ${GITHUB_REF_NAME#v}" --notes-file notes.md files/* SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}

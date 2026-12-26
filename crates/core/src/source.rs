@@ -83,7 +83,7 @@ impl Default for Text {
         Self {
             text: "Text".into(),
             file: None,
-            font: "Segoe UI".into(),
+            font: if cfg!(windows) { "Segoe UI" } else { "sans-serif" }.into(),
             size: 96.0,
             bold: false,
             italic: false,

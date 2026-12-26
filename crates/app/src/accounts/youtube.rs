@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::{Accounts, Trouble, clean, text};
 use crate::settings::{Platform, Privacy};
 
-/// What the stream is called at YouTube that RustyObs uses each time.
-const NAME: &str = "RustyObs";
+/// What the stream is called at YouTube that Umbercast uses each time.
+const NAME: &str = "Umbercast";
 
 pub(super) struct Way {
     pub server: String,

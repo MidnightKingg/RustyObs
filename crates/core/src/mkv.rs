@@ -96,8 +96,8 @@ impl<W: Write> Mkv<W> {
         put(&mut b, 0x1549_A966, |b| {
             // Times in milliseconds.
             number(b, 0x2A_D7B1, 1_000_000);
-            text(b, 0x4D80, "RustyObs");
-            text(b, 0x5741, "RustyObs");
+            text(b, 0x4D80, "Umbercast");
+            text(b, 0x5741, "Umbercast");
             duration = b.len() as u64;
             nothing(b, 18);
         });

@@ -1,8 +1,11 @@
-//! FFmpeg, a program of its own that the user may have: it knows the codecs that Windows does not. RustyObs
+//! FFmpeg, a program of its own that the user may have: it knows the codecs that Windows does not. Umbercast
 //! runs it beside itself and talks with it through pipes.
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -13,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use rusty_core::codec::{RECORDED, STREAMED, Tool, Wish};
 use rusty_core::{Effort, Quality};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// What its file is called.
+pub const NAME: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 
 /// How long it may take to answer a question.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -21,7 +26,7 @@ const ANSWER: Duration = Duration::from_secs(10);
 pub struct Ffmpeg {
     pub file: PathBuf,
     pub version: String,
-    /// The encoders that RustyObs uses and that this one has.
+    /// The encoders that Umbercast uses and that this one has.
     tools: HashSet<&'static str>,
     /// It writes MP4 and MOV so that they can be played although nobody ended them.
     pub lasting: bool,
@@ -31,7 +36,7 @@ pub struct Ffmpeg {
 type Known = (PathBuf, Option<Option<Arc<Ffmpeg>>>);
 static KNOWN: Mutex<Known> = Mutex::new((PathBuf::new(), None));
 
-/// Which one it is. Empty: the one that is beside RustyObs, or that Windows finds.
+/// Which one it is. Empty: the one that is beside Umbercast, or that the system finds.
 pub fn choose(file: &Path) {
     let mut known = KNOWN.lock().unwrap();
     if known.0 != file {
@@ -50,12 +55,36 @@ pub fn get() -> Option<Arc<Ffmpeg>> {
 
 fn candidates(chosen: &Path) -> Vec<PathBuf> {
     if !chosen.as_os_str().is_empty() {
-        return vec![if chosen.is_dir() { chosen.join("ffmpeg.exe") } else { chosen.to_owned() }];
+        return vec![if chosen.is_dir() { chosen.join(NAME) } else { chosen.to_owned() }];
     }
     let own = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
     let path = std::env::var_os("PATH").unwrap_or_default();
-    // Not one that lies where RustyObs happens to be started.
-    own.into_iter().chain(std::env::split_paths(&path)).filter(|folder| folder.is_absolute()).map(|folder| folder.join("ffmpeg.exe")).collect()
+    // Homebrew and MacPorts put it there, and macOS does not tell programs that are not started from a terminal.
+    let brewed: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] } else { &[] };
+    // Not one that lies where Umbercast happens to be started.
+    own.into_iter().chain(std::env::split_paths(&path)).chain(brewed.iter().map(PathBuf::from)).filter(|folder| folder.is_absolute()).map(|folder| folder.join(NAME)).collect()
+}
+
+/// How one gets it.
+#[cfg(unix)]
+pub const HELP: &str = if cfg!(target_os = "macos") { "Install it with Homebrew: brew install ffmpeg" } else { "Install the package \"ffmpeg\" of your system" };
+
+/// That there is none, and what helps.
+#[cfg(unix)]
+pub fn missing() -> crate::Error {
+    crate::wrong(format!("Umbercast needs FFmpeg for this. {HELP}"))
+}
+
+/// That program, not started yet.
+fn program(file: &Path) -> Command {
+    let mut command = Command::new(file);
+    // Without a window of its own.
+    #[cfg(windows)]
+    command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    // What ends Umbercast from a terminal does not end it first: a recording would have no end.
+    #[cfg(unix)]
+    command.process_group(0);
+    command
 }
 
 impl Ffmpeg {
@@ -68,21 +97,40 @@ impl Ffmpeg {
         let mut tools: Vec<&'static Tool> = STREAMED.iter().flat_map(|s| s.tools).chain(RECORDED.iter().flat_map(|r| r.tools)).filter(|t| named.contains(t.name)).collect();
         tools.sort_by_key(|t| t.name);
         tools.dedup_by_key(|t| t.name);
+        let lasting = mp4.is_some_and(|m| m.contains("hybrid_fragmented"));
+        // What older ones make of plain pictures in JPEG-LS cannot be read.
+        tools.retain(|t| lasting || t.name != "jpegls");
         // Those of a graphics card are in it whether there is such a card or not.
         let tools = thread::scope(|s| {
             let tried: Vec<_> = tools.into_iter().map(|t| (t, t.hardware.then(|| s.spawn(move || works(file, t))))).collect();
             tried.into_iter().filter_map(|(t, trial)| trial.is_none_or(|t| t.join().unwrap_or(false)).then_some(t.name)).collect::<HashSet<_>>()
         });
-        Some(Self { file: file.to_owned(), version, tools, lasting: mp4.is_some_and(|m| m.contains("hybrid_fragmented")) })
+        Some(Self { file: file.to_owned(), version, tools, lasting })
+    }
+
+    /// Another program in its place.
+    #[cfg(all(test, unix))]
+    pub fn pretend(file: &Path) -> Self {
+        Self { file: file.to_owned(), version: String::new(), tools: HashSet::new(), lasting: true }
     }
 
     pub fn has(&self, tool: &Tool) -> bool {
         self.tools.contains(tool.name)
     }
 
+    /// What there is in a file, as the program says that comes with FFmpeg for this. Nothing if that makes no sense of it.
+    #[cfg(unix)]
+    pub(crate) fn about(&self, file: &Path, what: &str) -> crate::Result<Option<String>> {
+        let probe = self.file.with_file_name("ffprobe");
+        if !probe.is_file() {
+            return Err(crate::wrong(format!("{} is missing, which belongs to FFmpeg", probe.display())));
+        }
+        Ok(answer(&probe, &["-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", what, "-i", &format!("file:{}", file.display())], &[]))
+    }
+
     /// Starts it with these arguments.
     pub fn run(&self, args: &[String], answers: bool) -> io::Result<Run> {
-        let mut child = Command::new(&self.file)
+        let mut child = program(&self.file)
             .args(["-hide_banner", "-v", "error", "-y"])
             .args(args)
             .stdin(Stdio::piped())
@@ -90,7 +138,6 @@ impl Ffmpeg {
             .stderr(Stdio::piped())
             // This one says a lot, whatever FFmpeg is told.
             .env("SVT_LOG", "1")
-            .creation_flags(CREATE_NO_WINDOW.0)
             .spawn()?;
         let mut from = child.stderr.take();
         let said = thread::spawn(move || {
@@ -109,7 +156,7 @@ impl Ffmpeg {
 
 /// What it writes when it is started like this. Nothing if it fails, or takes too long.
 fn answer(file: &Path, args: &[&str], input: &[u8]) -> Option<String> {
-    let mut child = Command::new(file).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+    let mut child = program(file).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let (mut to, mut from) = (child.stdin.take()?, child.stdout.take()?);
     let input = input.to_owned();
     thread::spawn(move || to.write_all(&input));
@@ -142,6 +189,11 @@ pub struct Run {
 }
 
 impl Run {
+    /// Ends it now.
+    pub fn stop(&mut self) {
+        _ = self.child.kill();
+    }
+
     /// Waits until it is done with what it was given, or says why it is not.
     pub fn finish(mut self, patience: Duration) -> Result<(), String> {
         self.input = None;
@@ -181,8 +233,9 @@ mod tests {
     #[test]
     fn it_is_only_looked_for_where_it_belongs() {
         assert_eq!(candidates(Path::new("C:/tools/my.exe")), [PathBuf::from("C:/tools/my.exe")], "the one that was chosen, and no other");
-        assert!(candidates(Path::new("")).iter().all(|f| f.is_absolute() && f.ends_with("ffmpeg.exe")));
-        assert!(Ffmpeg::ask(Path::new("C:/Windows/System32/where.exe")).is_none(), "another program");
+        assert!(candidates(Path::new("")).iter().all(|f| f.is_absolute() && f.ends_with(NAME)));
+        let other = if cfg!(windows) { "C:/Windows/System32/where.exe" } else { "/bin/ls" };
+        assert!(Ffmpeg::ask(Path::new(other)).is_none(), "another program");
     }
 
     #[test]

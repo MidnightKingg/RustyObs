@@ -68,7 +68,7 @@ pub fn describe(video: &VideoFormat, audio: &AudioFormat) -> Vec<u8> {
             number("audiosamplesize", 16.0),
             number("audiochannels", 2.0),
             ("stereo".to_owned(), Value::Bool(true)),
-            ("encoder".to_owned(), Value::text(concat!("RustyObs ", env!("CARGO_PKG_VERSION")))),
+            ("encoder".to_owned(), Value::text(concat!("Umbercast ", env!("CARGO_PKG_VERSION")))),
         ]),
     ])
 }

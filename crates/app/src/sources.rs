@@ -212,12 +212,17 @@ impl Live {
             Kind::Camera(webcam) => webcam.trouble(),
             Kind::Played(player) => player.trouble(),
             Kind::Web(page) => page.trouble(),
+            Kind::Screen(capture) => capture.lock().unwrap().trouble(),
             _ => None,
         }
     }
 
     pub fn player(&self) -> Option<&Player> {
         if let Kind::Played(player) = &self.kind { Some(player) } else { None }
+    }
+
+    pub fn screen(&self) -> Option<&Mutex<Capture>> {
+        if let Kind::Screen(capture) = &self.kind { Some(capture) } else { None }
     }
 
     pub fn page(&self) -> Option<&page::Page> {
@@ -364,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_text_is_what_is_in_its_file() {
-        let file = std::env::temp_dir().join(format!("rustyobs-score-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-score-{}.txt", std::process::id()));
         let of = |bytes: &[u8]| {
             std::fs::write(&file, bytes).unwrap();
             read(&Text { file: Some(file.clone()), ..Text::default() }).text
@@ -379,7 +384,7 @@ mod tests {
     #[test]
     fn a_picture_that_is_being_written_stays_as_it_was() {
         let bmp = |wide: u8| [&b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0"[..], &[wide, 0, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0], &[0; 24], &[255; 64][..usize::from(wide) * 4]].concat();
-        let file = std::env::temp_dir().join(format!("rustyobs-cover-{}.bmp", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-cover-{}.bmp", std::process::id()));
         std::fs::write(&file, bmp(2)).unwrap();
         let mut project = Project::new((64, 36));
         project.add_input(Source::Picture { file: file.clone() }, project.whole());

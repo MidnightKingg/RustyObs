@@ -1,4 +1,4 @@
-//! The file of a recording. RustyObs writes it itself where it can; else FFmpeg does, which gets the
+//! The file of a recording. Umbercast writes it itself where it can; else FFmpeg does, which gets the
 //! pictures and the sound through a pipe.
 
 use std::fs::File;
@@ -24,7 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub struct Take {
     pub encoding: Encoding,
     pub file: Container,
-    /// Who writes the file if not RustyObs, and what it is told about the pictures.
+    /// Who writes the file if not Umbercast, and what it is told about the pictures.
     pub through: Option<(Arc<Ffmpeg>, Vec<String>)>,
     /// A bit for each track of sound that is in it.
     pub tracks: u8,
@@ -80,7 +80,7 @@ pub struct Piped {
 }
 
 impl Film {
-    /// Whether RustyObs can write such a file itself.
+    /// Whether Umbercast can write such a file itself.
     pub fn takes(codec: Codec, file: Container) -> bool {
         match file {
             Container::Mp4 => Mp4::<File>::takes(codec),

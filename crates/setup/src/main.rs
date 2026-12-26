@@ -1,5 +1,5 @@
-//! The setup of RustyObs. With the program behind it, it installs that; without, it removes it.
-//! `--quiet` does so without a window, and `--update` for a RustyObs that is about to end.
+//! The setup of Umbercast. With the program behind it, it installs that; without, it removes it.
+//! `--quiet` does so without a window, and `--update` for an Umbercast that is about to end.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -49,8 +49,8 @@ struct App {
 impl App {
     fn open(&self, events: &ActiveEventLoop) -> Result<(Pane, Gpu, Brush), String> {
         let gpu = Gpu::new().map_err(|e| no_card(&e))?;
-        let look = Window::default_attributes().with_title("RustyObs Setup").with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)).with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
-        let pane = Pane::new(events, &self.proxy, &gpu, look, "Dark")?;
+        let look = Window::default_attributes().with_title("Umbercast Setup").with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)).with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
+        let pane = Pane::new(events, &self.proxy, &gpu, look, (&rusty_look::Theme::default(), if rusty_win::desk::animations() { 0.16 } else { 0.0 }))?;
         let brush = Brush::new(&gpu).map_err(|e| no_card(&e))?;
         let later = self.proxy.clone();
         pane.ctx.set_request_repaint_callback(move |info| _ = later.send_event(Event::Repaint(info.delay)));
@@ -126,9 +126,9 @@ impl ApplicationHandler<Event> for App {
 /// Windows keeps the file of a program that runs, so a copy does it.
 /// shortcut: the copy stays among the temporary files, where the next one takes its place and Windows cleans up.
 fn elsewhere(me: &Path, quiet: bool) -> Result<(), String> {
-    let cannot = |e: std::io::Error| format!("RustyObs cannot be removed: {e}");
+    let cannot = |e: std::io::Error| format!("Umbercast cannot be removed: {e}");
     let temporary = std::env::temp_dir();
-    let copy = temporary.join("rustyobs-uninstall.exe");
+    let copy = temporary.join("umbercast-uninstall.exe");
     std::fs::copy(me, &copy).map_err(cannot)?;
     let folder = me.parent().unwrap_or(me);
     Command::new(&copy).arg("--from").arg(folder).args(quiet.then_some("--quiet")).current_dir(temporary).spawn().map(drop).map_err(cannot)

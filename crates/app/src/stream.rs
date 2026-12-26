@@ -985,13 +985,15 @@ pub mod tests {
         feed.video(VideoFormat { codec: Codec::H264, width: 2, height: 2, fps: 60, config: vec![1], bitrate: 0 });
         feed.audio(0, AudioFormat { name: String::new(), config: vec![1, 2], bitrate: 0 });
         let (tell, told) = std::sync::mpsc::channel();
-        let sender = sender(&feed, "key", move |mut client| {
+        let mut sender = sender(&feed, "key", move |mut client| {
             greet(&mut client);
             agree(&mut client);
             let mut all = Vec::new();
             _ = client.read_to_end(&mut all);
             tell.send(all).unwrap();
         });
+        // Or a jump would take a second, as long as what is left out.
+        sender.goal.encoding.fps = 60;
         let (later, status, stop) = (sender.later.clone(), sender.status.clone(), sender.stop.clone());
         set(&later.keep, 1000);
         let worker = thread::spawn(move || sender.run());

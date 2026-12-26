@@ -1,6 +1,6 @@
-//! What is in front of the window: questions, adding a source, its place in numbers, and what RustyObs is.
+//! What is in front of the window: questions, adding a source, its place in numbers, and what Umbercast is.
 
-use egui::{Button, CornerRadius, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
+use egui::{Button, DragValue, Id as Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use rusty_core::geometry::Rect as Room;
 use rusty_core::group::Group;
 use rusty_core::project::{Id, Input, Layer, Source, Text};
@@ -51,7 +51,7 @@ pub(super) struct Dialogs {
     pub page_docks: Option<Vec<PageDock>>,
     /// What the virtual camera shows.
     pub camera: bool,
-    /// The server for programs that control RustyObs.
+    /// The server for programs that control Umbercast.
     pub remote: Option<super::remote::Serving>,
     pub timers: bool,
     pub switcher: bool,
@@ -120,8 +120,8 @@ pub(super) struct Placing {
     was: Layer,
 }
 
-fn kinds() -> [Source; 15] {
-    [
+fn kinds() -> Vec<Source> {
+    vec![
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
@@ -142,15 +142,20 @@ fn kinds() -> [Source; 15] {
 
 /// A window in front of everything, with the rest behind a veil. Returns whether Escape was pressed.
 pub(super) fn modal(ui: &Ui, title: &str, width: f32, contents: impl FnOnce(&mut Ui)) -> bool {
-    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14));
-    let shown = egui::Modal::new(Key::unique(title)).frame(frame).show(ui.ctx(), |ui| {
-        ui.set_width(width);
+    bare_modal(ui, title, 16, |ui| {
+        ui.set_width(width.min(ui.ctx().content_rect().width() - 56.0));
         ui.label(RichText::new(title).font(look::strong(15.0)));
         ui.add_space(6.0);
         // In a low window, or with everything enlarged, the buttons at the end have to be reached.
         let room = ui.ctx().content_rect().height() - 90.0;
         if room < 600.0 { egui::ScrollArea::vertical().max_height(room).show(ui, contents).inner } else { contents(ui) }
-    });
+    })
+}
+
+/// The same without its name in it. `margin`: around what it has.
+pub(super) fn bare_modal(ui: &Ui, title: &str, margin: i8, contents: impl FnOnce(&mut Ui)) -> bool {
+    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(margin));
+    let shown = egui::Modal::new(Key::unique(title)).frame(frame).show(ui.ctx(), contents);
     // Beside it nothing happens: a click there should not throw away what was entered.
     shown.is_top_modal && !shown.any_popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
@@ -198,7 +203,7 @@ impl Desk {
         self.show_told(ui);
         self.show_arrival(ui);
         self.show_update(ui);
-        if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
+        if self.dialogs.about && modal(ui, "About Umbercast", 420.0, |ui| self.about(ui)) {
             self.dialogs.about = false;
         }
     }
@@ -271,9 +276,9 @@ impl Desk {
             (self.replay.is_some(), "The replay buffer ends, and what was not saved of it is lost."),
         ].iter().filter(|(on, _)| *on).map(|(_, text)| *text).collect();
         let (title, text, names) = match sure {
-            Sure::Close => ("Exit RustyObs?", running.as_str(), ["Stop and Exit", "Keep Going"]),
-            Sure::StartStream => ("Start Streaming?", "Your viewers will see and hear what is in the program from now on.", ["Start Streaming", "Cancel"]),
-            Sure::StopStream => ("Stop Streaming?", "The stream ends on all platforms.", ["Stop Streaming", "Keep Going"]),
+            Sure::Close => ("Exit Umbercast?", running.as_str(), ["Stop and Exit", "Keep Going"]),
+            Sure::StartStream => ("Go live?", "Your viewers will see and hear what is in the program from now on.", ["Yes, Go Live", "Cancel"]),
+            Sure::StopStream => ("End the stream?", "It ends on all platforms.", ["Yes, End It", "Keep Going"]),
             Sure::StopRecording => ("Stop Recording?", "What was recorded up to now is saved.", ["Stop Recording", "Keep Going"]),
             Sure::RemoveScene(id) => ("Remove Scene?", &*named(id), ["Remove", "Cancel"]),
             Sure::RemoveSources => ("Remove Source?", these.as_str(), ["Remove", "Cancel"]),
@@ -301,9 +306,9 @@ impl Desk {
     fn about(&mut self, ui: &mut Ui) {
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-            look::mark(ui.painter(), rect, tone().panel);
+            look::mark(ui.painter(), rect);
             ui.vertical(|ui| {
-                ui.label(format!("RustyObs {}", env!("CARGO_PKG_VERSION")));
+                ui.label(format!("Umbercast {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Free software under the GNU General Public License, version 3. It comes with no warranty.");
                 ui.label("It is not connected to OBS Studio or the OBS Project.");
                 ui.horizontal(|ui| {
@@ -321,7 +326,7 @@ impl Desk {
     }
 
     pub(super) fn add_source(&mut self) {
-        let kind = kinds()[5].clone();
+        let kind = Source::Display { device: String::new(), cursor: true };
         self.dialogs.adding = Some(Adding { name: String::new(), kind, old: None, visible: true });
     }
 
@@ -340,7 +345,7 @@ impl Desk {
             let high = 8.0 + 28.0 * kinds().len() as f32;
             let (left, right) = (room.with_max_x(room.left() + 216.0).with_max_y(room.top() + high), room.with_min_x(room.left() + 228.0).with_max_y(room.top() + high));
             ui.allocate_rect(room.with_max_y(left.bottom()), Sense::hover());
-            ui.painter().rect_filled(left, CornerRadius::same(4), tone().sunk);
+            ui.painter().rect_filled(left, look::corners(), tone().sunk);
             ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink(4.0)), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for kind in kinds() {
@@ -348,10 +353,10 @@ impl Desk {
                     let on = kind.label() == adding.kind.label();
                     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, kind.label()));
                     if on || response.hovered() || response.has_focus() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(3), if on { tone().select } else { tone().raised });
+                        ui.painter().rect_filled(rect, look::corners(), if on { tone().select } else { tone().raised });
                     }
                     look::icon(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(15.0, 0.0), vec2(16.0, 16.0)), icon_of(&kind), tone().text);
-                    look::short_text(ui.painter(), rect.left_center() + vec2(30.0, 0.0), rect.width() - 34.0, kind.label(), egui::FontId::proportional(13.0), tone().text);
+                    look::short_text(ui.painter(), rect.left_center() + vec2(30.0, 0.0), rect.width() - 34.0, kind.label(), look::plain(13.0), tone().text);
                     if response.double_clicked() {
                         answer = Some(0);
                     }
@@ -376,7 +381,7 @@ impl Desk {
                     ui.label("Add one there already is");
                 }
                 let list = ui.available_rect_before_wrap().with_max_y(right.bottom());
-                ui.painter().rect_filled(list, CornerRadius::same(4), tone().sunk);
+                ui.painter().rect_filled(list, look::corners(), tone().sunk);
                 if same.is_empty() {
                     hint(ui, list, if scenes { "There is no other scene that can be in this one." } else { "Sources of this kind that are in your scenes show up here." });
                 }
@@ -387,13 +392,13 @@ impl Desk {
                                 let on = adding.old == Some(*id);
                                 let (rect, response) = ui.allocate_exact_size(vec2(116.0, 88.0), Sense::click());
                                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, format!("Existing {name}")));
-                                ui.painter().rect_filled(rect, CornerRadius::same(4), if on { tone().select } else if response.hovered() { tone().raised } else { tone().panel });
+                                ui.painter().rect_filled(rect, look::corners(), if on { tone().select } else if response.hovered() { tone().raised } else { tone().panel });
                                 let room = Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.right() - 4.0, rect.bottom() - 22.0));
                                 match self.project.input(*id) {
                                     Some(input) => self.input_picture(ui, input, room),
                                     None => self.scene_picture(ui, *id, room),
                                 }
-                                look::short_text(ui.painter(), pos2(rect.left() + 5.0, rect.bottom() - 11.0), rect.width() - 10.0, name, egui::FontId::proportional(12.0), tone().text);
+                                look::short_text(ui.painter(), pos2(rect.left() + 5.0, rect.bottom() - 11.0), rect.width() - 10.0, name, look::plain(12.0), tone().text);
                                 if response.clicked() {
                                     adding.old = Some(*id);
                                 }
@@ -490,7 +495,7 @@ impl Desk {
                 (Source::Window { program, title, cursor: *cursor }, whole)
             }
             Source::Program { .. } => {
-                let (program, title) = found.windows.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
+                let (program, title) = found.programs.first().map(|w| (w.program.clone(), w.title.clone())).unwrap_or_default();
                 (Source::Program { program, title }, whole)
             }
             Source::Webcam { .. } => {

@@ -1,0 +1,11 @@
+# Allows everything, as without a profile. It is only there to name Umbercast: Ubuntu lets no program that it does not know
+# lock up parts of itself, and that is what the engine of web pages does with the scripts of a page.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile umbercast /usr/bin/umbercast flags=(unconfined) {
+  userns,
+
+  include if exists <local/umbercast>
+}

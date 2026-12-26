@@ -12,10 +12,9 @@ use rusty_core::obs::{Ini, acts, combos};
 use rusty_core::project::Size;
 use rusty_core::rtmp::Address;
 use rusty_core::{Codec, Container, Effort, TRACKS};
-use rusty_win::secret;
+use rusty_win::secret::{self, KEEPER};
 use serde_json::Value;
 
-use crate::look::TONES;
 use crate::settings::{By, Coding, Colors, Decay, Platform, Prefs, Settings, Split, Way, When};
 
 /// Something of OBS that can be brought along.
@@ -46,7 +45,7 @@ impl Found {
 
 /// Where OBS keeps everything when it is installed.
 pub fn installed() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("obs-studio")
+    crate::settings::kept().join("obs-studio")
 }
 
 /// Looks for what OBS has in `folder`: all of its settings, an OBS that was never installed, a copy of them, one
@@ -138,7 +137,7 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
         track.rate = if advanced { ini.whole(part, &format!("Track{n}Bitrate"), 160) } else { ini.whole(part, "ABitrate", 160) };
         track.name = if advanced { ini.word(part, &format!("Track{n}Name")).into() } else { String::new() };
         if track.rate > 192 {
-            told(About::Other, "Audio: Windows encodes at most 192 thousand bits a second for each track.".into());
+            told(About::Other, "Audio: Umbercast encodes at most 192 thousand bits a second for each track.".into());
         }
     }
     if advanced {
@@ -214,7 +213,7 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
 
     let at = PathBuf::from(ini.word(part, if film { "FFFilePath" } else if advanced { "RecFilePath" } else { "FilePath" }));
     // One on another computer is not even looked for: that would tell it who the user is.
-    let away = at.to_string_lossy().starts_with(['\\', '/']);
+    let away = rusty_core::import::is_away(&at.to_string_lossy());
     if !away && at.is_dir() {
         settings.folder = at;
     } else if at != Path::new("") {
@@ -289,7 +288,7 @@ fn effort(preset: &str) -> Effort {
     }
 }
 
-/// What is set for an encoder. Which one it is, RustyObs finds out by itself: the best one that this computer has.
+/// What is set for an encoder. Which one it is, Umbercast finds out by itself: the best one that this computer has.
 fn coding(encoder: &str, of: &Value) -> Coding {
     let usual = Coding::default();
     let whole = |key: &str| of[key].as_f64().map(|n| n as u32).filter(|n| *n > 0);
@@ -297,7 +296,7 @@ fn coding(encoder: &str, of: &Value) -> Coding {
     Coding { codec: codec(encoder), rate: whole("bitrate").unwrap_or(usual.rate), key: whole("keyint_sec").unwrap_or(usual.key), effort: effort(preset), ..usual }
 }
 
-/// A name for files with the signs that RustyObs has. OBS also knows those of other programs.
+/// A name for files with the signs that Umbercast has. OBS also knows those of other programs.
 fn pattern(of: &str) -> String {
     const OTHERS: [(&str, &str); 10] = [("%CRES", "%RES"), ("%ORES", "%RES"), ("%Y", "%CCYY"), ("%y", "%YY"), ("%m", "%MM"), ("%d", "%DD"), ("%H", "%hh"), ("%I", "%II"), ("%M", "%mm"), ("%S", "%ss")];
     let (mut out, mut rest) = (String::new(), of);
@@ -327,7 +326,7 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
     let platform = Platform::ALL.into_iter().find(is).unwrap_or(Platform::Other);
     settings.add_destination(platform);
     let Some(new) = settings.destinations.last_mut() else { return };
-    // As it was in OBS, and not as RustyObs would choose it.
+    // As it was in OBS, and not as Umbercast would choose it.
     new.way = Way::Shared;
     let encrypted = address.is_some_and(|a| a.encrypted);
     if platform == Platform::Other {
@@ -336,15 +335,15 @@ fn destination(settings: &mut Settings, service: &Value, keys: bool, told: &mut 
             told(About::Other, format!("Stream: the server of {} is not encrypted. Before anything is sent there, you have to allow it: Settings, Stream.", new.title()));
         }
     } else if encrypted {
-        // For any other, RustyObs has an encrypted one of the same platform.
+        // For any other, Umbercast has an encrypted one of the same platform.
         new.server = server.into();
     }
     if of["use_auth"] == true {
-        told(About::Other, format!("Stream: {} wants a user name and a password from OBS. RustyObs only sends a stream key.", new.title()));
+        told(About::Other, format!("Stream: {} wants a user name and a password from OBS. Umbercast only sends a stream key.", new.title()));
     }
     match (keys && !key.is_empty()).then(|| secret::seal(key)) {
         Some(Some(sealed)) => new.sealed = sealed,
-        Some(None) => told(About::Other, format!("Stream: Windows cannot encrypt the stream key of {}. Enter it again.", new.title())),
+        Some(None) => told(About::Other, format!("Stream: {KEEPER} cannot encrypt the stream key of {}. Enter it again.", new.title())),
         None => told(About::Other, format!("Stream: the stream key of {} did not come along. Enter it in Settings, Stream.", new.title())),
     }
 }
@@ -355,9 +354,7 @@ pub fn program(ini: &Ini, prefs: &mut Prefs) {
     prefs.on_top = window("AlwaysOnTop", false);
     prefs.hidden = window("HideOBSWindowsFromCapture", false);
     prefs.toolbar = window("ShowContextToolbars", true);
-    prefs.status_bar = window("ShowStatusBar", true);
     prefs.source_icons = window("ShowSourceIcons", true);
-    prefs.scene_grid = window("gridMode", false);
     prefs.mixer_upright = window("VerticalVolumeControl", window("VerticalVolControl", true));
     prefs.ask_start_stream = window("WarnBeforeStartingStream", false);
     prefs.ask_stop_stream = window("WarnBeforeStoppingStream", false);
@@ -378,19 +375,19 @@ pub fn program(ini: &Ini, prefs: &mut Prefs) {
     prefs.studio.stacked = window("StudioPortraitLayout", false);
     prefs.studio.names = window("StudioModeLabels", true);
     prefs.layout.locked = window("DocksLocked", false);
-    prefs.layout.tall = window("SideDocks", true);
     prefs.zoom = ini.whole("Appearance", "FontScale", 10) * 10;
     prefs.hotkeys = match ini.word("General", "HotkeyFocusType") {
         "DisableHotkeysInFocus" => When::Behind,
         "DisableHotkeysOutOfFocus" => When::InFront,
         _ => When::Always,
     };
-    if let Some(tone) = TONES.iter().find(|tone| ini.word("Appearance", "Theme").contains(tone.name)) {
-        prefs.theme = tone.name.into();
+    // How the window is arranged is Umbercast's own. Only who likes it light should not be left in the dark.
+    if ini.word("Appearance", "Theme").contains("Light") {
+        prefs.theme = "Light".into();
     }
     if ini.yes("Accessibility", "OverrideColors", false) {
         let color = |name: &str, usual: [u8; 3]| ini.get("Accessibility", name).and_then(|n| n.parse::<u32>().ok()).map_or(usual, |n| { let [r, g, b, _] = n.to_le_bytes(); [r, g, b] });
-        let usual = Colors::default();
+        let usual = Colors::CLASSIC;
         prefs.colors = Colors {
             chosen: color("SelectRed", usual.chosen),
             cropped: color("SelectGreen", usual.cropped),
@@ -421,7 +418,7 @@ mod tests {
 
     /// A folder for one test, with these files in it.
     fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let all = std::env::temp_dir().join(format!("rustyobs-obs-{name}-{}", std::process::id()));
+        let all = std::env::temp_dir().join(format!("umbercast-obs-{name}-{}", std::process::id()));
         for (file, text) in files {
             let file = all.join(file);
             fs::create_dir_all(file.parent().unwrap()).unwrap();

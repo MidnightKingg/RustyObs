@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn windows_is_asked_to_stay_awake() {
-        let awake = Awake::new("A test of RustyObs");
+        let awake = Awake::new("A test of Umbercast");
         let request = awake.0.unwrap();
         // It can be asked again, and taken back.
         unsafe { PowerSetRequest(request, PowerRequestDisplayRequired) }.unwrap();

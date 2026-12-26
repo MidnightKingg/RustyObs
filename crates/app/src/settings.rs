@@ -17,14 +17,15 @@ use rusty_core::naming::{USUAL, file_name};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Settings as Encoding};
 use rusty_win::ffmpeg::Ffmpeg;
-use rusty_win::{ask, clock, secret};
+use rusty_win::{ask, clock, desk, secret};
 use serde::{Deserialize, Serialize};
 
 use crate::film::{Film, Take};
 use crate::library::{self, FIRST, Shelf};
+use crate::look::Theme;
 use crate::stage::Shows;
 use crate::stream::Goal;
-use crate::ui::Layout;
+use crate::ui::{Layout, Tool};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -249,7 +250,13 @@ impl Destination {
         let key = match () {
             () if self.account => String::new(),
             () if self.sealed.is_empty() => return Err(format!("{title}: the stream key is missing.")),
-            () => secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?,
+            () => {
+                secret::ask_again();
+                secret::open(&self.sealed).ok_or_else(|| match secret::locked() {
+                    true => format!("{title}: the stream key cannot be read, as your keyring is locked or missing."),
+                    false => format!("{title}: the stream key was saved by another user or on another computer. Enter it again."),
+                })?
+            }
         };
         Ok(Goal { id: self.id, encoding, address, key, door: None, track: 0, delay: Duration::ZERO })
     }
@@ -265,7 +272,7 @@ pub struct Track {
     pub rate: u32,
 }
 
-/// Those that Windows' encoder can make.
+/// Those that the encoder of Windows can make.
 pub const SOUND_RATES: [u32; 4] = [96, 128, 160, 192];
 
 impl Default for Track {
@@ -386,8 +393,19 @@ pub struct Prefs {
     pub collection: String,
     /// How large the window was, and whether it was maximized.
     pub window: (u32, u32, bool),
+    /// Where it was, on all displays together.
+    pub place: Option<(i32, i32)>,
     pub layout: Layout,
+    /// Layouts that the user kept.
+    pub layouts: Vec<Layout>,
+    /// The name of the theme, and those that the user made.
     pub theme: String,
+    pub themes: Vec<Theme>,
+    /// How fast things move; nothing for as Windows is set.
+    pub motion: Option<Motion>,
+    /// Which look of the program these are for: a file from before there were several has none.
+    #[serde(default)]
+    pub design: u32,
     /// How large everything in the window is, in hundredths.
     pub zoom: u32,
     /// The window is left out of what displays show.
@@ -481,7 +499,7 @@ impl Timer {
     }
 }
 
-/// The server for programs that control RustyObs, such as those for a Stream Deck.
+/// The server for programs that control Umbercast, such as those for a Stream Deck.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Remote {
@@ -516,7 +534,7 @@ pub enum When {
     Always,
     /// Another program is in front.
     Behind,
-    /// RustyObs is in front.
+    /// Umbercast is in front.
     InFront,
 }
 
@@ -557,11 +575,14 @@ pub struct Colors {
 
 impl Default for Colors {
     fn default() -> Self {
-        Self { chosen: [0xFF, 0x32, 0x42], cropped: [0x46, 0xD1, 0x7B], over: [0x4C, 0x8D, 0xFF], quiet: [0x3F, 0xBF, 0x5F], loud: [0xE0, 0xC0, 0x3A], hot: [0xE5, 0x4B, 0x4B] }
+        Self { chosen: [0xE9, 0x81, 0x4F], cropped: [0x5D, 0xB8, 0x94], over: [0xEC, 0xE6, 0xD6], quiet: [0x4F, 0xA8, 0x85], loud: [0xF6, 0xAA, 0x44], hot: [0xE0, 0x3C, 0x52] }
     }
 }
 
 impl Colors {
+    /// As they were in the first version, and are in other programs.
+    pub const CLASSIC: Self = Self { chosen: [0xFF, 0x32, 0x42], cropped: [0x46, 0xD1, 0x7B], over: [0x4C, 0x8D, 0xFF], quiet: [0x3F, 0xBF, 0x5F], loud: [0xE0, 0xC0, 0x3A], hot: [0xE5, 0x4B, 0x4B] };
+    pub const NEON: Self = Self { chosen: [0xFF, 0x3D, 0xCB], cropped: [0x7C, 0xFF, 0x6B], over: [0x3D, 0xE8, 0xFF], quiet: [0x3D, 0xE8, 0xFF], loud: [0xB0, 0x7C, 0xFF], hot: [0xFF, 0x3D, 0xCB] };
     /// Also apart for those who do not tell red from green.
     pub const APART: Self = Self { chosen: [0xE6, 0x9F, 0x00], cropped: [0xCC, 0x79, 0xA7], over: [0x56, 0xB4, 0xE9], quiet: [0x2B, 0x8A, 0xD6], loud: [0xF0, 0xE4, 0x42], hot: [0xD5, 0x5E, 0x00] };
 }
@@ -613,15 +634,20 @@ impl Default for Prefs {
             profile: FIRST.into(),
             collection: FIRST.into(),
             window: (1280, 800, false),
+            place: None,
             layout: Layout::default(),
-            theme: crate::look::TONES[0].name.into(),
+            layouts: Vec::new(),
+            theme: Theme::default().name,
+            themes: Vec::new(),
+            motion: None,
+            design: DESIGN,
             zoom: 100,
             hidden: false,
             on_top: false,
             toolbar: true,
-            status_bar: true,
+            status_bar: false,
             source_icons: true,
-            scene_grid: false,
+            scene_grid: true,
             mixer_upright: true,
             snap: Snap::default(),
             studio: StudioMode::default(),
@@ -649,12 +675,106 @@ impl Default for Prefs {
     }
 }
 
+/// The smallest window.
+pub const SMALLEST: (u32, u32) = (480, 320);
+/// The look that this version has.
+const DESIGN: u32 = 1;
+
+/// How fast panels, buttons and pages get from one place or colour to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    Off,
+    Fast,
+    Normal,
+    Calm,
+}
+
+impl Motion {
+    pub const ALL: [(Self, &str); 4] = [(Self::Off, "Off"), (Self::Fast, "Fast"), (Self::Normal, "Normal"), (Self::Calm, "Calm")];
+
+    /// How long a small change takes.
+    pub fn seconds(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Fast => 0.09,
+            Self::Normal => 0.16,
+            Self::Calm => 0.3,
+        }
+    }
+}
+
+/// A name that none of the others has: "Mine", "Mine 2" and so on.
+pub fn another(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}")));
+    names.into_iter().find(|n| !taken(n)).unwrap_or_default()
+}
+
 impl Prefs {
+    /// What the user chose here counts, whatever Windows is set to. Until then, Windows is asked.
+    pub fn motion(&self) -> Motion {
+        self.motion.unwrap_or_else(|| if desk::animations() { Motion::Normal } else { Motion::Off })
+    }
+
+    /// The theme that is chosen.
+    pub fn look(&self) -> Theme {
+        self.all_themes().into_iter().find(|t| t.name == self.theme).unwrap_or_default()
+    }
+
+    /// The user's own come first.
+    pub fn all_themes(&self) -> Vec<Theme> {
+        self.themes.iter().cloned().chain(Theme::all()).collect()
+    }
+
+    /// Adds a theme, under a name of its own, and puts it on.
+    pub fn add_theme(&mut self, mut theme: Theme) {
+        let name = if theme.name.trim().is_empty() { "Theme" } else { theme.name.trim() };
+        theme.name = another(name, |name| self.all_themes().iter().any(|t| t.name == name));
+        self.theme.clone_from(&theme.name);
+        self.themes.push(theme);
+    }
+
+    /// The theme that is on, to be changed. One that comes with the program stays as it is: a copy is changed.
+    pub fn own_theme(&mut self) -> &mut Theme {
+        let at = self.themes.iter().position(|t| t.name == self.theme).unwrap_or_else(|| {
+            let theme = self.look();
+            self.add_theme(Theme { name: format!("My {}", theme.name), ..theme });
+            self.themes.len() - 1
+        });
+        &mut self.themes[at]
+    }
+
+    pub fn all_layouts(&self) -> Vec<Layout> {
+        Layout::ready().into_iter().chain(self.layouts.iter().cloned()).collect()
+    }
+
+    /// Keeps the layout as it is now, under a name of its own.
+    pub fn keep_layout(&mut self) {
+        self.layout.name = another("My Layout", |name| self.all_layouts().iter().any(|l| l.name == name));
+        self.layouts.push(self.layout.clone());
+    }
+
+    /// Those of a version that looked different get the new look. How their panels were is kept.
+    fn renewed(mut self) -> Self {
+        if self.design < DESIGN {
+            self.design = DESIGN;
+            self.layouts.push(Layout { name: "Before the new look".into(), tools: Tool::ALL.to_vec(), ..self.layout.clone() });
+            self.layout.wear(&Layout::default());
+            (self.status_bar, self.scene_grid) = (false, true);
+            if self.colors == Colors::CLASSIC {
+                self.colors = Colors::default();
+            }
+        }
+        self
+    }
+
     /// Makes what was edited by hand right.
     pub fn mended(mut self) -> Self {
-        self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
+        self.window = (self.window.0.clamp(SMALLEST.0, 8192), self.window.1.clamp(SMALLEST.1, 8192), self.window.2);
         self.zoom = self.zoom.clamp(75, 200);
         self.layout = self.layout.mended();
+        self.layouts = self.layouts.into_iter().map(Layout::mended).collect();
+        self.themes = self.themes.into_iter().map(Theme::mended).collect();
         self.live_delay.seconds = self.live_delay.seconds.clamp(LEAST_DELAY, MOST_DELAY);
         self.snap.reach = if self.snap.reach.is_finite() { self.snap.reach.clamp(1.0, 50.0) } else { 8.0 };
         for name in [&mut self.profile, &mut self.collection] {
@@ -666,7 +786,7 @@ impl Prefs {
 
 impl Default for Settings {
     fn default() -> Self {
-        let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("RustyObs");
+        let folder = ask::videos().unwrap_or_else(|| PathBuf::from(".")).join("Umbercast");
         Self {
             fps: 60,
             height: 0,
@@ -842,6 +962,10 @@ impl Settings {
         if entry.old_colours(self.file, size) && !own && !tool.pixels.contains("rgb") && !tool.pixels.contains("bgr") {
             picture.extend(["-vf", "scale=out_color_matrix=bt601", "-colorspace", "smpte170m"].map(String::from));
         }
+        if (tool.name, self.file) == ("mpeg4", Container::Avi) {
+            // Players know it by that name there. Other files refuse it.
+            picture.extend(["-vtag", "XVID"].map(String::from));
+        }
         // Every picture has its turn: programs for editing want it so.
         if !tool.args.contains("fps=") {
             picture.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps.to_string()]);
@@ -881,15 +1005,52 @@ pub const LEAST_DELAY: u32 = 5;
 
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {
-    let own = std::env::var_os("RUSTYOBS_HOME").map(PathBuf::from);
-    own.or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("RustyObs"))).unwrap_or_else(|| PathBuf::from("."))
+    let own = std::env::var_os("UMBERCAST_HOME").map(PathBuf::from);
+    own.unwrap_or_else(|| kept().join("Umbercast"))
+}
+
+/// Takes over what was kept until version 1.0.0, when the program had another name. If it is stopped in the middle, it
+/// goes on the next time.
+pub fn take_over(home: &Path) -> Result<(), String> {
+    for (from, to) in [(home.with_file_name("RustyObs"), home.to_owned()), (home.join("rustyobs.json"), prefs_file(home))] {
+        if from.exists() && !to.exists() {
+            fs::rename(&from, &to).map_err(|e| format!("{} cannot become {}: {e}\n\nClose the version before this one, then try again. Nothing is lost.", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Where the system wants programs to keep what is set in them.
+#[cfg(windows)]
+pub fn kept() -> PathBuf {
+    std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+#[cfg(target_os = "macos")]
+pub fn kept() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), |home| PathBuf::from(home).join("Library/Application Support"))
+}
+
+/// <https://specifications.freedesktop.org/basedir-spec>
+#[cfg(target_os = "linux")]
+pub fn kept() -> PathBuf {
+    let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    own.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Makes that folder, if it is not there yet, in a way that no other user of this computer can look into it.
+#[cfg(unix)]
+pub fn make_home() {
+    use std::os::unix::fs::DirBuilderExt;
+    // Why it cannot be made is said as soon as something is saved.
+    _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(home());
 }
 
 /// Reads a file with `parse`. One that cannot be understood is kept under another name, and `trouble`
 /// says so. One that is there but cannot be read, as while it is backed up, is an error: the next save
 /// would write over it.
 fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<String>) -> Result<Option<T>, String> {
-    let cannot = |what: &str, e: std::io::Error| format!("{} cannot be {what}: {e}\n\nRustyObs does not start without it, so that nothing in it is lost.", file.display());
+    let cannot = |what: &str, e: std::io::Error| format!("{} cannot be {what}: {e}\n\nUmbercast does not start without it, so that nothing in it is lost.", file.display());
     let until = Instant::now() + PATIENCE;
     let bytes = loop {
         match fs::read(file) {
@@ -903,21 +1064,21 @@ fn read<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>, trouble: &mut Vec<St
     if parsed.is_none() {
         let kept = file.with_extension(format!("damaged {}.json", clock::today()));
         fs::rename(file, &kept).map_err(|e| cannot("kept under another name, though it is damaged", e))?;
-        trouble.push(format!("{} was damaged. It is kept as {}, and RustyObs starts with a new one.", file.display(), kept.display()));
+        trouble.push(format!("{} was damaged. It is kept as {}, and Umbercast starts with a new one.", file.display(), kept.display()));
     }
     Ok(parsed)
 }
 
 /// What was saved the last time, or what a new user begins with.
 pub fn load(home: &Path, trouble: &mut Vec<String>) -> Result<(Prefs, Project, Settings), String> {
-    let prefs = read(&prefs_file(home), |bytes| serde_json::from_slice::<Prefs>(bytes).ok(), trouble)?.unwrap_or_default().mended();
+    let prefs = read(&prefs_file(home), |bytes| serde_json::from_slice::<Prefs>(bytes).ok(), trouble)?.unwrap_or_default().mended().renewed();
     let project = load_scenes(home, &prefs.collection, trouble)?;
     let settings = load_profile(home, &prefs.profile, trouble)?;
     Ok((prefs, project, settings))
 }
 
 fn prefs_file(home: &Path) -> PathBuf {
-    home.join("rustyobs.json")
+    home.join("umbercast.json")
 }
 
 /// What a new scene collection has.
@@ -1047,16 +1208,34 @@ impl Drop for Saver {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::os::windows::fs::OpenOptionsExt;
-
+pub mod tests {
     use rusty_win::encode::Maker;
 
     use super::*;
+    use crate::ui::{Area, Dock};
+
+    /// Keeps everybody from reading a file, as while it is backed up, until it is dropped.
+    #[cfg(windows)]
+    pub fn hold(file: &Path) -> fs::File {
+        std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(file).unwrap()
+    }
+
+    #[cfg(unix)]
+    pub fn hold(file: &Path) -> impl Drop + use<> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+        Held(file.to_owned())
+    }
 
     #[test]
     fn what_is_saved_is_loaded_and_holds_no_key() {
-        let home = std::env::temp_dir().join(format!("rustyobs-settings-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-settings-{}", std::process::id()));
         let mut settings = Settings::default();
         settings.add_destination(Platform::Kick);
         settings.destinations[0].sealed = secret::seal("sk_secret").unwrap();
@@ -1077,7 +1256,7 @@ mod tests {
         assert!(trouble.len() == 1 && kept);
         assert_eq!(Shelf::Profiles.names(&home, FIRST), [FIRST], "it is not in the list");
         // Held by another program: nothing is taken for new, and nothing is written over.
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(Shelf::Scenes.file(&home, "Show")).unwrap();
+        let held = hold(&Shelf::Scenes.file(&home, "Show"));
         assert!(load(&home, &mut trouble).unwrap_err().contains("cannot be read"));
         drop(held);
         assert_eq!(load(&home, &mut trouble).unwrap().1.scenes.len(), 2);
@@ -1166,8 +1345,65 @@ mod tests {
     }
 
     #[test]
+    fn what_was_kept_under_the_first_name_is_taken_over_once() {
+        let all = std::env::temp_dir().join(format!("umbercast-take-over-{}", std::process::id()));
+        let (old, home) = (all.join("RustyObs"), all.join("Umbercast"));
+        fs::create_dir_all(&all).unwrap();
+        assert_eq!((take_over(&home), home.exists()), (Ok(()), false), "a new user has nothing");
+
+        let prefs = Prefs { profile: "Fast".into(), collection: "Show".into(), ..Prefs::default() };
+        let (project, settings) = (Project::new((1280, 720)), Settings { fps: 30, ..Settings::default() });
+        Saver::new(old.clone()).save(&prefs, &project, &settings);
+        fs::rename(prefs_file(&old), old.join("rustyobs.json")).unwrap();
+        // It is open. Other systems let it go to another name all the same.
+        #[cfg(windows)]
+        {
+            let _held = fs::File::open(old.join("rustyobs.json")).unwrap();
+            assert!(take_over(&home).is_err() && !home.exists());
+        }
+        assert_eq!(take_over(&home), Ok(()));
+        assert_eq!(load(&home, &mut Vec::new()).unwrap(), (prefs, project, settings));
+        assert!(!old.exists() && !home.join("rustyobs.json").exists());
+
+        // What is there already stays.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("rustyobs.json"), "{}").unwrap();
+        assert_eq!(take_over(&home), Ok(()));
+        assert!(old.join("rustyobs.json").exists() && load(&home, &mut Vec::new()).unwrap().0.profile == "Fast");
+        fs::remove_dir_all(all).unwrap();
+    }
+
+    #[test]
+    fn who_comes_from_the_first_version_gets_the_new_look_once_and_loses_nothing() {
+        let home = std::env::temp_dir().join(format!("umbercast-new-look-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let place = |dock: &str, area: &str, shown: bool| format!(r#"{{"dock":{dock},"area":"{area}","share":1.0,"shown":{shown}}}"#);
+        let places = [place(r#""sources""#, "left", true), place(r#""controls""#, "bottom", true), place(r#""chat""#, "right", true), place(r#"{"page":1}"#, "right", true)].join(",");
+        let colors = serde_json::to_string(&Colors::CLASSIC).unwrap();
+        // As version 1.0.0 wrote it, with a window that is smaller than it could be then.
+        let old = format!(r#"{{"profile":"Fast","window":[700,500,true],"theme":"Dark","status_bar":true,"scene_grid":false,"zoom":125,"colors":{colors},
+            "layout":{{"places":[{places}],"left":300.0,"right":280.0,"bottom":236.0,"locked":true,"tall":false,"pages":[{{"id":1,"name":"Alerts","sealed":"abc"}}]}}}}"#);
+        fs::write(prefs_file(&home), old).unwrap();
+        let mut trouble = Vec::new();
+        let (prefs, project, settings) = load(&home, &mut trouble).unwrap();
+        assert!(trouble.is_empty(), "{trouble:?}");
+        assert_eq!((prefs.profile.as_str(), prefs.window, prefs.zoom), ("Fast", (700, 500, true), 125));
+        assert_eq!((prefs.look(), prefs.colors, prefs.status_bar, prefs.scene_grid), (Theme::default(), Colors::default(), false, true));
+        // The new layout, with what was open besides, and the page of the user's.
+        assert_eq!((prefs.layout.name.as_str(), prefs.layout.pages.len(), prefs.layout.pages[0].sealed.as_str()), ("Deck", 1, "abc"));
+        let shown = |layout: &Layout, dock: Dock| layout.places.iter().any(|p| p.dock == dock && p.shown);
+        assert!(shown(&prefs.layout, Dock::Chat) && shown(&prefs.layout, Dock::Page(1)) && !shown(&prefs.layout, Dock::Stats));
+        // The old one can be put on again.
+        let [before] = prefs.layouts.as_slice() else { panic!("{:?}", prefs.layouts) };
+        assert_eq!((before.name.as_str(), before.left, before.places[0].dock, before.places[0].area), ("Before the new look", 300.0, Dock::Sources, Area::Left));
+        Saver::new(home.clone()).save(&prefs, &project, &settings);
+        assert_eq!(load(&home, &mut Vec::new()).unwrap().0, prefs, "only once");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn what_cannot_be_saved_is_said_though_the_rest_is() {
-        let home = std::env::temp_dir().join(format!("rustyobs-unsaved-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-unsaved-{}", std::process::id()));
         let saver = Saver::new(home.clone());
         // Where a file should be, there is a folder.
         fs::create_dir_all(home.join("a.json")).unwrap();

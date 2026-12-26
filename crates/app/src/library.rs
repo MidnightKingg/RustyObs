@@ -49,7 +49,8 @@ impl Shelf {
     /// `name`, or with a number if there is one already. That may be `current`, which was perhaps never saved.
     pub fn free(self, home: &Path, name: &str, current: &str) -> String {
         let numbered = (2..).map(|n| format!("{name} {n}"));
-        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists() && !same(n, current)).expect("numbers do not end")
+        let there = self.names(home, current);
+        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists() && !there.iter().any(|t| same(n, t))).expect("numbers do not end")
     }
 }
 
@@ -84,7 +85,7 @@ mod tests {
 
     #[test]
     fn they_are_listed_by_the_alphabet() {
-        let home = std::env::temp_dir().join(format!("rustyobs-library-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("umbercast-library-{}", std::process::id()));
         assert_eq!(Shelf::Scenes.names(&home, FIRST), [FIRST]);
         fs::create_dir_all(Shelf::Scenes.folder(&home)).unwrap();
         for name in ["zebra", "Apple 1.5", "Untitled.damaged 2026-01-01 10-00-00"] {

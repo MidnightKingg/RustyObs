@@ -1,4 +1,4 @@
-"""Writes THIRD-PARTY.txt: the licences of all that is built into RustyObs. Run it when Cargo.lock changes:
+"""Writes THIRD-PARTY.txt: the licences of all that is built into Umbercast. Run it when Cargo.lock changes:
 py tools/third-party.py"""
 import json
 import pathlib
@@ -38,18 +38,21 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
-command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"]
-data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
-packages = {p["id"]: p for p in data["packages"]}
-needs = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in data["resolve"]["nodes"]}
+packages, used = {}, set()
+for system in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"):
+    command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", system]
+    data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
+    packages |= {p["id"]: p for p in data["packages"]}
+    needs = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in data["resolve"]["nodes"]}
 
-# Only what ends up in the programs, and not what is needed to build or to test them.
-used, todo = set(), list(data["workspace_members"])
-while todo:
-    one = todo.pop()
-    if one not in used:
-        used.add(one)
-        todo += needs[one]
+    # Only what ends up in the programs, and not what is needed to build or to test them.
+    here, todo = set(), list(data["workspace_members"])
+    while todo:
+        one = todo.pop()
+        if one not in here:
+            here.add(one)
+            todo += needs[one]
+    used |= here
 
 texts, silent = {}, []
 for package in sorted((packages[i] for i in used if i not in data["workspace_members"]), key=lambda p: (p["name"], p["version"])):
@@ -64,7 +67,7 @@ for package in sorted((packages[i] for i in used if i not in data["workspace_mem
 font = (ROOT / "assets/fonts/OFL.txt").read_text(encoding="utf-8").strip()
 texts[font] = ["Barlow, the typeface (OFL-1.1)"]
 texts[MICROSOFT.strip()] = ["WebView2 Loader by Microsoft, which comes with webview2-com-sys (BSD-3-Clause)"]
-out = ["RustyObs is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of\nothers. Their names and licences follow. Thank you!"]
+out = ["Umbercast is free software under the GNU General Public License, version 3: see LICENSE. It is built with the work of\nothers. Their names and licences follow. Thank you!"]
 for text, names in texts.items():
     out.append(f"{LINE}\n" + "\n".join(dict.fromkeys(names)) + f"\n{LINE}\n\n{text}")
 if silent:

@@ -1,6 +1,7 @@
 //! The windows, and the way from what the interface library wants drawn to triangles on the graphics card.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use egui::epaint::Primitive;
 use egui::{FullOutput, ImageData, TextureId};
@@ -13,7 +14,6 @@ use egui_winit::winit;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, Theme, Window, WindowAttributes};
 
@@ -60,9 +60,9 @@ impl Textures {
     }
 }
 
-/// A window of Windows' own, and what draws the interface in it.
+/// A window of the system's own, and what draws the interface in it.
 pub struct Pane {
-    pub window: Window,
+    pub window: Arc<Window>,
     pub handle: isize,
     pub ctx: egui::Context,
     pub state: egui_winit::State,
@@ -73,18 +73,25 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new<E: From<egui_winit::accesskit_winit::Event> + Send>(events: &ActiveEventLoop, proxy: &EventLoopProxy<E>, gpu: &Gpu, look: WindowAttributes, theme: &str) -> std::result::Result<Self, String> {
-        let icon = Icon::from_resource(1, None).ok();
-        let window = events.create_window(look.with_visible(false).with_window_icon(icon)).map_err(|e| format!("The window cannot be opened: {e}"))?;
+    pub fn new<E: From<egui_winit::accesskit_winit::Event> + Send>(events: &ActiveEventLoop, proxy: &EventLoopProxy<E>, gpu: &Gpu, look: WindowAttributes, (theme, motion): (&crate::Theme, f32)) -> std::result::Result<Self, String> {
+        let window = Arc::new(events.create_window(known(look.with_visible(false).with_window_icon(icon()))).map_err(|e| format!("The window cannot be opened: {e}"))?);
         let handle = match window.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+            Ok(RawWindowHandle::Xlib(handle)) => handle.window as isize,
+            // The view that fills it.
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr() as isize,
+            // There, windows have no numbers that others know.
+            Ok(RawWindowHandle::Wayland(_)) => 0,
             _ => return Err("The window cannot be opened.".into()),
         };
         let size = window.inner_size();
-        let surface = Surface::new(gpu, handle, (size.width, size.height)).map_err(|e| no_card(&e))?;
+        #[cfg(windows)]
+        let shown = handle;
+        #[cfg(not(windows))]
+        let shown = window.clone();
+        let surface = Surface::new(gpu, shown, (size.width, size.height)).map_err(|e| no_card(&e))?;
         let ctx = egui::Context::default();
-        crate::letters(&ctx);
-        crate::dress(&ctx, theme);
+        crate::dress(&ctx, theme, motion);
         // The size is a setting, and Ctrl with plus and minus is not one.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let scale = window.scale_factor() as f32;
@@ -132,7 +139,32 @@ impl Pane {
     }
 }
 
+/// The mark, beside the title and in the list of open windows.
+#[cfg(windows)]
+fn icon() -> Option<Icon> {
+    winit::platform::windows::IconExtWindows::from_resource(1, None).ok()
+}
+
+#[cfg(not(windows))]
+fn icon() -> Option<Icon> {
+    let ((wide, high), pixels) = rusty_win::draw::unpack(include_bytes!("../../../assets/logo.png"), 128)?;
+    Icon::from_rgba(pixels, wide, high).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn known(look: WindowAttributes) -> WindowAttributes {
+    look
+}
+
+/// Tells the desktop which program the window is of: that is how it finds its name and its icon.
+#[cfg(target_os = "linux")]
+fn known(look: WindowAttributes) -> WindowAttributes {
+    use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+    let look = WindowAttributesExtX11::with_name(look, "umbercast", "umbercast");
+    WindowAttributesExtWayland::with_name(look, "umbercast", "umbercast")
+}
+
 /// What is said where nothing can be drawn.
 pub fn no_card(e: &rusty_win::Error) -> String {
-    format!("RustyObs needs a graphics card with Direct3D 11: {}", say(e))
+    format!("Umbercast needs a graphics card with {}: {}", if cfg!(windows) { "Direct3D 11" } else if cfg!(target_os = "macos") { "Metal" } else { "Vulkan, and its driver" }, say(e))
 }

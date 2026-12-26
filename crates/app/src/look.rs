@@ -4,7 +4,7 @@ pub use rusty_look::*;
 
 use crate::settings::Platform;
 use egui::epaint::CornerRadiusF32;
-use egui::{Color32, CornerRadius, Painter, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Painter, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
 /// What stands for a platform. They are drawn here: its own logo belongs to each.
 pub fn platform_mark(painter: &Painter, rect: Rect, platform: Platform, seen: f32) {
@@ -48,20 +48,10 @@ pub fn platform_toggle(ui: &mut Ui, platform: Platform, on: &mut bool, name: &st
     let (enabled, state) = (ui.is_enabled(), *on);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, name));
     if state || response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), if response.hovered() { tone().hover } else { tone().raised });
+        ui.painter().rect_filled(rect, corners(), if response.hovered() { tone().hover } else { tone().raised });
     }
     platform_mark(ui.painter(), rect, platform, if state { 1.0 } else { 0.35 });
     response.on_hover_text(name)
-}
-
-/// How much two colours differ: <https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio>.
-fn contrast(one: Color32, two: Color32) -> f32 {
-    let light = |c: Color32| {
-        let c = egui::Rgba::from(c);
-        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
-    };
-    let (one, two) = (light(one), light(two));
-    one.max(two) / one.min(two)
 }
 
 /// The colour of somebody's name in a chat: the one they chose, or one that they always get, but always so that it

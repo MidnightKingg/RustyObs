@@ -36,7 +36,7 @@ pub struct Setup {
     update: bool,
     desktop: bool,
     settings: bool,
-    /// RustyObs itself started it: it waits until that has ended, goes on by itself, and starts it again.
+    /// Umbercast itself started it: it waits until that has ended, goes on by itself, and starts it again.
     alone: bool,
     stage: Stage,
     picked: Option<Receiver<Vec<PathBuf>>>,
@@ -51,9 +51,10 @@ pub struct Setup {
 impl Setup {
     pub fn new(places: Places, job: Job) -> Self {
         let update = places.taken();
+        let there = places.before.as_deref().unwrap_or(&places);
         Self {
             // Somebody who removed the shortcut does not want it back.
-            desktop: !update || places.desktop.exists(),
+            desktop: !there.taken() || there.desktop.exists(),
             settings: false,
             alone: false,
             stage: Stage::Asks(None),
@@ -68,7 +69,7 @@ impl Setup {
         }
     }
 
-    /// Does everything without being asked, for a RustyObs that is about to end.
+    /// Does everything without being asked, for an Umbercast that is about to end.
     pub fn alone(&mut self) {
         self.alone = true;
         self.begin();
@@ -77,10 +78,10 @@ impl Setup {
     /// Does it, and returns what there is to say.
     pub fn work(places: &Places, job: &Job, desktop: bool, settings: bool) -> Result<String, String> {
         match job {
-            Job::Install(carried) => places.install(carried, desktop).map(|()| "RustyObs is installed. You find it in the start menu.".into()),
+            Job::Install(carried) => places.install(carried, desktop).map(|()| "Umbercast is installed. You find it in the start menu.".into()),
             Job::Remove => places.remove(settings).map(|left| match &left[..] {
-                [] => "RustyObs is removed.".into(),
-                left => format!("RustyObs is removed, but another program still uses {}. You can delete that once the other program is closed.", left.iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(", ")),
+                [] => "Umbercast is removed.".into(),
+                left => format!("Umbercast is removed, but another program still uses {}. You can delete that once the other program is closed.", left.iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(", ")),
             }),
         }
     }
@@ -135,11 +136,11 @@ impl Setup {
         egui::Frame::NONE.inner_margin(Margin::same(24)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::hover());
-                look::mark(ui.painter(), rect, tone().window);
+                look::mark(ui.painter(), rect);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(concat!("RustyObs ", env!("CARGO_PKG_VERSION"))).font(look::strong(20.0)));
+                    ui.label(RichText::new(concat!("Umbercast ", env!("CARGO_PKG_VERSION"))).font(look::strong(20.0)));
                     ui.label(RichText::new("Streams and records what you show").color(tone().dim));
                 });
             });
@@ -172,7 +173,7 @@ impl Setup {
         match &self.stage {
             Stage::Done(said) => {
                 ui.label(said);
-                return if install { ("Open RustyObs", "Close") } else { ("Close", "") };
+                return if install { ("Open Umbercast", "Close") } else { ("Close", "") };
             }
             Stage::Works(_) => {
                 ui.label(if self.alone { "Installing the new version…" } else if install { "Installing…" } else { "Removing…" });
@@ -185,7 +186,7 @@ impl Setup {
                     ui.add_space(8.0);
                     row(ui, &mut self.desktop, "Shortcut on the desktop");
                 } else {
-                    ui.label("RustyObs will be removed from this computer. Your recordings stay.");
+                    ui.label("Umbercast will be removed from this computer. Your recordings stay.");
                     ui.add_space(8.0);
                     row(ui, &mut self.settings, "Also delete my scenes, settings and log-ins");
                 }
@@ -206,8 +207,8 @@ impl Setup {
             let button = if self.update { 0.0 } else { 96.0 };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - button, 26.0), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &folder));
-            ui.painter().rect_filled(rect, CornerRadius::same(4), tone().panel);
-            look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 16.0, &folder, egui::FontId::proportional(13.0), tone().text);
+            ui.painter().rect_filled(rect, look::corners(), tone().panel);
+            look::short_text(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 16.0, &folder, look::plain(13.0), tone().text);
             response.on_hover_text(&folder);
             // One that is there already stays where it is: moved, the old one would be left over.
             if !self.update && ui.add_enabled_ui(self.picked.is_none(), |ui| look::wide_button(ui, ui.available_width(), "Change…", None)).inner.clicked() {
@@ -221,7 +222,7 @@ impl Setup {
             (Stage::Asks(_), _) => self.begin(),
             (Stage::Done(_), Job::Install(_)) => match (self.start)(self.places.program()) {
                 Ok(()) => self.ended = true,
-                Err(e) => self.stage = Stage::Done(format!("RustyObs is installed, but does not start: {e}")),
+                Err(e) => self.stage = Stage::Done(format!("Umbercast is installed, but does not start: {e}")),
             },
             (Stage::Done(_), Job::Remove) => self.ended = true,
             (Stage::Works(_), _) => {}
@@ -269,8 +270,7 @@ mod tests {
     impl Stand {
         fn new(places: &Places, job: Job) -> Self {
             let ctx = egui::Context::default();
-            look::letters(&ctx);
-            look::dress(&ctx, "Dark");
+            look::dress(&ctx, &look::Theme::default(), 0.0);
             ctx.enable_accesskit();
             let mut setup = Setup::new(places.clone(), job);
             setup.start = |program| {
@@ -299,7 +299,7 @@ mod tests {
             let canvas = self.gpu.canvas(size).unwrap();
             let (brush, background) = (&mut self.brush, egui::Rgba::from(tone().window).to_array());
             self.textures.draw(&self.gpu, &self.ctx, out, size, &HashMap::new(), |scale, pieces| brush.paint(&canvas, background, scale, pieces)).unwrap();
-            if let (Some(name), Some(folder)) = (name, std::env::var_os("RUSTYOBS_SHOTS")) {
+            if let (Some(name), Some(folder)) = (name, std::env::var_os("UMBERCAST_SHOTS")) {
                 let mut data = format!("P6 {} {} 255\n", size.0, size.1).into_bytes();
                 data.extend(self.gpu.read(&canvas).unwrap().chunks(4).flat_map(|p| [p[2], p[1], p[0]]));
                 std::fs::write(PathBuf::from(folder).join(format!("setup-{name}.ppm")), data).unwrap();
@@ -363,18 +363,18 @@ mod tests {
         s.click("Shortcut on the desktop");
         s.click("Install");
         s.frame(vec![], Some("installed"));
-        assert!(s.says("RustyObs is installed.") && places.taken() && !places.desktop.exists());
+        assert!(s.says("Umbercast is installed.") && places.taken() && !places.desktop.exists());
         s.click("Leave a tip");
         assert_eq!(*PAGES.lock().unwrap(), ["https://streamelements.com/midnightkingg/tip"]);
         assert!(!s.setup.ended);
-        s.click("Open RustyObs");
+        s.click("Open Umbercast");
         assert_eq!(STARTED.lock().unwrap().iter().filter(|program| **program == places.program()).count(), 1);
         assert!(s.setup.ended);
 
         let mut s = Stand::new(places, job);
         assert!(!s.says("Change…"), "it is replaced where it is");
         s.click("Update");
-        assert!(s.says("RustyObs is installed.") && places.taken());
+        assert!(s.says("Umbercast is installed.") && places.taken());
 
         std::fs::create_dir_all(places.settings.join("scenes")).unwrap();
         let mut s = Stand::new(places, Job::Remove);
@@ -383,7 +383,7 @@ mod tests {
         assert!(s.says("This cannot be undone."));
         s.click("Remove");
         s.frame(vec![], Some("removed"));
-        assert!(s.says("RustyObs is removed.") && !places.folder.exists() && !places.settings.exists());
+        assert!(s.says("Umbercast is removed.") && !places.folder.exists() && !places.settings.exists());
         s.click("Close");
         assert!(s.setup.ended);
     }
@@ -401,6 +401,6 @@ mod tests {
         assert!(s.says("cannot be written"), "{:?}", s.there);
         std::fs::remove_file(above).unwrap();
         s.click("Install");
-        assert!(s.says("RustyObs is installed."));
+        assert!(s.says("Umbercast is installed."));
     }
 }

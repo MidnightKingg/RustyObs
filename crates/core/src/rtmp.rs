@@ -107,7 +107,7 @@ impl<S: Read + Write> Publisher<S> {
         let mut app = vec![
             ("app".into(), Value::text(&to.app)),
             ("type".into(), Value::text("nonprivate")),
-            ("flashVer".into(), Value::text(concat!("FMLE/3.0 (compatible; RustyObs/", env!("CARGO_PKG_VERSION"), ")"))),
+            ("flashVer".into(), Value::text(concat!("FMLE/3.0 (compatible; Umbercast/", env!("CARGO_PKG_VERSION"), ")"))),
             ("tcUrl".into(), Value::text(to.url())),
         ];
         if let Some(Carried::New(name)) = codec.carried() {

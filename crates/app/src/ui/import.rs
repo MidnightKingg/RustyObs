@@ -1,11 +1,12 @@
-//! What comes from elsewhere: scenes of RustyObs and of OBS, overlay packs, and a whole OBS with all its settings.
+//! What comes from elsewhere: scenes of Umbercast and of OBS, overlay packs, and a whole OBS with all its settings.
 
 use std::path::{Path, PathBuf};
 
 use egui::{Label, RichText, ScrollArea, Ui};
 use rusty_core::import::{self, Here, Notes};
 use rusty_core::project::{Pick, Project, Size, Source};
-use rusty_win::{desk, draw, player, secret, webcam};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{desk, draw, player, webcam};
 use serde::Serialize;
 
 use super::dialogs::{answers, modal};
@@ -137,10 +138,10 @@ impl Desk {
             });
             if !found.profiles.is_empty() {
                 ui.checkbox(keys, "Stream keys").on_hover_text("OBS keeps them in a file that every program can read. Here only you can use them, on this computer.");
-                ui.indent("keys", |ui| ui.label(quiet("Windows encrypts them at once.")));
+                ui.indent("keys", |ui| ui.label(quiet(format!("{KEEPER} encrypts them at once."))));
             }
             if found.program.is_some() {
-                ui.checkbox(program, "Settings of the program").on_hover_text("The preview, Studio Mode, what is asked before a stream, your browser docks and the like. ");
+                ui.checkbox(program, "Settings of the program").on_hover_text("The preview, Studio Mode, what is asked before a stream, your browser docks, which are panels here, and the like. ");
                 ui.indent("program", |ui| ui.label(quiet("They replace yours.")));
             }
             ui.add_space(4.0);
@@ -255,7 +256,7 @@ impl Desk {
         };
         let read = Project::parse(&bytes).map(own).or_else(|| import::read(file, &bytes, self.project.canvas, &Computer).map(|i| (i.name, i.project, i.notes)));
         let Some((name, project, notes)) = read else {
-            return self.notice(format!("{} holds no scenes of RustyObs or OBS.", file.display()));
+            return self.notice(format!("{} holds no scenes of Umbercast or OBS.", file.display()));
         };
         let new = Arrival { name: library::clean(&name).unwrap_or_else(stem), opens: opens(&project), project, notes };
         if new.opens.is_empty() { self.arrived(new) } else { self.dialogs.arrival = Some(new) }
@@ -265,7 +266,7 @@ impl Desk {
         let Some(new) = self.dialogs.arrival.take() else { return };
         let mut answer = None;
         let left = modal(ui, "Import These Scenes?", 440.0, |ui| {
-            ui.label(format!("\"{}\" has {}. RustyObs opens them as soon as it uses these scenes.", new.name, new.opens.join(", ")));
+            ui.label(format!("\"{}\" has {}. Umbercast opens them as soon as it uses these scenes.", new.name, new.opens.join(", ")));
             ui.add_space(4.0);
             ui.label("Import it only if you trust who made it.");
             answer = answers(ui, true, &["Import", "Cancel"]);

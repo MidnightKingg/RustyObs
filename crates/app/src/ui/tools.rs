@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Align, Button, Checkbox, ComboBox, CornerRadius, DragValue, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, vec2};
+use egui::{Align, Button, Checkbox, ComboBox, DragValue, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, vec2};
 use rusty_core::keys::Act;
 use rusty_core::project::{Id, Switcher};
 
@@ -135,7 +135,7 @@ impl Desk {
         let escape = modal(ui, "Automatic Scene Switcher", 560.0, |ui| {
             let Switcher { on, rules, otherwise } = &mut self.project.switcher;
             ui.checkbox(on, "Switch scenes by the window that is in front");
-            ui.label(quiet("The first line whose words are in the title of the window counts. While RustyObs itself is in front, nothing changes."));
+            ui.label(quiet("The first line whose words are in the title of the window counts. While Umbercast itself is in front, nothing changes."));
             ui.add_space(4.0);
             let mut gone = None;
             ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -185,24 +185,24 @@ impl Desk {
             let all = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 230.0));
             ui.allocate_rect(all, Sense::hover());
             let (pages, page) = (all.with_max_x(all.left() + 150.0), all.with_min_x(all.left() + 160.0));
-            ui.painter().rect_filled(pages, CornerRadius::same(4), tone().sunk);
+            ui.painter().rect_filled(pages, look::corners(), tone().sunk);
             ui.scope_builder(UiBuilder::new().id_salt("pages").max_rect(pages.shrink(4.0)), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for (name, here) in [("Browse", false), ("Installed", true), ("Updates", false)] {
                     let button = Button::selectable(here, name).min_size(vec2(ui.available_width(), 30.0));
-                    ui.add_enabled(here, button).on_disabled_hover_text("Plugins come with RustyObs, and are updated with it.");
+                    ui.add_enabled(here, button).on_disabled_hover_text("Plugins come with Umbercast, and are updated with it.");
                 }
             });
             ui.scope_builder(UiBuilder::new().id_salt("page").max_rect(page), |ui| {
                 ui.label(RichText::new("Installed").font(look::strong(14.0)));
-                ui.label(quiet("These come with RustyObs."));
+                ui.label(quiet("These come with Umbercast."));
                 ui.add_space(4.0);
-                Frame::NONE.fill(tone().sunk).corner_radius(4).inner_margin(10).show(ui, |ui| {
+                Frame::NONE.fill(tone().sunk).corner_radius(look::corners()).inner_margin(10).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Live Delay").font(look::strong(13.0)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| look::switch(ui, &mut plugin.on, "Use Live Delay"));
                     });
-                    ui.label(quiet("Add a delay while you are live, and drop it again, without ending the stream. The button is in the dock Controls, and there are hotkeys for it."));
+                    ui.label(quiet("Add a delay while you are live, and drop it again, without ending the stream. The button is in the bar under the picture, and there are hotkeys for it."));
                     ui.add_enabled_ui(plugin.on, |ui| {
                         field(ui, "Delay", |ui| ui.add(DragValue::new(&mut plugin.seconds).range(LEAST_DELAY..=MOST_DELAY).speed(0.2).suffix(" s")));
                     });

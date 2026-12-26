@@ -516,7 +516,7 @@ mod tests {
 
     fn room(name: &str, platforms: &[Platform]) -> (Arc<Pretend>, Room, PathBuf) {
         let web = Arc::new(Pretend::default());
-        let file = std::env::temp_dir().join(format!("rustyobs-chat-{name}-{}.dat", std::process::id()));
+        let file = std::env::temp_dir().join(format!("umbercast-chat-{name}-{}.dat", std::process::id()));
         let accounts = Accounts::open(file.clone(), web.clone(), &mut Vec::new());
         platforms.iter().for_each(|p| Pretend::log_in(&accounts, *p, "42", "streamer"));
         (web, Room::new(accounts), file)

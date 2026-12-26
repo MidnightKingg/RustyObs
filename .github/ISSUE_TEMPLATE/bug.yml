@@ -27,14 +27,14 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version of RustyObs
+      label: Version of Umbercast
       description: Help, About
     validations:
       required: true
   - type: input
     id: computer
     attributes:
-      label: Windows version and graphics card
+      label: System and graphics card
       placeholder: Windows 11, NVIDIA RTX 3060
     validations:
       required: true

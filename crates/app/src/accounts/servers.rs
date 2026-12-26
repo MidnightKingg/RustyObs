@@ -113,7 +113,7 @@ mod tests {
     #[test]
     #[ignore = "needs the internet"]
     fn twitch_has_a_nearest_server() {
-        let accounts = Accounts::open(std::env::temp_dir().join("rustyobs-none.dat"), Arc::new(super::super::Internet), &mut Vec::new());
+        let accounts = Accounts::open(std::env::temp_dir().join("umbercast-none.dat"), Arc::new(super::super::Internet), &mut Vec::new());
         let since = Instant::now();
         let all = accounts.measure();
         println!("{all:#?} after {:?}", since.elapsed());

@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(600);
 const KICK_PORT: u16 = 47813;
 pub const KICK_COMES_BACK_TO: &str = "http://localhost:47813/kick";
 
-/// What RustyObs may do at Twitch: read the stream key, read and write the chat, and see who follows, subscribes and
+/// What Umbercast may do at Twitch: read the stream key, read and write the chat, and see who follows, subscribes and
 /// cheers.
 const TWITCH: &str = "channel:read:stream_key user:read:chat user:write:chat moderator:read:followers channel:read:subscriptions bits:read";
 
@@ -179,8 +179,8 @@ fn heard(browser: &mut TcpStream, state: &str) -> Option<Result<String, Trouble>
         return None;
     }
     let code = get("code").filter(|code| !code.is_empty());
-    let said = if code.is_some() { "Done. You can close this page and go back to RustyObs." } else { "You are not logged in. You can close this page." };
-    let page = format!("<!doctype html><meta charset=utf-8><title>RustyObs</title><body style=\"font:18px 'Segoe UI';background:#1d1f26;color:#fff;margin:20vh auto;text-align:center\"><p>{said}");
+    let said = if code.is_some() { "Done. You can close this page and go back to Umbercast." } else { "You are not logged in. You can close this page." };
+    let page = format!("<!doctype html><meta charset=utf-8><title>Umbercast</title><body style=\"font:18px 'Segoe UI';background:#1d1f26;color:#fff;margin:20vh auto;text-align:center\"><p>{said}");
     _ = write!(browser, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{page}", page.len());
     Some(code.ok_or_else(|| match get("error").as_deref() {
         None | Some("access_denied") => denied(),

@@ -1,4 +1,4 @@
-//! The memory that RustyObs and the programs that show its camera share. Three pictures are in it by turns: while
+//! The memory that Umbercast and the programs that show its camera share. Three pictures are in it by turns: while
 //! one is written, the one before it can be read.
 
 use std::ffi::c_void;
@@ -9,10 +9,10 @@ use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::{Error, HSTRING, Result};
 
-pub type Size = (u32, u32);
+pub use crate::fit::{Size, fitted};
 
 /// It is there for the programs of this user in this session.
-pub const PLACE: &str = if cfg!(test) { "Local\\RustyObs-Camera-Test" } else { "Local\\RustyObs-Camera" };
+pub const PLACE: &str = if cfg!(test) { "Local\\Umbercast-Camera-Test" } else { "Local\\Umbercast-Camera" };
 const PICTURES: u32 = 3;
 /// As many bytes as a picture has at most: that of Full HD, as NV12.
 const MOST: usize = 1920 * 1080 * 3 / 2;
@@ -53,15 +53,6 @@ pub fn fits((w, h): Size) -> bool {
 
 fn bytes((w, h): Size) -> usize {
     w as usize * h as usize * 3 / 2
-}
-
-/// The largest size of this shape that a picture can have.
-pub fn fitted((w, h): Size) -> Size {
-    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    let scale = (1920.0 / w.max(h)).min((1920.0 * 1080.0 / (w * h)).sqrt()).min(1.0);
-    // A hair more: 1080 rows could be 1079.99.
-    let even = |side: f64| ((side * scale + 0.01) as u32 / 2 * 2).clamp(16, 1920);
-    (even(w), even(h))
 }
 
 struct Memory {
@@ -105,7 +96,7 @@ impl Memory {
     }
 }
 
-/// RustyObs' side.
+/// Umbercast's side.
 pub struct Writer(Memory);
 
 impl Writer {
@@ -116,7 +107,7 @@ impl Writer {
         let (head, me) = (this.0.head(), std::process::id());
         let taken = head.owner.load(Ordering::Acquire) != me && head.owner.load(Ordering::Acquire) != 0 && is_fresh(head);
         if taken {
-            return Err(Error::new(E_ACCESSDENIED, "Another RustyObs has the virtual camera."));
+            return Err(Error::new(E_ACCESSDENIED, "Another Umbercast has the virtual camera."));
         }
         head.owner.store(me, Ordering::Release);
         head.version.store(VERSION, Ordering::Release);
@@ -167,7 +158,7 @@ impl Reader {
         Self { place: place.into(), memory: None }
     }
 
-    /// The memory, if RustyObs is there. It is let go of when RustyObs is not.
+    /// The memory, if Umbercast is there. It is let go of when Umbercast is not.
     fn memory(&mut self) -> Option<&Memory> {
         if self.memory.is_none() {
             let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &self.place) }.ok()?;

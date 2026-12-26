@@ -14,7 +14,7 @@ use rusty_core::group::{Inner, Lens, Within};
 use rusty_core::project::{Id, Layer, Project, Scene, Size, Source};
 use rusty_core::transition::{Program, Shot, Way};
 use rusty_win::camera::{self, Camera};
-use rusty_win::clock::{SECOND, now};
+use rusty_win::clock::{SECOND, now, rest};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
 use rusty_win::filter::Slot;
@@ -36,8 +36,8 @@ const LARGE_THUMB: u32 = 640;
 const THUMBS: i64 = SECOND / 5;
 /// All of a picture.
 const WHOLE: Turned = Turned { rect: Rect::new(0.0, 0.0, 1.0, 1.0), degrees: 0.0 };
-/// Pictures per size that may be with the encoders at once.
-const PICTURES: usize = 20;
+/// Pictures per size that may be with the encoders at once, beside those that wait for them.
+const PICTURES: usize = 14;
 
 /// Who gets the pictures: an encoder, and how large it wants them.
 pub struct Output {
@@ -303,10 +303,14 @@ impl Stage {
             let time = |frame: i64| start + frame * SECOND / i64::from(fps);
             let wait = time(frame) - now();
             if wait > 0 {
-                thread::sleep(Duration::from_nanos(wait as u64 * 100));
-            } else if -wait > long {
+                rest(Duration::from_nanos(wait as u64 * 100));
+            }
+            // A busy computer can wake it after that. What is a little late is made up for, and nobody sees it. But what is
+            // seen now must not get a time that is long gone, or the picture comes before its sound.
+            let late = now() - time(frame);
+            if late > long.max(SECOND / 30) {
                 // Too late for this one: goes on with the one that is due.
-                let missed = -wait / long;
+                let missed = late / long;
                 frame += missed;
                 shared.missed.fetch_add(missed as u64, Ordering::Relaxed);
                 shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add((missed / o.every) as u64, Ordering::Relaxed));
@@ -440,7 +444,7 @@ impl Stage {
         if self.camera.0 != size {
             self.camera = (size, Pool::default());
         }
-        if let Some(picture) = self.camera.1.make(&self.gpu, &self.composer, &from, size)? {
+        if let Some(picture) = self.camera.1.make(&self.gpu, &self.composer, &from, size, PICTURES)? {
             on.give(picture, size, fps.min(60));
         }
         Ok(())
@@ -598,7 +602,8 @@ impl Stage {
             let picture = match made.get(&output.size) {
                 Some(picture) => picture.clone(),
                 None => {
-                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, &program.picture, output.size)?;
+                    let waiting = outputs.iter().filter(|o| o.size == output.size).map(|o| o.encoder.room()).max().unwrap_or_default();
+                    let picture = self.pools.entry(output.size).or_default().make(&self.gpu, &self.composer, &program.picture, output.size, PICTURES + waiting)?;
                     made.insert(output.size, picture.clone());
                     picture
                 }
@@ -612,12 +617,16 @@ impl Stage {
 }
 
 impl Pool {
-    /// Nothing if all are still with the encoders.
-    fn make(&mut self, gpu: &Gpu, composer: &Composer, from: &Picture, size: Size) -> Result<Option<Arc<Nv12>>> {
+    /// Nothing if `most` are still with the encoders.
+    fn make(&mut self, gpu: &Gpu, composer: &Composer, from: &Picture, size: Size, most: usize) -> Result<Option<Arc<Nv12>>> {
+        if self.pictures.len() > most {
+            // Those that were needed at the start.
+            self.pictures.retain(|p| Arc::strong_count(p) > 1);
+        }
         let free = self.pictures.iter().find(|p| Arc::strong_count(p) == 1).cloned();
         let picture = match free {
             Some(picture) => picture,
-            None if self.pictures.len() >= PICTURES => return Ok(None),
+            None if self.pictures.len() >= most => return Ok(None),
             None => {
                 let new = Arc::new(Nv12::new(gpu, size)?);
                 self.pictures.push(new.clone());

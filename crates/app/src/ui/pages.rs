@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::{Button, DragValue, Event, EventFilter, Key, Order, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use rusty_core::project::{Id, Page};
 use rusty_win::page::{At, Place, Site, Touch, is_open_to_others};
-use rusty_win::secret;
+use rusty_win::secret::{self, KEEPER};
 
 use super::dialogs::{answers, leaves, modal, window};
 use super::docks::{Dock, Web, hint};
@@ -106,7 +106,7 @@ impl Desk {
             match (text, secret::seal(text)) {
                 ("", _) => page.sealed.clear(),
                 (_, Some(sealed)) => page.sealed = sealed,
-                (_, None) => self.notice("Windows could not encrypt the address, so it is not saved."),
+                (_, None) => self.notice(format!("{KEEPER} could not encrypt the address, so it is not saved.")),
             }
         }
         for (name, side) in [("Width", &mut page.size.0), ("Height", &mut page.size.1)] {
@@ -120,7 +120,7 @@ impl Desk {
         if field(ui, "", |ui| ui.button("Refresh cache of current page")).clicked() {
             self.refresh_page(id);
         }
-        field(ui, "", |ui| ui.add(egui::Label::new(quiet("The page gets no camera or microphone, saves no files and opens no windows. Windows encrypts its address so that only you can read it, on this computer.")).wrap()));
+        field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("The page gets no camera or microphone, saves no files and opens no windows. {KEEPER} encrypts its address so that only you can read it, on this computer."))).wrap()));
     }
 
     /// The page, larger, to click and to write in.
@@ -173,17 +173,17 @@ impl Desk {
     pub(super) fn show_page_docks(&mut self, ui: &mut Ui) {
         let Some(mut all) = self.dialogs.page_docks.take() else { return };
         let mut answer = None;
-        let left = modal(ui, "Custom Browser Docks", 560.0, |ui| {
-            ui.label(quiet("Web pages beside the preview, such as a chat or your alerts. Only you see them. Windows encrypts their addresses."));
+        let left = modal(ui, "Web Page Panels", 560.0, |ui| {
+            ui.label(quiet(format!("Web pages beside the preview, such as a chat or your alerts. Only you see them. {KEEPER} encrypts their addresses.")));
             ui.add_space(4.0);
             let mut gone = None;
             ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 260.0).clamp(120.0, 420.0)).show(ui, |ui| {
                 for (n, dock) in all.iter_mut().enumerate() {
                     ui.push_id(dock.web.id, |ui| {
-                        egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(4).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                            field(ui, "Dock Name", |ui| {
+                        egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(look::corners()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                            field(ui, "Name", |ui| {
                                 let name = ui.add(TextEdit::singleline(&mut dock.web.name).desired_width(ui.available_width() - 34.0).char_limit(60));
-                                if look::icon_button(ui, Icon::Remove, "Remove Dock").clicked() {
+                                if look::icon_button(ui, Icon::Remove, "Remove Page").clicked() {
                                     gone = Some(n);
                                 }
                                 name
@@ -194,7 +194,7 @@ impl Desk {
                 }
             });
             gone.into_iter().for_each(|n| _ = all.remove(n));
-            if ui.button("Add Dock").clicked() {
+            if ui.button("Add Page").clicked() {
                 all.push(new_page(&all));
             }
             answer = answers(ui, true, &["OK", "Cancel"]);
@@ -216,7 +216,7 @@ impl Desk {
             web.name = if name.is_empty() { "Browser".into() } else { name.into() };
             if text != was {
                 let Some(sealed) = secret::seal(text) else {
-                    self.notice(format!("{}: Windows could not encrypt the address, so it was not saved.", web.name));
+                    self.notice(format!("{}: {KEEPER} could not encrypt the address, so it was not saved.", web.name));
                     // It stays as it was, if it was.
                     pages.extend(Some(web).filter(|web| !web.sealed.is_empty()));
                     continue;
@@ -234,7 +234,7 @@ impl Desk {
         let room = ui.available_rect_before_wrap();
         let why = self.docked.get(&id).and_then(|(_, page)| page.trouble());
         hint(ui, room, why.as_deref().filter(|why| !why.is_empty()).unwrap_or("The page is loading."));
-        self.page_rooms.push((id, room));
+        self.page_rooms.push((id, room, ui.layer_id()));
     }
 
     /// Opens the pages in docks, closes those that are hidden, and puts them where they are now. They are
@@ -247,7 +247,7 @@ impl Desk {
         if self.window == 0 {
             return;
         }
-        for (id, _) in &self.page_rooms {
+        for (id, ..) in &self.page_rooms {
             if let Some(web) = web(*id).filter(|_| !self.docked.contains_key(id)) {
                 let at = At::Web(secret::open(&web.sealed).unwrap_or_default());
                 let site = Site { at, size: (0, 0), fps: 60, css: String::new(), mute: false, close: false, refresh: false };
@@ -256,10 +256,15 @@ impl Desk {
         }
         let scale = ctx.pixels_per_point();
         let pixels = |r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|v| (v * scale).round() as i32);
-        let over: Vec<Rect> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().filter(|l| l.order != Order::Background).filter_map(|l| m.area_rect(l.id)).collect());
+        // From below to above. What is below the panel that the page is in covers nothing of it.
+        let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        let over = |of: egui::LayerId, room: Rect| -> Vec<[i32; 4]> {
+            let above = layers.iter().skip_while(|l| **l != of).skip(1).filter(|l| l.order != Order::Background && ctx.memory(|m| m.areas().is_visible(l)));
+            above.filter_map(|l| ctx.memory(|m| m.area_rect(l.id))).filter(|o| o.intersects(room)).map(pixels).collect()
+        };
         for (id, (_, page)) in &self.docked {
-            let room = self.page_rooms.iter().find(|(one, _)| one == id).map(|(_, room)| *room);
-            page.place(&room.map_or_else(Place::default, |room| Place { at: pixels(room), over: over.iter().filter(|o| o.intersects(room)).map(|o| pixels(*o)).collect() }));
+            let room = self.page_rooms.iter().find(|(one, ..)| one == id);
+            page.place(&room.map_or_else(Place::default, |(_, room, layer)| Place { at: pixels(*room), over: over(*layer, *room) }));
         }
     }
 }

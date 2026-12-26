@@ -4,12 +4,15 @@ use egui::{RichText, ScrollArea, Ui};
 
 use super::dialogs::{answers, modal};
 use super::{Desk, look};
+use crate::update::plain;
 
 const NEWS: &str = include_str!("../../../../CHANGELOG.md");
 
 #[derive(PartialEq, Debug)]
 enum Line {
     Version(String),
+    /// A system that the points below are about.
+    Part(String),
     Point(String),
 }
 
@@ -19,6 +22,8 @@ fn lines(text: &str) -> Vec<Line> {
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("# ")) {
         if let Some(version) = line.strip_prefix("## ") {
             all.push(Line::Version(version.into()));
+        } else if let Some(part) = line.strip_prefix("### ") {
+            all.push(Line::Part(part.into()));
         } else if let Some(point) = line.strip_prefix("- ") {
             all.push(Line::Point(point.into()));
         } else if let Some(Line::Point(point)) = all.last_mut() {
@@ -45,9 +50,10 @@ impl Desk {
                             ui.add_space(6.0);
                             ui.label(RichText::new(name).font(look::strong(14.0)));
                         }
+                        Line::Part(name) => _ = ui.label(RichText::new(name).font(look::strong(13.0))),
                         Line::Point(text) => _ = ui.horizontal_top(|ui| {
                             ui.label("•");
-                            ui.add(egui::Label::new(text).wrap());
+                            ui.add(egui::Label::new(plain(&text)).wrap());
                         }),
                     }
                 }
@@ -65,8 +71,8 @@ mod tests {
     #[test]
     fn versions_and_their_points_are_read() {
         let (version, point) = (|text: &str| Line::Version(text.into()), |text: &str| Line::Point(text.into()));
-        let text = "# What is new\n\n## 1.1.0 (1 January 2027)\n\n- One that\r\n  goes on.\n- Two.\n\n## 1.0.0\n\nThe first.\n\n- Three.\n";
-        assert_eq!(lines(text), [version("1.1.0 (1 January 2027)"), point("One that goes on."), point("Two."), version("1.0.0"), point("The first."), point("Three.")]);
+        let text = "# What is new\n\n## 1.1.0 (1 January 2027)\n\n- One that\r\n  goes on.\n- Two.\n\n### Mac\n\n- Three.\n\n## 1.0.0\n\nThe first.\n\n- Four.\n";
+        assert_eq!(lines(text), [version("1.1.0 (1 January 2027)"), point("One that goes on."), point("Two."), Line::Part("Mac".into()), point("Three."), version("1.0.0"), point("The first."), point("Four.")]);
         assert!(matches!(lines(NEWS)[..], [Line::Version(_), Line::Point(_), ..]), "the list of the project is one of these");
     }
 }

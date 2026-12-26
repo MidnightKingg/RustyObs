@@ -1,4 +1,4 @@
-//! What RustyObs did, in a file for each time that it ran, and what happened when it crashed. Nothing of it leaves the
+//! What Umbercast did, in a file for each time that it ran, and what happened when it crashed. Nothing of it leaves the
 //! computer by itself, and no stream key, log-in or address of a page is in it: people show these files to others.
 
 use std::fs::{self, File, OpenOptions};
@@ -69,7 +69,7 @@ impl Log {
         files(&self.crashes).pop()
     }
 
-    /// Whether RustyObs crashed the last time: after that log had begun, and so it is called later.
+    /// Whether Umbercast crashed the last time: after that log had begun, and so it is called later.
     pub fn crashed_before(&self) -> bool {
         let (crash, before) = (self.last_crash(), self.before());
         crash.is_some_and(|crash| before.is_some_and(|before| crash.file_name() >= before.file_name()))
@@ -91,18 +91,21 @@ impl Log {
     fn crashed(&self, what: &str, place: &str, from: &[String]) {
         let hidden = |text: &str| clean(text).unwrap_or_else(|| "left out, as a secret may be in it".into());
         let (now, long) = (clock::today(), self.begun.elapsed().as_secs());
-        let head = format!("RustyObs {} crashed: {now}, after {long} seconds\n\nWhat: {}\nWhere: {}\n", env!("CARGO_PKG_VERSION"), hidden(what), hidden(place));
+        let head = format!("Umbercast {} crashed: {now}, after {long} seconds\n\nWhat: {}\nWhere: {}\n", env!("CARGO_PKG_VERSION"), hidden(what), hidden(place));
         let text = format!("{head}Called from:\n    {}\n\nThe log up to then:\n{}", from.join("\n    "), end_of(&self.file, 20_000));
         // The first one says it: what comes after it in the same second comes from it.
         _ = OpenOptions::new().create_new(true).write(true).open(self.crashes.join(now + ".txt")).and_then(|mut file| file.write_all(text.as_bytes()));
     }
 }
 
+/// Where the system says which folder is the user's, and how that is written for others.
+const OWN: (&str, &str) = if cfg!(windows) { ("USERPROFILE", "%USERPROFILE%") } else { ("HOME", "$HOME") };
+
 /// `text` as it can be shown to others: without secrets, and without the name of the user in the folders.
 fn clean(text: &str) -> Option<String> {
     let text = secret::hide(text)?;
-    let own = std::env::var("USERPROFILE").ok().filter(|own| own.len() > 3);
-    Some(own.map_or(text.clone(), |own| text.replace(&own, "%USERPROFILE%")))
+    let own = std::env::var(OWN.0).ok().filter(|own| own.len() > 3);
+    Some(own.map_or(text.clone(), |own| text.replace(&own, OWN.1)))
 }
 
 /// The files that are from here, the oldest first. What else somebody put there stays.
@@ -132,7 +135,7 @@ mod tests {
 
     impl Home {
         fn new(name: &str) -> Self {
-            let home = std::env::temp_dir().join(format!("rustyobs-log-{name}-{}", std::process::id()));
+            let home = std::env::temp_dir().join(format!("umbercast-log-{name}-{}", std::process::id()));
             _ = fs::remove_dir_all(&home);
             Self(home)
         }
@@ -154,9 +157,9 @@ mod tests {
         let home = Home::new("clean");
         let log = Log::begin(&home.0);
         secret::remember("live_4711_log");
-        log.say(&format!("Refused: live_4711_log\nin {}\\Videos", std::env::var("USERPROFILE").unwrap()));
+        log.say(&format!("Refused: live_4711_log\nin {}\\Videos", std::env::var(OWN.0).unwrap()));
         let text = fs::read_to_string(&log.file).unwrap();
-        assert_eq!(text[8..], *"  Refused: •••\n          in %USERPROFILE%\\Videos\n");
+        assert_eq!(text[8..], format!("  Refused: •••\n          in {}\\Videos\n", OWN.1));
     }
 
     #[test]
@@ -199,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_crash_leaves_a_report() {
-        const HOW: &str = "RUSTYOBS_TEST_CRASH";
+        const HOW: &str = "UMBERCAST_TEST_CRASH";
         fn deeper(n: u64) -> u64 {
             std::hint::black_box([n; 100])[7] + if n == u64::MAX { 0 } else { deeper(n + 1) }
         }
@@ -220,11 +223,11 @@ mod tests {
             let home = Home::new(how);
             let ended = std::process::Command::new(&me).args(["--exact", "log::tests::a_crash_leaves_a_report"]).env(HOW, format!("{how}|{}", home.0.display())).output().unwrap();
             assert!(!ended.status.success());
-            let report = fs::read_to_string(files(&home.0.join("Crashes")).pop().unwrap_or_else(|| panic!("no report: {how}"))).unwrap();
-            assert!(report.contains(what) && report.contains(".exe+0x") && report.ends_with("  a stream begins\n"), "{report}");
+            let report = fs::read_to_string(files(&home.0.join("Crashes")).pop().unwrap_or_else(|| panic!("no report: {how}, {ended:?}"))).unwrap();
+            assert!(report.contains(what) && report.contains(&format!("{}+0x", me.file_name().unwrap().to_string_lossy())) && report.ends_with("  a stream begins\n"), "{report}");
             report
         };
-        assert!(run("panic", "What: refused •••\n").contains("Where: crates\\app\\src\\log.rs:"));
-        assert!(run("stack", "What: a stack is full\n").contains("Where: rustyobs-"));
+        assert!(run("panic", "What: refused •••\n").contains(&format!("Where: {}:", file!())));
+        assert!(run("stack", "What: a stack is full\n").contains("Where: umbercast-"));
     }
 }

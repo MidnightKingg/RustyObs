@@ -2,22 +2,26 @@
 
 use std::collections::HashMap;
 
-use egui::{ComboBox, CornerRadius, DragValue, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
+use egui::{ComboBox, CornerRadius, DragValue, Id, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, pos2, vec2};
 use rusty_core::keys::Hotkey;
 use rusty_core::naming::{PARTS, USUAL};
-use rusty_core::project::{Id, LINGER, Project, Push, Size, Source};
+use rusty_core::project::{LINGER, Project, Push, Size, Source};
 use rusty_core::codec::{Family, RECORDED, STREAMED, Scale, recorded};
 use rusty_core::{Codec, Container, Effort, Quality, TRACKS};
 use rusty_win::encode::{Backend, Maker};
 use rusty_win::sound::Device;
-use rusty_win::{ask, desk, ffmpeg, secret};
+use rusty_win::secret::{self, KEEPER};
+use rusty_win::{ask, desk, ffmpeg};
 
 use super::audio::tracks;
-use super::dialogs::{answers, modal};
+use super::dialogs::bare_modal;
+use super::docks::Layout;
 use super::hotkeys::Choosing;
+use super::looks::{cards, ready_made};
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
-use crate::look::{self, Icon, TONES, tone};
+use crate::look::{self, Icon, tone};
+pub(super) use crate::look::toggle;
 use crate::reel::Phase;
 use crate::settings::{By, Coding, Colors, Decay, Destination, MOST_DELAY, Platform, Prefs, SOUND_RATES, Settings, Split, Way, When, home};
 
@@ -38,6 +42,7 @@ const HEIGHTS: [u32; 6] = [2160, 1440, 1080, 936, 720, 480];
 pub(super) enum Page {
     General,
     Appearance,
+    Layout,
     Stream,
     Output,
     Audio,
@@ -61,12 +66,29 @@ impl Tab {
 }
 
 impl Page {
-    const ALL: [Self; 9] = [Self::General, Self::Appearance, Self::Stream, Self::Output, Self::Audio, Self::Video, Self::Hotkeys, Self::Accessibility, Self::Advanced];
+    /// What belongs together is together.
+    const GROUPS: [&[Self]; 3] = [&[Self::General, Self::Appearance, Self::Layout], &[Self::Stream, Self::Output, Self::Audio, Self::Video], &[Self::Hotkeys, Self::Accessibility, Self::Advanced]];
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::Settings,
+            Self::Appearance => Icon::Color,
+            Self::Layout => Icon::Layout,
+            Self::Stream => Icon::Air,
+            Self::Output => Icon::Save,
+            Self::Audio => Icon::Heard,
+            Self::Video => Icon::Display,
+            Self::Hotkeys => Icon::Keys,
+            Self::Accessibility => Icon::Seen,
+            Self::Advanced => Icon::Filters,
+        }
+    }
 
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Layout => "Layout",
             Self::Stream => "Stream",
             Self::Output => "Output",
             Self::Audio => "Audio",
@@ -100,9 +122,15 @@ pub(super) struct Sheet {
     pub hotkeys: Vec<Hotkey>,
     /// What the user looks for among them, and for what keys are chosen just now.
     pub wanted: String,
+    /// What the user looks for among all settings.
+    pub find: String,
+    /// The layout as it was. It can change meanwhile, as when an account is connected and its chat is shown.
+    layout: Layout,
+    /// Why a file was not taken.
+    pub told: String,
     pub choosing: Option<Choosing>,
     /// For each sound whether it is only heard while a key is held, and whether it is silent then.
-    pushes: Vec<(Id, Push, Push)>,
+    pushes: Vec<(rusty_core::project::Id, Push, Push)>,
 }
 
 /// The sounds that are in the slots, by their numbers.
@@ -129,11 +157,14 @@ impl Sheet {
             tab: Tab::Streaming,
             hotkeys: settings.hotkeys.iter().chain(&project.hotkeys).copied().collect(),
             settings,
-            prefs,
             canvas: project.canvas,
             slots: slots(project).map(|s| s.map(|(_, device)| device)),
             keys: HashMap::new(),
             wanted: String::new(),
+            find: String::new(),
+            layout: prefs.layout.clone(),
+            told: String::new(),
+            prefs,
             choosing: None,
             pushes: project.sounds().map(|i| (i.id, i.audio.talk, i.audio.hush)).collect(),
         }
@@ -156,28 +187,30 @@ impl Desk {
     pub(super) fn show_sheet(&mut self, ui: &mut Ui) {
         let Some(mut sheet) = self.dialogs.sheet.take() else { return };
         let room = ui.ctx().content_rect();
-        let (wide, high) = ((room.width() - 60.0).min(860.0), (room.height() - 190.0).min(620.0));
+        let size = vec2((room.width() - 48.0).min(980.0), (room.height() - 48.0).min(720.0));
         let before = Sheet::new(self.settings.clone(), self.prefs.clone(), &self.project);
         let mut answer = None;
-        let left = modal(ui, "Settings", wide, |ui| {
-            let all = egui::Rect::from_min_size(ui.cursor().min, vec2(wide, high));
-            ui.allocate_rect(all, Sense::hover());
-            let (pages, page) = (all.with_max_x(all.left() + 150.0), all.with_min_x(all.left() + 160.0));
-            ui.painter().rect_filled(pages, CornerRadius::same(4), tone().sunk);
-            ui.scope_builder(egui::UiBuilder::new().id_salt("pages").max_rect(pages.shrink(4.0)), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for page in Page::ALL {
-                    if ui.add(egui::Button::selectable(sheet.page == page, page.name()).min_size(vec2(ui.available_width(), 30.0))).clicked() {
-                        (sheet.page, sheet.choosing) = (page, None);
-                    }
-                }
-            });
-            ui.scope_builder(egui::UiBuilder::new().id_salt((sheet.page.name(), sheet.tab as u8)).max_rect(page), |ui| {
+        let left = bare_modal(ui, "Settings", 0, |ui| {
+            let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+            let (pages, page) = all.split_left_right_at_x(all.left() + if size.x < NARROW { 56.0 } else { 196.0 });
+            let round = look::panel_corners();
+            ui.painter().rect_filled(pages, CornerRadius { ne: 0, se: 0, ..round }, tone().sunk);
+            ui.scope_builder(egui::UiBuilder::new().id_salt("pages").max_rect(pages.shrink(if size.x < NARROW { 8.0 } else { 12.0 })), |ui| choose_page(ui, &mut sheet));
+            let foot = Rect::from_min_max(pos2(page.left() + 20.0, page.bottom() - 48.0), page.max - vec2(16.0, 0.0));
+            let body = Rect::from_min_max(page.min + vec2(20.0, 14.0), pos2(page.right() - 8.0, foot.top()));
+            // Another page comes in from a little below.
+            let here = look::arrived(ui.ctx(), Id::unique(("page", sheet.page.name(), sheet.tab as u8)));
+            ui.scope_builder(egui::UiBuilder::new().id_salt((sheet.page.name(), sheet.tab as u8)).max_rect(body), |ui| {
+                ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                ui.multiply_opacity(here);
+                ui.label(RichText::new(sheet.page.name()).font(look::strong(20.0)));
+                ui.add_space(6.0 + 8.0 * (1.0 - here));
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    ui.set_width(ui.available_width() - 10.0);
+                    ui.set_width(ui.available_width() - 14.0);
                     match sheet.page {
                         Page::General => general(ui, &mut sheet.prefs),
-                        Page::Appearance => appearance(ui, &mut sheet.prefs),
+                        Page::Appearance => self.appearance_page(ui, &mut sheet),
+                        Page::Layout => super::looks::layout_page(ui, &mut sheet.prefs),
                         Page::Hotkeys => self.hotkeys_page(ui, &mut sheet),
                         Page::Accessibility => accessibility(ui, &mut sheet.prefs),
                         Page::Stream => self.stream_page(ui, &mut sheet),
@@ -186,27 +219,29 @@ impl Desk {
                         Page::Video => self.video_page(ui, &mut sheet),
                         Page::Advanced => self.advanced_page(ui, &mut sheet),
                     }
+                    ui.add_space(12.0);
                 });
             });
             // Where the user is in it is no change, nor is a key's field that is still empty.
-            let mut now = Sheet { page: before.page, tab: before.tab, wanted: String::new(), choosing: None, ..sheet.clone() };
+            let mut now = Sheet { page: before.page, tab: before.tab, wanted: String::new(), find: String::new(), told: String::new(), layout: before.layout.clone(), choosing: None, ..sheet.clone() };
             now.keys.retain(|_, key| !key.is_empty());
             let changed = now != before;
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(changed, egui::Button::new("Apply").min_size(vec2(82.0, 26.0))).clicked() {
-                    answer = Some(2);
+            ui.painter().hline(page.left()..=page.right(), foot.top(), egui::Stroke::new(1.0, tone().raised));
+            ui.scope_builder(egui::UiBuilder::new().id_salt("answers").max_rect(foot).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                for (n, name, can, fill) in [(0, "OK", true, Some(tone().select)), (2, "Apply", changed, None), (1, "Cancel", true, None)] {
+                    if ui.add_enabled_ui(can, |ui| look::pill(ui, vec2(88.0, 28.0), None, name, name, fill)).inner.clicked() {
+                        answer = Some(n);
+                    }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| answer = answers(ui, true, &["OK", "Cancel"]).or(answer));
             });
         });
         match answer {
             Some(0) => self.take_over(sheet),
             Some(2) => {
-                let (page, tab, wanted) = (sheet.page, sheet.tab, sheet.wanted.clone());
+                let (page, tab, wanted, find) = (sheet.page, sheet.tab, sheet.wanted.clone(), sheet.find.clone());
                 self.take_over(sheet);
                 self.open_settings();
-                self.dialogs.sheet.iter_mut().for_each(|s| (s.page, s.tab, s.wanted) = (page, tab, wanted.clone()));
+                self.dialogs.sheet.iter_mut().for_each(|s| (s.page, s.tab, s.wanted, s.find) = (page, tab, wanted.clone(), find.clone()));
             }
             Some(_) => {}
             None if left && self.asking.is_none() => {}
@@ -223,7 +258,7 @@ impl Desk {
             let Some(key) = sheet.keys.get(&destination.id).map(|k| k.trim()).filter(|k| !k.is_empty()) else { continue };
             match secret::seal(key) {
                 Some(sealed) => destination.sealed = sealed,
-                None => self.notice(format!("{}: Windows could not encrypt the stream key, so it was not saved.", destination.title())),
+                None => self.notice(format!("{}: {KEEPER} could not encrypt the stream key, so it was not saved.", destination.title())),
             }
         }
         if !self.busy() && sheet.canvas != self.project.canvas {
@@ -258,8 +293,17 @@ impl Desk {
         // These have other ways, which may have been used since it was opened: hotkeys, or a program that controls.
         let (now, new) = (&self.prefs, &mut sheet.prefs);
         new.studio.on = now.studio.on;
-        (new.camera, new.window, new.met_chat) = (now.camera, now.window, now.met_chat);
-        (new.remote, new.timers, new.layout) = (now.remote.clone(), now.timers.clone(), now.layout.clone());
+        (new.camera, new.window, new.place, new.met_chat) = (now.camera, now.window, now.place, now.met_chat);
+        (new.remote, new.timers) = (now.remote.clone(), now.timers.clone());
+        if new.layout == sheet.layout {
+            new.layout.clone_from(&now.layout);
+        } else {
+            // Panels that came up by themselves meanwhile are there too.
+            new.layout.pages.clone_from(&now.layout.pages);
+            new.layout = std::mem::take(&mut new.layout).mended();
+            let was = |dock| sheet.layout.places.iter().any(|p| p.dock == dock && p.shown);
+            now.layout.places.iter().filter(|p| p.shown && !was(p.dock)).for_each(|p| new.layout.show(p.dock));
+        }
         (self.settings, self.prefs) = (sheet.settings, sheet.prefs);
         self.go_where_set();
     }
@@ -279,14 +323,14 @@ impl Desk {
                 });
             });
         });
-        ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts your keys and your logins so that only you can use them, on this computer."));
+        ui.label(quiet(format!("All that are switched on get the stream at the same time. {KEEPER} encrypts your keys and your logins so that only you can use them, on this computer.")));
         let backend = self.devices.backend();
         let mut gone = None;
         // To look sizes up in while they are changed.
         let all = sheet.settings.clone();
         for (at, destination) in sheet.settings.destinations.iter_mut().enumerate() {
             let key = sheet.keys.entry(destination.id).or_default();
-            egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(4).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            egui::Frame::new().fill(tone().sunk.gamma_multiply(0.6)).corner_radius(look::corners()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.push_id(destination.id, |ui| {
                     if self.edit_destination(ui, destination, key, &Choices { backend: backend.as_deref(), settings: &all, canvas: sheet.canvas }) {
                         gone = Some(at);
@@ -376,7 +420,7 @@ impl Desk {
             None => _ = ui.colored_label(tone().warn, "The server has to look like rtmps://live.example.com/app"),
             Some(address) if !address.encrypted && !address.is_here() => {
                 ui.colored_label(tone().warn, "This server is not encrypted: others on the way can read your key and your stream. Use rtmps:// if the platform has it.");
-                ui.add_enabled_ui(!live, |ui| ui.checkbox(&mut destination.unencrypted, "Stream to it all the same"));
+                ui.add_enabled_ui(!live, |ui| toggle(ui, &mut destination.unencrypted, "Stream to it all the same"));
             }
             Some(_) if destination.account && destination.own().is_none() && !destination.server.trim().is_empty() && destination.platform == Platform::Twitch => {
                 _ = ui.colored_label(tone().warn, "This is not an encrypted server of Twitch. The key of your account only goes to those, so the nearest one is used.");
@@ -389,12 +433,12 @@ impl Desk {
     fn output_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
         ui.horizontal(|ui| {
             for (tab, name) in Tab::ALL {
-                if ui.add(egui::Button::selectable(sheet.tab == tab, name).min_size(vec2(100.0, 28.0))).clicked() {
+                if look::pill(ui, vec2(112.0, 28.0), None, name, name, (sheet.tab == tab).then_some(tone().select)).clicked() {
                     sheet.tab = tab;
                 }
             }
         });
-        ui.separator();
+        ui.add_space(8.0);
         match sheet.tab {
             Tab::Streaming => self.streaming_tab(ui, sheet),
             Tab::Recording => self.recording_tab(ui, sheet),
@@ -412,7 +456,14 @@ impl Desk {
                 let all = (0..TRACKS).map(|n| ui.radio_value(&mut sheet.settings.stream_track, n, (n + 1).to_string()));
                 all.reduce(|a, b| a | b).unwrap_or_else(|| ui.label(""))
             });
-            ui.label(quiet("What follows is for servers of your own, and for platforms that are set to it on the page Stream. All others get what is best for them."));
+            heading(ui, "Streaming Quality");
+            ui.label(quiet("This is for servers of your own, and for platforms that are set to it on the page Stream. All others get what is best for them."));
+            let stream = &mut sheet.settings.stream;
+            let sets = [("Slow internet", "720p, 2500 kbps", 720, 2500, Effort::Normal), ("Usual", "Full size, 6000 kbps", 0, 6000, Effort::Normal), ("Fast internet", "Full size, 9000 kbps, best picture", 0, 9000, Effort::High), ("Busy computer", "720p, 4000 kbps, little work", 720, 4000, Effort::Low)];
+            let all = sets.map(|(name, about, height, rate, effort)| (name, about, (stream.height, stream.rate, stream.effort) == (height, rate, effort)));
+            if let Some(n) = ready_made(ui, &all) {
+                (stream.height, stream.rate, stream.effort) = (sets[n].2, sets[n].3, sets[n].4);
+            }
             ui.push_id("stream", |ui| choices.stream(ui, &mut sheet.settings.stream, Platform::Other));
         });
     }
@@ -422,7 +473,7 @@ impl Desk {
         ui.label(quiet("The last moments are always kept in memory, and written to a file when you save a replay: with its button, or with a hotkey."));
         ui.add_enabled_ui(self.replay.is_none(), |ui| {
             let replay = &mut sheet.settings.replay;
-            field(ui, "", |ui| ui.checkbox(&mut replay.on, "Enable Replay Buffer"));
+            field(ui, "", |ui| toggle(ui, &mut replay.on, "Enable Replay Buffer"));
             ui.add_enabled_ui(replay.on, |ui| {
                 field(ui, "Maximum Replay Time", |ui| ui.add(DragValue::new(&mut replay.seconds).range(1..=6 * 3600).suffix(" s")));
                 field(ui, "Maximum Memory", |ui| ui.add(DragValue::new(&mut replay.megabytes).range(16..=65_536).speed(8).suffix(" MB")));
@@ -457,7 +508,7 @@ impl Desk {
                 browse
             });
             let settings = &mut sheet.settings;
-            field(ui, "", |ui| ui.checkbox(&mut settings.naming.no_spaces, "Generate File Name without Space"));
+            field(ui, "", |ui| toggle(ui, &mut settings.naming.no_spaces, "Generate File Name without Space"));
             field(ui, "Audio Track", |ui| {
                 ui.horizontal(|ui| {
                     let was = settings.record_tracks;
@@ -468,7 +519,7 @@ impl Desk {
                 }).response
             });
             split(ui, &mut settings.split);
-            field(ui, "", |ui| ui.checkbox(&mut settings.record_stream, "Record what is streamed, with the same encoder"));
+            field(ui, "", |ui| toggle(ui, &mut settings.record_stream, "Record what is streamed, with the same encoder"));
             let codec = if settings.record_stream { Codec::H264 } else { settings.record.codec };
             field(ui, "Recording Format", |ui| {
                 ComboBox::from_id_salt("file").width(280.0).selected_text(settings.file.name()).show_ui(ui, |ui| {
@@ -480,6 +531,12 @@ impl Desk {
                 }).response
             });
             if !settings.record_stream {
+                heading(ui, "Quality");
+                let sets = [("Small files", "To keep a lot of them", 45, Effort::Normal), ("Good", "For most videos", 65, Effort::Normal), ("Best", "Hardly any loss, large files", 88, Effort::High), ("Busy computer", "Little work while you play", 65, Effort::Low)];
+                let all = sets.map(|(name, about, quality, effort)| (name, about, !settings.steady && (settings.quality, settings.record.effort) == (quality, effort)));
+                if let Some(n) = ready_made(ui, &all) {
+                    (settings.steady, settings.quality, settings.record.effort) = (false, sets[n].2, sets[n].3);
+                }
                 ui.push_id("record", |ui| recording(ui, &choices, settings));
             }
         });
@@ -488,7 +545,7 @@ impl Desk {
         }
         ui.label(quiet(match sheet.settings.file {
             Container::Avi => "If the computer stops in the middle, an AVI file may be lost. MP4 and MKV can still be played.",
-            _ => "If RustyObs is stopped in the middle, the file can still be played; the last seconds are missing.",
+            _ => "If Umbercast is stopped in the middle, the file can still be played; the last seconds are missing.",
         }));
     }
 
@@ -497,7 +554,7 @@ impl Desk {
         heading(ui, "Global Audio Devices");
         ui.label(quiet("They are heard in every scene. A sound that belongs to one scene only is added there as a source."));
         for (at, slot) in sheet.slots.iter_mut().enumerate() {
-            let list: &[Device] = if at < DESKTOPS { &found.speakers } else { &found.microphones };
+            let list = found.heard(at < DESKTOPS);
             let mine = match slot {
                 None => "Disabled",
                 Some(None) => "Default",
@@ -559,11 +616,19 @@ impl Desk {
     }
 
     fn video_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
-        heading(ui, "Video");
+        heading(ui, "Size and Speed");
         if self.busy() {
             ui.label(quiet("These can be changed when nothing is recorded or streamed."));
         }
         ui.add_enabled_ui(!self.busy(), |ui| {
+            let settings = &mut sheet.settings;
+            let canvas = sheet.canvas;
+            // As high as the canvas is written as 0.
+            let sets = [("Sharp", "1080p, 60 FPS", 1080, 60), ("Smooth", "720p, 60 FPS", 720, 60), ("Light", "720p, 30 FPS, for older computers", 720, 30), ("Cinema", "1080p, 24 FPS", 1080, 24)].map(|(name, about, height, fps)| (name, about, if height < canvas.1 { height } else { 0 }, fps));
+            let all = sets.map(|(name, about, height, fps)| (name, about, (settings.height, settings.fps) == (height, fps)));
+            if let Some(n) = ready_made(ui, &all) {
+                (settings.height, settings.fps) = (sets[n].2, sets[n].3);
+            }
             let name = |size: Size| SIZES.iter().find(|(_, s)| *s == size).map_or_else(|| format!("{}x{}", size.0, size.1), |(name, _)| (*name).to_owned());
             field(ui, "Base (Canvas) Resolution", |ui| {
                 ComboBox::from_id_salt("canvas").width(220.0).selected_text(name(sheet.canvas)).show_ui(ui, |ui| {
@@ -639,7 +704,7 @@ impl Desk {
             }
             open
         });
-        ui.label(quiet("Everything that RustyObs knows is in this folder, and stays on this computer."));
+        ui.label(quiet("Everything that Umbercast knows is in this folder, and stays on this computer."));
         heading(ui, "FFmpeg");
         let backend = self.devices.backend();
         let there = backend.as_ref().and_then(|b| b.ffmpeg.as_ref());
@@ -666,8 +731,14 @@ impl Desk {
         ui.label(quiet(match (&backend, there) {
             _ if sheet.prefs.ffmpeg != self.prefs.ffmpeg => "It is looked at when you press Apply.".to_owned(),
             (None, _) => "Looking for it".to_owned(),
-            (_, Some(ffmpeg)) => format!("Version {}. It encodes what Windows cannot, and writes MOV, WebM and AVI. It gets the picture and the sound, and never a stream key.", ffmpeg.version),
-            (_, None) => "Not found. RustyObs records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
+            (_, Some(ffmpeg)) => {
+                let does = if cfg!(windows) { "It encodes what Windows cannot, and writes MOV, WebM and AVI" } else { "It encodes, and it writes MOV, WebM and AVI" };
+                format!("Version {}. {does}. It gets the picture and the sound, and never a stream key.", ffmpeg.version)
+            }
+            #[cfg(unix)]
+            (_, None) => format!("Not found. Umbercast needs this free program to record and to stream. {}.", rusty_win::ffmpeg::HELP),
+            #[cfg(windows)]
+            (_, None) => "Not found. Umbercast records and streams without it. With this free program from ffmpeg.org there are more codecs, such as ProRes, FFV1 and VP9, and MOV, WebM and AVI files.".to_owned(),
         }));
     }
 }
@@ -894,20 +965,26 @@ fn split(ui: &mut Ui, split: &mut Split) {
 }
 
 fn accessibility(ui: &mut Ui, prefs: &mut Prefs) {
-    heading(ui, "Colors");
-    let presets = [("Default", Colors::default()), ("Color Blind Alternative", Colors::APART)];
-    let mine = presets.iter().find(|(_, c)| *c == prefs.colors).map_or("Custom", |(name, _)| name);
-    field(ui, "Color Preset", |ui| {
-        ComboBox::from_id_salt("preset").width(220.0).selected_text(mine).show_ui(ui, |ui| {
-            for (name, colors) in presets {
-                ui.selectable_value(&mut prefs.colors, colors, name);
-            }
-        }).response
+    heading(ui, "Ready-made Colors");
+    let sets = [("Umbercast", Colors::default()), ("Color Blind Alternative", Colors::APART), ("Classic", Colors::CLASSIC), ("Neon", Colors::NEON)];
+    let names = sets.map(|(name, colors)| (name, prefs.colors == colors));
+    let clicked = cards(ui, 150.0, 62.0, &names, |ui, rect, n| {
+        let c = &sets[n].1;
+        look::short_text(ui.painter(), rect.min + vec2(12.0, 18.0), rect.width() - 20.0, sets[n].0, look::strong(13.0), tone().text);
+        for (at, [r, g, b]) in [c.chosen, c.cropped, c.over, c.quiet, c.loud, c.hot].into_iter().enumerate() {
+            ui.painter().circle_filled(rect.min + vec2(19.0 + 18.0 * at as f32, 43.0), 6.5, egui::Color32::from_rgb(r, g, b));
+        }
+        if names[n].1 {
+            look::icon(ui.painter(), Rect::from_center_size(rect.right_bottom() - vec2(16.0, 19.0), vec2(16.0, 16.0)), Icon::Check, tone().line);
+        }
     });
+    if let Some(n) = clicked {
+        prefs.colors = sets[n].1;
+    }
     let colors = &mut prefs.colors;
     for (group, all) in [
-        ("Preview", [("Selected Source", &mut colors.chosen), ("Cropped Side", &mut colors.cropped), ("Source under the Mouse", &mut colors.over)]),
-        ("Audio Mixer", [("Normal", &mut colors.quiet), ("Loud", &mut colors.loud), ("Too Loud", &mut colors.hot)]),
+        ("Colors of the Preview", [("Selected Source", &mut colors.chosen), ("Cropped Side", &mut colors.cropped), ("Source under the Mouse", &mut colors.over)]),
+        ("Colors of the Meters", [("Normal", &mut colors.quiet), ("Loud", &mut colors.loud), ("Too Loud", &mut colors.hot)]),
     ] {
         heading(ui, group);
         for (name, rgb) in all {
@@ -916,57 +993,180 @@ fn accessibility(ui: &mut Ui, prefs: &mut Prefs) {
     }
 }
 
+/// Begins a part of a page.
 pub(super) fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(4.0);
+    if ui.cursor().top() > ui.min_rect().top() + 1.0 {
+        ui.add_space(10.0);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line, 0, tone().raised);
+        ui.add_space(8.0);
+    }
     ui.label(RichText::new(text).font(look::strong(14.0)));
+    ui.add_space(2.0);
+}
+
+/// The settings that are looked for by name, and where they are.
+const FIND: [(Page, Option<Tab>, &str); 47] = [
+    (Page::General, None, "Automatically check for updates on startup"),
+    (Page::General, None, "Automatically record when streaming"),
+    (Page::General, None, "Source Alignment Snapping"),
+    (Page::General, None, "Snap Sensitivity"),
+    (Page::General, None, "Studio Mode"),
+    (Page::General, None, "Projectors"),
+    (Page::General, None, "Hide Umbercast windows from screen capture"),
+    (Page::General, None, "Always On Top"),
+    (Page::Appearance, None, "Theme"),
+    (Page::Appearance, None, "Colors"),
+    (Page::Appearance, None, "Roundness"),
+    (Page::Appearance, None, "Spacing"),
+    (Page::Appearance, None, "Text Size"),
+    (Page::Appearance, None, "Font"),
+    (Page::Appearance, None, "Motion"),
+    (Page::Appearance, None, "Size of Everything"),
+    (Page::Layout, None, "Control Bar"),
+    (Page::Layout, None, "Panels"),
+    (Page::Layout, None, "Scenes as live pictures"),
+    (Page::Layout, None, "Status bar with every number at the bottom"),
+    (Page::Stream, None, "Platforms"),
+    (Page::Output, Some(Tab::Streaming), "Streaming Quality"),
+    (Page::Output, Some(Tab::Streaming), "Bitrate"),
+    (Page::Output, Some(Tab::Streaming), "Keyframe Interval"),
+    (Page::Output, Some(Tab::Recording), "Recording Path"),
+    (Page::Output, Some(Tab::Recording), "Recording Quality"),
+    (Page::Output, Some(Tab::Recording), "Recording Format"),
+    (Page::Output, Some(Tab::Recording), "Automatic File Splitting"),
+    (Page::Output, Some(Tab::Audio), "Audio Bitrate"),
+    (Page::Output, Some(Tab::Replay), "Enable Replay Buffer"),
+    (Page::Output, Some(Tab::Replay), "Maximum Replay Time"),
+    (Page::Audio, None, "Global Audio Devices"),
+    (Page::Audio, None, "Meters"),
+    (Page::Audio, None, "Monitoring Device"),
+    (Page::Audio, None, "Push-to-talk and Push-to-mute"),
+    (Page::Video, None, "Base (Canvas) Resolution"),
+    (Page::Video, None, "Output (Scaled) Resolution"),
+    (Page::Video, None, "Common FPS Values"),
+    (Page::Hotkeys, None, "Hotkeys"),
+    (Page::Accessibility, None, "Colors of the Preview"),
+    (Page::Accessibility, None, "Colors of the Meters"),
+    (Page::Advanced, None, "Filename Formatting"),
+    (Page::Advanced, None, "Replay Prefix"),
+    (Page::Advanced, None, "Stream Delay"),
+    (Page::Advanced, None, "Hotkey Focus Behavior"),
+    (Page::Advanced, None, "Settings Folder"),
+    (Page::Advanced, None, "FFmpeg"),
+];
+
+/// In a window that is not as wide, pages are chosen by their icons.
+const NARROW: f32 = 620.0;
+
+/// The list of the pages, or what was found among all settings.
+fn choose_page(ui: &mut Ui, sheet: &mut Sheet) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let narrow = ui.available_width() < 100.0;
+    if narrow {
+        sheet.find.clear();
+        return pages(ui, sheet, true);
+    }
+    let search = ui.add(TextEdit::singleline(&mut sheet.find).hint_text("Find a setting").desired_width(ui.available_width()).margin(vec2(8.0, 6.0)).background_color(tone().raised).char_limit(60));
+    ui.ctx().accesskit_node_builder(search.id, |node| node.set_label("Find a setting"));
+    ui.add_space(8.0);
+    let wanted = sheet.find.trim().to_lowercase();
+    if !wanted.is_empty() {
+        let found: Vec<_> = FIND.iter().filter(|(page, _, name)| name.to_lowercase().contains(&wanted) || page.name().to_lowercase().contains(&wanted)).collect();
+        if found.is_empty() {
+            ui.label(quiet("Nothing has this name."));
+        }
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (page, tab, name) in found {
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {}", page.name())));
+                let warm = look::eased(ui.ctx(), response.id, response.hovered() || response.has_focus());
+                ui.painter().rect_filled(rect, look::corners(), tone().raised.gamma_multiply(warm));
+                look::short_text(ui.painter(), rect.min + vec2(8.0, 13.0), rect.width() - 14.0, name, look::plain(13.0), tone().text);
+                look::short_text(ui.painter(), rect.min + vec2(8.0, 29.0), rect.width() - 14.0, page.name(), look::plain(11.0), tone().dim);
+                if response.clicked() {
+                    (sheet.page, sheet.tab, sheet.choosing) = (*page, tab.unwrap_or(sheet.tab), None);
+                }
+            }
+        });
+        return;
+    }
+    pages(ui, sheet, false);
+}
+
+/// On a low screen not all of them are seen at once.
+fn pages(ui: &mut Ui, sheet: &mut Sheet, narrow: bool) {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| page_list(ui, sheet, narrow));
+}
+
+fn page_list(ui: &mut Ui, sheet: &mut Sheet, narrow: bool) {
+    let mut rows = Vec::new();
+    for group in Page::GROUPS {
+        for page in group {
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sheet.page == *page, page.name()));
+            let response = if narrow { response.on_hover_text(page.name()) } else { response };
+            if response.clicked() {
+                (sheet.page, sheet.choosing) = (*page, None);
+            }
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            rows.push((*page, rect, response));
+        }
+        ui.add_space(10.0);
+    }
+    // What is chosen glides from one to the other.
+    let first = rows[0].1.top();
+    if let Some((_, rect, response)) = rows.iter().find(|(page, ..)| *page == sheet.page) {
+        let top = first + look::glide(ui.ctx(), Id::unique("page"), rect.top() - first);
+        ui.painter().rect_filled(rect.translate(vec2(0.0, top - rect.top())), look::corners(), tone().select);
+        look::focus_ring(ui, *rect, response);
+    }
+    for (page, rect, response) in rows {
+        let on = look::eased(ui.ctx(), response.id, page == sheet.page || response.hovered() || response.has_focus());
+        let ink = tone().dim.lerp_to_gamma(tone().text, on);
+        look::icon(ui.painter(), Rect::from_center_size(pos2(if narrow { rect.center().x } else { rect.left() + 18.0 }, rect.center().y), vec2(16.0, 16.0)), page.icon(), ink);
+        if !narrow {
+            look::short_text(ui.painter(), pos2(rect.left() + 36.0, rect.center().y), rect.width() - 40.0, page.name(), look::plain(13.0), ink);
+        }
+        if page != sheet.page {
+            look::focus_ring(ui, rect, &response);
+        }
+    }
 }
 
 fn general(ui: &mut Ui, prefs: &mut Prefs) {
     heading(ui, "Updates");
-    ui.checkbox(&mut prefs.updates, "Automatically check for updates on startup").on_hover_text("Asks GitHub for the newest version. Nothing about you is sent.");
+    toggle(ui, &mut prefs.updates, "Automatically check for updates on startup").on_hover_text("Asks GitHub for the newest version. Nothing about you is sent.");
     heading(ui, "Output");
-    ui.checkbox(&mut prefs.ask_start_stream, "Show confirmation dialog when starting streams");
-    ui.checkbox(&mut prefs.ask_stop_stream, "Show confirmation dialog when stopping streams");
-    ui.checkbox(&mut prefs.ask_stop_record, "Show confirmation dialog when stopping recordings");
-    ui.checkbox(&mut prefs.record_streams, "Automatically record when streaming");
-    ui.add_enabled_ui(prefs.record_streams, |ui| ui.indent("keep", |ui| ui.checkbox(&mut prefs.keep_recording, "Keep recording when stream stops")));
-    ui.checkbox(&mut prefs.replay_streams, "Automatically start replay buffer when streaming");
-    ui.add_enabled_ui(prefs.replay_streams, |ui| ui.indent("keep replay", |ui| ui.checkbox(&mut prefs.keep_replay, "Keep replay buffer active when stream stops")));
+    toggle(ui, &mut prefs.ask_start_stream, "Show confirmation dialog when starting streams");
+    toggle(ui, &mut prefs.ask_stop_stream, "Show confirmation dialog when stopping streams");
+    toggle(ui, &mut prefs.ask_stop_record, "Show confirmation dialog when stopping recordings");
+    toggle(ui, &mut prefs.record_streams, "Automatically record when streaming");
+    ui.add_enabled_ui(prefs.record_streams, |ui| ui.indent("keep", |ui| toggle(ui, &mut prefs.keep_recording, "Keep recording when stream stops")));
+    toggle(ui, &mut prefs.replay_streams, "Automatically start replay buffer when streaming");
+    ui.add_enabled_ui(prefs.replay_streams, |ui| ui.indent("keep replay", |ui| toggle(ui, &mut prefs.keep_replay, "Keep replay buffer active when stream stops")));
     heading(ui, "Source Alignment Snapping");
-    ui.checkbox(&mut prefs.snap.on, "Enable");
+    toggle(ui, &mut prefs.snap.on, "Enable");
     ui.add_enabled_ui(prefs.snap.on, |ui| {
-        ui.checkbox(&mut prefs.snap.edges, "Snap Sources to edge of screen");
-        ui.checkbox(&mut prefs.snap.centre, "Snap Sources to horizontal and vertical center");
-        ui.checkbox(&mut prefs.snap.sources, "Snap Sources to other sources");
+        toggle(ui, &mut prefs.snap.edges, "Snap Sources to edge of screen");
+        toggle(ui, &mut prefs.snap.centre, "Snap Sources to horizontal and vertical center");
+        toggle(ui, &mut prefs.snap.sources, "Snap Sources to other sources");
         field(ui, "Snap Sensitivity", |ui| ui.add(Slider::new(&mut prefs.snap.reach, 1.0..=50.0).max_decimals(0)));
     });
     heading(ui, "Studio Mode");
-    ui.checkbox(&mut prefs.studio.double, "Transition to scene when double-clicked");
-    ui.checkbox(&mut prefs.studio.stacked, "Enable portrait/vertical layout");
-    ui.checkbox(&mut prefs.studio.names, "Show preview/program labels");
+    toggle(ui, &mut prefs.studio.double, "Transition to scene when double-clicked");
+    toggle(ui, &mut prefs.studio.stacked, "Enable portrait/vertical layout");
+    toggle(ui, &mut prefs.studio.names, "Show preview/program labels");
     heading(ui, "Projectors");
-    ui.checkbox(&mut prefs.projectors.hide_pointer, "Hide cursor over projectors");
-    ui.checkbox(&mut prefs.projectors.on_top, "Make projectors always on top");
-    ui.checkbox(&mut prefs.projectors.keep, "Save projectors on exit");
+    toggle(ui, &mut prefs.projectors.hide_pointer, "Hide cursor over projectors");
+    toggle(ui, &mut prefs.projectors.on_top, "Make projectors always on top");
+    toggle(ui, &mut prefs.projectors.keep, "Save projectors on exit");
     heading(ui, "Window");
-    ui.checkbox(&mut prefs.hidden, "Hide RustyObs windows from screen capture");
-    ui.checkbox(&mut prefs.on_top, "Always On Top");
-}
-
-fn appearance(ui: &mut Ui, prefs: &mut Prefs) {
-    heading(ui, "Appearance");
-    field(ui, "Theme", |ui| {
-        ComboBox::from_id_salt("theme").width(220.0).selected_text(prefs.theme.as_str()).show_ui(ui, |ui| {
-            for tone in &TONES {
-                ui.selectable_value(&mut prefs.theme, tone.name.to_owned(), tone.name);
-            }
-        }).response
-    });
-    field(ui, "Size", |ui| {
-        ComboBox::from_id_salt("zoom").width(220.0).selected_text(format!("{} %", prefs.zoom)).show_ui(ui, |ui| {
-            for zoom in [75, 90, 100, 110, 125, 150, 175, 200] {
-                ui.selectable_value(&mut prefs.zoom, zoom, format!("{zoom} %"));
-            }
-        }).response
-    });
+    toggle(ui, &mut prefs.hidden, "Hide Umbercast windows from screen capture");
+    if cfg!(target_os = "macos") {
+        ui.label(quiet("From macOS 15.4 on, only Umbercast leaves them out. Other programs that capture this display still see them."));
+    }
+    toggle(ui, &mut prefs.on_top, "Always On Top");
 }
