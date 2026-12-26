@@ -45,7 +45,12 @@ pub enum Line {
 pub fn lines(notes: &str) -> Vec<Line> {
     let mut all = Vec::new();
     for line in notes.lines() {
-        let text = plain(line.trim());
+        let said = line.trim_start_matches(['>', ' ']);
+        // Only for the page at GitHub: its layout, pictures, and the marks of its notes.
+        if ["<", "![", "[!"].iter().any(|mark| said.starts_with(mark)) {
+            continue;
+        }
+        let text = plain(said.trim());
         let point = text.strip_prefix("- ").or(text.strip_prefix("* "));
         match (point, all.last_mut()) {
             _ if text.is_empty() => {}
@@ -196,6 +201,8 @@ pub mod tests {
         assert_eq!(found.news.iter().map(|(version, _)| version.as_str()).collect::<Vec<_>>(), ["99.1.0", "99.0.0", "98.0.0"]);
         let (heading, point, text) = (|s: &str| Line::Heading(s.into()), |s: &str| Line::Point(s.into()), |s: &str| Line::Text(s.into()));
         assert_eq!(lines(&found.news[0].1), [heading("Better sound"), point("The mixer remembers its size, and mute works for all tracks at once."), point("Starts faster."), text("Thanks to everybody who told about it.")]);
+        let page = "<p align=\"center\">\n  <img src=\"x\">\n</p>\n\n![The window](x.png)\n\n## \u{1F680} Install\n\n> [!NOTE]\n> It is **not** signed.\n\n```\ngh verify\n```";
+        assert_eq!(lines(page), [heading("\u{1F680} Install"), text("It is not signed."), text("gh verify")]);
         assert_eq!(lines("a [b] (c)\n[d](e\n-\n- \n#"), [text("a [b] (c)"), text("[d](e"), text("-"), text("-"), heading("")]);
     }
 
