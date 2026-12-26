@@ -77,6 +77,9 @@ pub enum Act {
     End(Id),
     Next(Id),
     Previous(Id),
+    /// The window in front is the game that is shown.
+    Grab(Id),
+    LetGo(Id),
 }
 
 impl Act {
@@ -138,6 +141,8 @@ impl Act {
             Self::End(_) => "Stop",
             Self::Next(_) => "Next",
             Self::Previous(_) => "Previous",
+            Self::Grab(_) => "Capture foreground window",
+            Self::LetGo(_) => "Deactivate capture",
         }
     }
 
@@ -145,7 +150,7 @@ impl Act {
     pub fn of(self) -> Option<Id> {
         match self {
             Self::Quick(id) | Self::Scene(id) | Self::Show(id) | Self::Hide(id) | Self::Mute(id) | Self::Unmute(id) | Self::PushToMute(id) | Self::PushToTalk(id) => Some(id),
-            Self::Play(id) | Self::Halt(id) | Self::Restart(id) | Self::End(id) | Self::Next(id) | Self::Previous(id) => Some(id),
+            Self::Play(id) | Self::Halt(id) | Self::Restart(id) | Self::End(id) | Self::Next(id) | Self::Previous(id) | Self::Grab(id) | Self::LetGo(id) => Some(id),
             _ => None,
         }
     }
@@ -171,6 +176,8 @@ impl Act {
             Self::Unmute(id) => Self::Mute(id),
             Self::Play(id) => Self::Halt(id),
             Self::Halt(id) => Self::Play(id),
+            Self::Grab(id) => Self::LetGo(id),
+            Self::LetGo(id) => Self::Grab(id),
             _ => return None,
         })
     }

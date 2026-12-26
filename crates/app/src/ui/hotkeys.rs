@@ -2,7 +2,7 @@
 
 use egui::{Button, Event, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::keys::{Act, Combo, Held, Hotkey, clash};
-use rusty_core::project::Project;
+use rusty_core::project::{Project, Source};
 use rusty_win::keys::say;
 
 use super::settings::{Sheet, heading};
@@ -51,6 +51,9 @@ fn groups(project: &Project) -> Vec<(String, Vec<(Act, String)>)> {
     for input in project.sounds() {
         let id = input.id;
         out.push((format!("Audio \"{}\"", input.name), named(&[Act::Mute(id), Act::Unmute(id), Act::PushToMute(id), Act::PushToTalk(id)])));
+    }
+    for input in project.inputs.iter().filter(|i| matches!(i.source, Source::Game(_))) {
+        out.push((format!("Game Capture \"{}\"", input.name), named(&[Act::Grab(input.id), Act::LetGo(input.id)])));
     }
     for input in project.inputs.iter().filter(|i| i.source.is_played()) {
         let id = input.id;

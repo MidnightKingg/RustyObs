@@ -12,7 +12,7 @@ use crate::group::Group;
 use crate::keys::{Act, Hotkey};
 use crate::lua;
 use crate::obs::{acts, combos};
-use crate::project::{Align, Audio, Crop, Id, Layer, Media, Monitor, Page, Project, Push, Scene, Size, Slides, Source, Text};
+use crate::project::{Align, Audio, Crop, Game, Id, Layer, Media, Monitor, Page, Pick, Project, Push, Scene, Size, Slides, Source, Text};
 use crate::source::{Frame, Gradient, Letters, Outline, Paint};
 use crate::transition::{Shape, Side, Timed, Way};
 
@@ -299,7 +299,7 @@ impl<'a> Import<'a> {
         if matches!(source, Source::Color { .. }) {
             layer.crop = Crop::default();
         }
-        if size.is_none() && matches!(source, Source::Window { .. } | Source::Webcam { .. }) {
+        if size.is_none() && matches!(source, Source::Window { .. } | Source::Game(_) | Source::Webcam { .. }) {
             note(&mut self.notes, About::Other, format!("{name}: OBS does not save how large its picture is. Check its place."));
         }
         if !matches!(word(item, "blend_type"), "" | "normal") {
@@ -449,10 +449,16 @@ impl<'a> Import<'a> {
                 let (program, title) = window(of)?;
                 Source::Window { program, title, cursor: yes(of, "cursor", true) }
             }
-            "game_capture" if window(of).is_some_and(|(program, _)| !program.is_empty()) => {
-                let (program, title) = window(of)?;
-                note(&mut self.notes, About::Other, format!("{name}: the game is recorded as a window."));
-                Source::Window { program, title, cursor: yes(of, "capture_cursor", true) }
+            "game_capture" => {
+                let (program, title) = window(of).unwrap_or_default();
+                let pick = match word(of, "capture_mode") {
+                    "window" => Pick::Window,
+                    "hotkey" => Pick::Front,
+                    // Collections from before there were modes.
+                    "" if !yes(of, "capture_any_fullscreen", true) => Pick::Window,
+                    _ => Pick::Fullscreen,
+                };
+                Source::Game(Game { pick, program, title, cursor: yes(of, "capture_cursor", true) })
             }
             "dshow_input" => {
                 let called = word(of, "video_device_id").replace("#3A", ":").replace("#22", "#");
@@ -461,7 +467,7 @@ impl<'a> Import<'a> {
                     // Not empty: that would be any camera.
                     format!("not there: {called}")
                 });
-                Source::Webcam { device }
+                Source::Webcam { device, off: !yes(of, "active", true) }
             }
             "wasapi_output_capture" => Source::Desktop { device: device() },
             "wasapi_input_capture" => Source::Microphone { device: device() },
@@ -479,8 +485,7 @@ impl<'a> Import<'a> {
                 Source::Program { program, title: String::new() }
             }
             _ => {
-                let what = if id == "game_capture" { "Game Capture of any fullscreen game: use Window Capture" } else { id };
-                note(&mut self.notes, About::Unknown, format!("{name} ({what})"));
+                note(&mut self.notes, About::Unknown, format!("{name} ({id})"));
                 return None;
             }
         })
@@ -1003,6 +1008,23 @@ mod tests {
         }
         let old = color("color_source");
         assert_eq!((old.project.inputs.iter().find(|i| i.name == "Wall").unwrap().source.clone(), old.project.scenes[0].layers[0].place.w), (Source::Color { rgb: [255; 3], seen: 1.0 }, 400.0));
+    }
+
+    #[test]
+    fn a_game_is_found_as_obs_finds_it() {
+        let source = |settings: Value| {
+            let got = import(&json!({ "scene_order": [{ "name": "A" }], "sources": [
+                { "name": "A", "id": "scene", "settings": { "items": [{ "name": "Play", "id": 1 }] } },
+                { "name": "Play", "id": "game_capture", "settings": settings, "hotkeys": { "hotkey_start": [{ "key": "OBS_KEY_F8" }], "hotkey_stop": [{ "key": "OBS_KEY_F9" }] } }] }));
+            let input = got.project.inputs.iter().find(|i| i.name == "Play").unwrap().clone();
+            assert_eq!(got.project.hotkeys.iter().map(|h| (h.act, h.combo.key)).collect::<Vec<_>>(), [(Act::Grab(input.id), 0x77), (Act::LetGo(input.id), 0x78)]);
+            input.source
+        };
+        let chess = |pick, cursor| Source::Game(Game { pick, program: "chess.exe".into(), title: "Chess: a game".into(), cursor });
+        assert_eq!(source(json!({})), Source::Game(Game::default()));
+        assert_eq!(source(json!({ "capture_mode": "window", "window": "Chess#3A a game:Main:chess.exe", "capture_cursor": false })), chess(Pick::Window, false));
+        assert_eq!(source(json!({ "capture_mode": "hotkey", "window": "Chess#3A a game:Main:chess.exe" })), chess(Pick::Front, true));
+        assert_eq!(source(json!({ "capture_mode": "any_fullscreen", "window": "Chess#3A a game:Main:chess.exe" })), chess(Pick::Fullscreen, true));
     }
 
     #[test]

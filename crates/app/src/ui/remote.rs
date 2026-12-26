@@ -208,6 +208,7 @@ fn kind(source: &Source) -> &'static str {
     match source {
         Source::Display { .. } => "monitor_capture",
         Source::Window { .. } => "window_capture",
+        Source::Game(_) => "game_capture",
         Source::Webcam { .. } => "dshow_input",
         Source::Picture { .. } => "image_source",
         Source::Text(_) => "text_gdiplus_v3",
@@ -223,7 +224,7 @@ fn kind(source: &Source) -> &'static str {
     }
 }
 
-const KINDS: [&str; 12] = ["monitor_capture", "window_capture", "dshow_input", "image_source", "text_gdiplus_v3", "color_source_v3", "ffmpeg_source", "slideshow", "browser_source", "wasapi_output_capture", "wasapi_input_capture", "wasapi_process_output_capture"];
+const KINDS: [&str; 13] = ["monitor_capture", "window_capture", "game_capture", "dshow_input", "image_source", "text_gdiplus_v3", "color_source_v3", "ffmpeg_source", "slideshow", "browser_source", "wasapi_output_capture", "wasapi_input_capture", "wasapi_process_output_capture"];
 
 fn kind_of(way: &Way) -> &'static str {
     match way {

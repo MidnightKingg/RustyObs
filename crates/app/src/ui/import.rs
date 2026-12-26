@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Label, RichText, ScrollArea, Ui};
 use rusty_core::import::{self, Here, Notes};
-use rusty_core::project::{Project, Size, Source};
+use rusty_core::project::{Pick, Project, Size, Source};
 use rusty_win::{desk, draw, player, secret, webcam};
 use serde::Serialize;
 
@@ -30,6 +30,7 @@ impl Here for Computer {
             Source::Browser(page) => Some(page.size),
             Source::Display { device, .. } => desk::displays().into_iter().find(|d| d.device == *device).map(|d| d.size),
             Source::Window { program, title, .. } => desk::window_size(program, title),
+            Source::Game(game) if game.pick == Pick::Window => desk::window_size(&game.program, &game.title),
             source => player::size(source),
         }
     }
@@ -81,8 +82,9 @@ fn opens(project: &Project) -> Vec<String> {
         (count(|s| matches!(s, Source::Webcam { .. })), "camera"),
         (count(|s| matches!(s, Source::Microphone { .. })), "microphone"),
         (count(|s| matches!(s, Source::Display { .. })), "picture of a whole display"),
+        (count(|s| matches!(s, Source::Game(_))), "picture of a game"),
     ];
-    let many = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {}s", one.replacen("picture", "pictures", 1).replace("a whole display", "whole display")) };
+    let many = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {}s", one.replacen("picture", "pictures", 1).replace("of a ", "of ")) };
     all.into_iter().filter(|(n, _)| *n > 0).map(|(n, one)| many(n, one)).collect()
 }
 
@@ -109,6 +111,7 @@ impl Desk {
             });
             if !here {
                 ui.add(Label::new(quiet(moving.folder.display().to_string())).truncate());
+                ui.label("Import it only if you trust who made it: its scenes can open web pages, your camera, your microphone and your displays at once.");
             }
             ui.add_space(6.0);
             let Moving { found, program, keys, .. } = &mut moving;
@@ -168,7 +171,8 @@ impl Desk {
         if let Err(why) = self.not_now() {
             return self.notice(why);
         }
-        let Moving { found, program, keys, .. } = moving;
+        let Moving { folder, found, program, keys } = moving;
+        let here = folder == self.obs;
         let (mut told, mut canvas) = (Vec::new(), self.project.canvas);
         let (mut profiles, mut scenes, mut decay) = (Vec::new(), Vec::new(), None);
         for one in &found.profiles {
@@ -186,7 +190,17 @@ impl Desk {
                 (canvas, decay) = (new.canvas, Some(new.decay));
             }
             if one.wanted {
-                profiles.push((self.keep(Shelf::Profiles, &one.name, &new.settings), one.used));
+                let settings = if here { new.settings } else { new.settings.at_rest(&self.settings) };
+                if !here {
+                    notes.entry(import::About::Other).or_default().push("Its platforms are switched off, recordings go to your folder, and hotkeys that start something were left out: it is from another folder.".into());
+                }
+                match self.keep(Shelf::Profiles, &one.name, &settings) {
+                    Ok(name) => profiles.push((name, one.used)),
+                    Err(why) => {
+                        self.notice(why);
+                        continue;
+                    }
+                }
                 told.push((format!("Profile {}", one.name), notes));
             }
         }
@@ -196,7 +210,13 @@ impl Desk {
                 self.notice(format!("{} holds no scenes of OBS.", one.at.display()));
                 continue;
             };
-            scenes.push((self.keep(Shelf::Scenes, &one.name, &new.project), one.used));
+            match self.keep(Shelf::Scenes, &one.name, &new.project) {
+                Ok(name) => scenes.push((name, one.used)),
+                Err(why) => {
+                    self.notice(why);
+                    continue;
+                }
+            }
             told.push((format!("Scene Collection {}", one.name), new.notes));
         }
         let many = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
@@ -216,13 +236,10 @@ impl Desk {
     }
 
     /// Writes one that came from elsewhere, beside those there are, and says what it is called now.
-    pub(super) fn keep(&self, shelf: Shelf, name: &str, what: &impl Serialize) -> String {
+    pub(super) fn keep(&self, shelf: Shelf, name: &str, what: &impl Serialize) -> Result<String, String> {
         let name = library::clean(name).unwrap_or_else(|| library::FIRST.into());
         let name = shelf.free(self.saver.home(), &name, self.name_on(shelf));
-        self.saver.write(shelf.file(self.saver.home(), &name), what);
-        // The next one with the same name has to see it.
-        self.saver.wait();
-        name
+        self.saver.write_new(&shelf.file(self.saver.home(), &name), what).map(|()| name)
     }
 
     /// Adds the scenes of a file as a new scene collection, and uses it. Those there are stay as they are.
@@ -264,7 +281,10 @@ impl Desk {
     }
 
     fn arrived(&mut self, Arrival { name, project, notes, .. }: Arrival) {
-        let name = self.keep(Shelf::Scenes, &name, &project);
+        let name = match self.keep(Shelf::Scenes, &name, &project) {
+            Ok(name) => name,
+            Err(why) => return self.notice(why),
+        };
         self.switch(Shelf::Scenes, name.clone());
         if !notes.is_empty() {
             self.dialogs.told = Some(Told { title: "Scenes Imported", done: format!("\"{name}\" is a scene collection of its own now."), notes: vec![(name, notes)] });

@@ -11,7 +11,8 @@ icons are RustyObs' own.
 - [x] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
 - [x] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
 - [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
-- [x] Toolbar for the chosen source: Properties, Filters, and play and pause for media
+- [x] A bar for the chosen source: Properties, Filters, Fit to Screen, and what is needed most of each kind: the list of
+      games, windows, displays or cameras, volume, text, colour, play and pause; and why nothing is seen
 - [x] Status bar: each platform, lost pictures, LIVE and REC time, CPU, FPS
 - [x] Stats, full screen, always on top, scenes as a grid
 - [x] Profiles and scene collections: new, duplicate, rename, remove, import, export
@@ -51,11 +52,13 @@ icons are RustyObs' own.
 
 ## 6. Sources
 
+- [x] Game Capture: any game that fills a display, a chosen one, or the one in front at a hotkey. Windows takes the
+      picture, nothing is put into the game
 - [x] Browser (alerts, overlays, chat), also as docks. A page gets no camera, saves nothing, opens nothing, and
       its address is encrypted
 - [x] Media with video, sound and see-through WebM; image slide show
 - [x] Groups, scenes in scenes, text with outline and from a file, colour with opacity
-- [x] Import of OBS scene collections and of overlay packs such as Cybernetik; scripts are read, never run. What is
+- [x] Import of OBS scene collections and of overlay packs; scripts are read, never run. What is
       missing or different is listed, and nothing on another computer is opened
 
 ## 7. Platforms
@@ -77,8 +80,9 @@ icons are RustyObs' own.
 
 ## Left out
 
-OBS' own plugins and scripts (they need OBS itself), and capture that injects into a game: displays and
-windows take games too, and anti-cheat systems have nothing to object to.
+OBS' own plugins and scripts (they need OBS itself), and capture that injects into a game: Windows
+takes the picture of games too, and anti-cheat systems have nothing to object to. So Game Capture has no choices for
+overlays of other programs, for SLI or for a limit of pictures a second.
 
 Of OBS' WebSocket protocol: everything that reads or changes the settings of the stream, of a source or of a profile,
 as there are keys and addresses among them, and everything that writes a file where another program wants it. The

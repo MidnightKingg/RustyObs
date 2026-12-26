@@ -266,8 +266,8 @@ impl Desk {
         if let Err(why) = self.keep_present() {
             return self.notice(why);
         }
-        // What it shows is of the other one.
-        self.dialogs.sheet = None;
+        // What they show and ask is about the other one.
+        (self.dialogs.sheet, self.dialogs.question, self.dialogs.sure) = (None, None, None);
         let (home, mut trouble) = (self.saver.home().to_owned(), Vec::new());
         let read = match shelf {
             Shelf::Scenes => load_scenes(&home, &name, &mut trouble).map(|project| self.show_scenes(project)),
@@ -349,8 +349,11 @@ impl Desk {
         };
         match parse_profile(&bytes) {
             Some(settings) => {
-                let name = self.keep(shelf, &file.file_stem().unwrap_or_default().to_string_lossy(), &settings.of_somebody_else(&self.settings));
-                self.notice(format!("\"{name}\" is a profile of its own now. Its platforms are switched off and have no stream keys. The folder for recordings is still yours, and hotkeys that start something were left out."));
+                let name = match self.keep(shelf, &file.file_stem().unwrap_or_default().to_string_lossy(), &settings.of_somebody_else(&self.settings)) {
+                    Ok(name) => name,
+                    Err(why) => return self.notice(why),
+                };
+                self.notice(format!("\"{name}\" is a profile of its own now. Its platforms are switched off, and have no servers and no stream keys. The folder for recordings is still yours, and hotkeys that start something were left out."));
                 self.switch(shelf, name);
             }
             None => self.notice(format!("{} is not a profile of RustyObs.", file.display())),
@@ -373,7 +376,7 @@ impl Desk {
     }
 
     /// Whether a layer can be moved and sized: it is there, it is not locked, and there is something to see.
-    fn can_place(&self, id: Id) -> bool {
+    pub(super) fn can_place(&self, id: Id) -> bool {
         self.project.layer(id).is_some_and(|l| !l.locked && self.has_picture(l))
     }
 

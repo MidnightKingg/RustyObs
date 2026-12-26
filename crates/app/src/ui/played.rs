@@ -134,7 +134,6 @@ impl Desk {
     /// The buttons for what is played: as on a tape deck.
     pub(super) fn deck(&self, ui: &mut Ui, player: &Player, film: bool) {
         let status = player.status();
-        ui.separator();
         ui.spacing_mut().item_spacing.x = 2.0;
         let playing = status.phase == Phase::Playing;
         let mut button = |icon: Icon, tip: &str, order: Order| {

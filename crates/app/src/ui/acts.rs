@@ -3,7 +3,7 @@
 use std::thread;
 
 use rusty_core::keys::{Act, Held, pressed};
-use rusty_core::project::Id;
+use rusty_core::project::{Id, Pick, Source};
 use rusty_win::gpu::Picture;
 use rusty_win::player::{Order, Phase as Deck};
 use rusty_win::{draw, say};
@@ -34,7 +34,10 @@ impl Desk {
         }
         let acts = pressed(self.settings.hotkeys.iter().chain(&self.project.hotkeys), key, held);
         // All at first: one key can start and stop.
-        let can: Vec<Act> = acts.into_iter().filter(|act| self.can(*act)).collect();
+        let mut can: Vec<Act> = acts.into_iter().filter(|act| self.can(*act)).collect();
+        // One key for both only lets go of a game: what is in front by then is perhaps not for others.
+        let gone: Vec<Act> = can.iter().filter_map(|act| if let Act::LetGo(id) = act { Some(Act::Grab(*id)) } else { None }).collect();
+        can.retain(|act| !gone.contains(act));
         for act in can {
             if let Act::PushToMute(_) | Act::PushToTalk(_) = act {
                 self.holding.push((key, act));
@@ -83,6 +86,8 @@ impl Desk {
             Act::Play(id) => phase(id).is_some_and(|p| p != Deck::Playing),
             Act::Halt(id) => phase(id) == Some(Deck::Playing),
             Act::Restart(id) | Act::End(id) | Act::Next(id) | Act::Previous(id) => phase(id).is_some(),
+            Act::Grab(id) => self.project.input(id).is_some_and(|i| matches!(&i.source, Source::Game(game) if game.pick == Pick::Front)),
+            Act::LetGo(id) => self.studio.sources.has_grabbed(id),
             Act::Scene(_) | Act::Screenshot | Act::ScreenshotSource | Act::ResetStats | Act::PushToMute(_) | Act::PushToTalk(_) => true,
         }
     }
@@ -126,6 +131,8 @@ impl Desk {
             Act::End(id) => self.command(id, Order::Stop),
             Act::Next(id) => self.command(id, Order::Next),
             Act::Previous(id) => self.command(id, Order::Previous),
+            Act::Grab(id) => self.studio.sources.grab(id),
+            Act::LetGo(id) => self.studio.sources.let_go(id),
             Act::PushToMute(_) | Act::PushToTalk(_) => {}
         }
     }

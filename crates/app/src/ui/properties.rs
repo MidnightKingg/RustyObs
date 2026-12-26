@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{ComboBox, DragValue, Rect, RichText, Sense, TextEdit, Ui, vec2};
+use egui::{ComboBox, DragValue, RichText, Sense, TextEdit, Ui, vec2};
 use rusty_core::geometry::Rect as Room;
-use rusty_core::project::{Align, Id, Input, Media, Page, Slides, Source, Text};
+use rusty_core::project::{Align, Game, Id, Input, Media, Page, Pick, Slides, Source, Text};
 use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
 use rusty_win::draw;
 
@@ -13,7 +13,7 @@ use super::dialogs::{answers, leaves, window};
 use super::pages::Typed;
 use super::sources::field;
 use super::{Desk, Purpose, quiet};
-use crate::look::{self, tone};
+use crate::look::tone;
 use crate::sources::read;
 
 pub(super) struct Properties {
@@ -173,8 +173,25 @@ impl Desk {
                 choose_window(ui, &found.windows, program, title);
                 field(ui, "", |ui| ui.checkbox(cursor, "Capture Cursor"));
             }
+            Source::Game(game) => {
+                choose(ui, "Mode", game.pick.name(), &mut |ui| {
+                    for pick in Pick::ALL {
+                        ui.selectable_value(&mut game.pick, pick, pick.name());
+                    }
+                });
+                if game.pick == Pick::Window {
+                    choose_window(ui, &found.windows, &mut game.program, &mut game.title);
+                }
+                field(ui, "", |ui| ui.checkbox(&mut game.cursor, "Capture Cursor"));
+                let more = match game.pick {
+                    Pick::Fullscreen => "It shows the game that fills a display, also while you look at something else. Browsers, players and chats are no games. ",
+                    Pick::Window => "",
+                    Pick::Front => "Its two hotkeys are in the Settings, under Hotkeys. ",
+                };
+                field(ui, "", |ui| ui.add(egui::Label::new(quiet(format!("{more}Nothing is put into the game. If it stays black, set the game to borderless window."))).wrap()));
+            }
             Source::Program { program, title } => choose_window(ui, &found.windows, program, title),
-            Source::Webcam { device } => {
+            Source::Webcam { device, off } => {
                 let mine = found.webcams.iter().find(|d| d.id == *device).map_or("Not connected", |d| d.name.as_str());
                 choose(ui, "Device", mine, &mut |ui| {
                     for webcam in &found.webcams {
@@ -184,6 +201,9 @@ impl Desk {
                         ui.label(quiet("No webcam is connected."));
                     }
                 });
+                let mut on = !*off;
+                field(ui, "", |ui| ui.checkbox(&mut on, "Camera is on"));
+                *off = !on;
             }
             Source::Picture { file } => {
                 if browse(ui, "Image File", file) {
@@ -247,16 +267,18 @@ pub(super) fn browse(ui: &mut Ui, name: &str, file: &std::path::Path) -> bool {
 
 /// A colour, and how much of it is seen.
 fn paint(ui: &mut Ui, name: &str, rgb: &mut [u8; 3], seen: &mut f32) -> egui::Response {
-    field(ui, name, |ui| {
-        let color = ui.color_edit_button_srgb(rgb);
-        let mut percent = *seen * 100.0;
-        let slider = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").max_decimals(0));
-        slider.widget_info(|| egui::WidgetInfo::slider(true, f64::from(percent), format!("{name} Opacity")));
-        if slider.changed() {
-            *seen = (percent / 100.0).clamp(0.0, 1.0);
-        }
-        color
-    })
+    field(ui, name, |ui| color_and_opacity(ui, name, rgb, seen))
+}
+
+pub(super) fn color_and_opacity(ui: &mut Ui, name: &str, rgb: &mut [u8; 3], seen: &mut f32) -> egui::Response {
+    let color = ui.color_edit_button_srgb(rgb);
+    let mut percent = *seen * 100.0;
+    let slider = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").max_decimals(0));
+    slider.widget_info(|| egui::WidgetInfo::slider(true, f64::from(percent), format!("{name} Opacity")));
+    if slider.changed() {
+        *seen = (percent / 100.0).clamp(0.0, 1.0);
+    }
+    color
 }
 
 /// Something that can be left out: a box to tick, and what there is to set once it is.
@@ -309,21 +331,30 @@ fn letters(ui: &mut Ui, text: &mut Text) {
 }
 
 fn choose_window(ui: &mut Ui, windows: &[rusty_win::desk::Window], program: &mut String, title: &mut String) {
-    let mine = if program.is_empty() { "Choose a window".to_owned() } else { format!("[{program}]: {title}") };
-    let mut list = |ui: &mut Ui| {
-        ui.set_max_width(460.0);
-        for window in windows {
-            let label = format!("[{}]: {}", window.program, window.title);
-            if ui.add(egui::Button::selectable(window.program == *program && window.title == *title, label).truncate()).clicked() {
-                program.clone_from(&window.program);
-                title.clone_from(&window.title);
-            }
+    let mine = window_label(program, title);
+    field(ui, "Window", |ui| ComboBox::from_id_salt("window").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, |ui| window_list(ui, windows, program, title)).response);
+}
+
+pub(super) fn window_label(program: &str, title: &str) -> String {
+    if program.is_empty() { "Choose a window".to_owned() } else { format!("[{program}]: {title}") }
+}
+
+/// Returns whether one was chosen.
+pub(super) fn window_list(ui: &mut Ui, windows: &[rusty_win::desk::Window], program: &mut String, title: &mut String) -> bool {
+    ui.set_max_width(460.0);
+    let mut chosen = false;
+    for window in windows {
+        let label = window_label(&window.program, &window.title);
+        if ui.add(egui::Button::selectable(window.program == *program && window.title == *title, label).truncate()).clicked() {
+            program.clone_from(&window.program);
+            title.clone_from(&window.title);
+            chosen = true;
         }
-        if windows.is_empty() {
-            ui.label(quiet("No window is open."));
-        }
-    };
-    field(ui, "Window", |ui| ComboBox::from_id_salt("window").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, &mut list).response);
+    }
+    if windows.is_empty() {
+        ui.label(quiet("No window is open."));
+    }
+    chosen
 }
 
 /// Which device a sound comes from.
@@ -333,13 +364,15 @@ pub(super) fn device_choice(ui: &mut Ui, list: &[rusty_win::sound::Device], devi
         Some(id) => list.iter().find(|d| d.id == *id).map_or("Not connected", |d| d.name.as_str()),
     };
     field(ui, "Device", |ui| {
-        ComboBox::from_id_salt("device").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, |ui| {
-            ui.selectable_value(device, None, "Default");
-            for one in list {
-                ui.selectable_value(device, Some(one.id.clone()), &one.name);
-            }
-        }).response
+        ComboBox::from_id_salt("device").width(ui.available_width()).selected_text(mine).truncate().show_ui(ui, |ui| device_list(ui, list, device)).response
     });
+}
+
+pub(super) fn device_list(ui: &mut Ui, list: &[rusty_win::sound::Device], device: &mut Option<String>) {
+    ui.selectable_value(device, None, "Default");
+    for one in list {
+        ui.selectable_value(device, Some(one.id.clone()), &one.name);
+    }
 }
 
 /// As one is before anything is set. What was chosen to be shown stays.
@@ -347,6 +380,7 @@ fn usual(source: &Source) -> Source {
     match source {
         Source::Display { device, .. } => Source::Display { device: device.clone(), cursor: true },
         Source::Window { program, title, .. } => Source::Window { program: program.clone(), title: title.clone(), cursor: true },
+        Source::Game(game) => Source::Game(Game { cursor: true, ..game.clone() }),
         Source::Text(text) => Source::Text(Text { text: text.text.clone(), file: text.file.clone(), ..Text::default() }),
         Source::Color { .. } => Source::Color { rgb: [0x5C, 0x8B, 0xFF], seen: 1.0 },
         Source::Desktop { .. } | Source::Microphone { .. } => on_device(source, None),
@@ -354,39 +388,5 @@ fn usual(source: &Source) -> Source {
         Source::Media(media) => Source::Media(Media { files: media.files.clone(), ..Media::default() }),
         Source::Slides(slides) => Source::Slides(Slides { files: slides.files.clone(), ..Slides::default() }),
         Source::Browser(page) => Source::Browser(Page { sealed: page.sealed.clone(), file: page.file.clone(), ..Page::default() }),
-    }
-}
-
-/// The strip below the preview: the source that is chosen.
-impl Desk {
-    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
-        ui.painter().rect_filled(ui.max_rect(), 4, tone().panel);
-        ui.add_space(8.0);
-        let chosen = self.chosen.and_then(|id| self.project.layer(id)).and_then(|l| self.project.input(l.input)).cloned();
-        let Some(input) = chosen else {
-            ui.label(quiet("No source selected"));
-            return;
-        };
-        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
-        look::icon(ui.painter(), rect, super::sources::icon_of(&input.source), tone().dim);
-        let (rect, _) = ui.allocate_exact_size(vec2(170f32.min(ui.available_width() * 0.4), 24.0), Sense::hover());
-        look::short_text(ui.painter(), Rect::left_center(&rect), rect.width(), &input.name, egui::FontId::proportional(13.0), tone().text);
-        if ui.add_enabled(!input.source.has_layers(), egui::Button::new("Properties")).clicked() {
-            self.open_properties(input.id);
-        }
-        if ui.button("Filters").clicked() {
-            self.open_filters(input.id);
-        }
-        if let Some(player) = self.played(input.id).as_ref().and_then(|live| live.player()) {
-            self.deck(ui, player, matches!(input.source, Source::Media(_)));
-        }
-        if let Source::Browser(_) = input.source {
-            if ui.button("Interact").clicked() {
-                self.dialogs.interact = Some(input.id);
-            }
-            if ui.button("Refresh").clicked() {
-                self.refresh_page(input.id);
-            }
-        }
     }
 }

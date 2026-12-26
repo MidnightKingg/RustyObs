@@ -24,9 +24,9 @@ const BEHIND: u32 = 3000;
 /// How long it may send before it looks at what is new.
 const TURN: Duration = Duration::from_millis(500);
 /// The longest between two tries.
-const LONGEST: Duration = Duration::from_secs(30);
+const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// After so long without a stream a platform may have ended it, and has to be asked again.
-const FORGOTTEN: Duration = Duration::from_secs(60);
+const FORGOTTEN: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 /// Finds out where a stream goes, if the platform has to be asked for that first.
 pub trait Door: Send + Sync {
@@ -250,10 +250,10 @@ impl Sender {
                     let begun = Instant::now();
                     let end = self.publish(publisher);
                     // One that takes a stream and ends it at once is not asked every second.
+                    // Perhaps it no longer takes the key: then it has to be asked again soon.
                     if begun.elapsed() > LONGEST {
-                        pause = Duration::from_secs(1);
+                        (pause, asked) = (Duration::from_secs(1), Instant::now());
                     }
-                    asked = Instant::now();
                     end
                 }
                 Err(e) => End::Lost(e),
@@ -535,6 +535,44 @@ mod tests {
         assert!(feed.wants(0), "it listens again");
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
+    }
+
+    struct Porter(std::sync::Mutex<u32>);
+
+    impl Door for Porter {
+        fn open(&self) -> Result<(Address, String), String> {
+            *self.0.lock().unwrap() += 1;
+            Err("as before".into())
+        }
+
+    }
+
+    #[test]
+    fn a_platform_that_takes_a_stream_and_ends_it_is_asked_again_where_it_goes() {
+        let feed = Arc::new(Feed::default());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender = sender(&feed, "old key", |_| {});
+        sender.goal.address.port = listener.local_addr().unwrap().port();
+        // As with a key that counts no more: it says yes, and hangs up.
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let mut client = client.unwrap();
+                greet(&mut client);
+                agree(&mut client);
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let porter = Arc::new(Porter(std::sync::Mutex::default()));
+        sender.goal.door = Some(porter.clone());
+        let stop = sender.stop.clone();
+        let worker = thread::spawn(move || sender.run());
+        let until = Instant::now() + Duration::from_secs(8);
+        while *porter.0.lock().unwrap() == 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert_eq!(*porter.0.lock().unwrap(), 1);
     }
 
     #[test]

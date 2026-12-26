@@ -33,7 +33,13 @@ pub enum Source {
     Display { device: String, cursor: bool },
     /// Found again by its program and title, or by the program alone.
     Window { program: String, title: String, cursor: bool },
-    Webcam { device: String },
+    Game(Game),
+    Webcam {
+        device: String,
+        /// Its light is off, and there is nothing to see.
+        #[serde(default)]
+        off: bool,
+    },
     Picture { file: PathBuf },
     Text(Text),
     /// `seen` is how much of it, from 0 to 1.
@@ -101,6 +107,7 @@ impl Source {
         match self {
             Self::Display { .. } => "Display Capture",
             Self::Window { .. } => "Window Capture",
+            Self::Game(_) => "Game Capture",
             Self::Webcam { .. } => "Video Capture Device",
             Self::Picture { .. } => "Image",
             Self::Text(_) => "Text",
@@ -114,6 +121,47 @@ impl Source {
             Self::Microphone { .. } => "Audio Input Capture",
             Self::Program { .. } => "Application Audio Capture",
         }
+    }
+}
+
+/// Which game is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pick {
+    /// The one that fills a display.
+    #[default]
+    Fullscreen,
+    /// Found again by its program and title, or by the program alone.
+    Window,
+    /// The window in front at the moment that a hotkey is pressed.
+    Front,
+}
+
+impl Pick {
+    pub const ALL: [Self; 3] = [Self::Fullscreen, Self::Window, Self::Front];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fullscreen => "Capture any fullscreen application",
+            Self::Window => "Capture specific window",
+            Self::Front => "Capture foreground window with hotkey",
+        }
+    }
+}
+
+/// A game. Nothing is put into it: its picture comes from Windows, like that of any window.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Game {
+    pub pick: Pick,
+    pub program: String,
+    pub title: String,
+    pub cursor: bool,
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        Self { pick: Pick::default(), program: String::new(), title: String::new(), cursor: true }
     }
 }
 

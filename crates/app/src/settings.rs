@@ -698,20 +698,24 @@ impl Settings {
         self
     }
 
-    /// Makes a profile safe to use that somebody else may have made: it begins nothing by itself, and nothing of this
-    /// user goes where they did not say. `mine` is what is used now.
-    pub fn of_somebody_else(mut self, mine: &Self) -> Self {
+    /// Makes a profile safe to use that somebody else may have made: it begins nothing by itself, and writes only
+    /// where this user wants it. `mine` is what is used now.
+    pub fn at_rest(mut self, mine: &Self) -> Self {
         self.folder.clone_from(&mine.folder);
         self.monitor.clone_from(&mine.monitor);
         self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
-        for one in &mut self.destinations {
-            (one.on, one.unencrypted) = (false, false);
-            one.sealed.clear();
-            if one.platform != Platform::Other {
-                one.server.clear();
-            }
-        }
+        self.destinations.iter_mut().for_each(|one| (one.on, one.unencrypted) = (false, false));
         self
+    }
+
+    /// The same, and nothing of this user goes where they did not say: a key that they enter would go to that server.
+    pub fn of_somebody_else(self, mine: &Self) -> Self {
+        let mut own = self.at_rest(mine);
+        for one in &mut own.destinations {
+            one.sealed.clear();
+            one.server.clear();
+        }
+        own
     }
 
     /// The same, for somebody else: without keys, and without what is only about this user and this computer.
@@ -969,6 +973,14 @@ impl Saver {
         }
     }
 
+    /// Writes something new at once. If that fails it is not tried again: whoever wanted it is told, and it is still
+    /// where it came from.
+    pub fn write_new(&self, file: &Path, what: &impl Serialize) -> Result<(), String> {
+        let data = serde_json::to_vec_pretty(what).map_err(|e| e.to_string())?;
+        let done = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| write_whole(file, &data));
+        done.map_err(|e| format!("{} cannot be saved: {e}", file.display()))
+    }
+
     /// Waits until everything is written, or says what is not.
     pub fn done(&self) -> Result<(), String> {
         // Of an earlier time.
@@ -998,7 +1010,8 @@ impl Drop for Saver {
         }
         // The window is gone, but this must not go unsaid.
         if let Some(why) = self.trouble() {
-            ask::tell(&why);
+            // No test opens a window on somebody's screen.
+            if cfg!(test) { eprintln!("{why}") } else { ask::tell(&why) }
         }
     }
 }
@@ -1104,7 +1117,8 @@ mod tests {
         let got = theirs.of_somebody_else(&mine).mended();
         assert_eq!((&got.folder, &got.monitor), (&mine.folder, &mine.monitor));
         assert!(got.destinations.iter().all(|d| !d.on && !d.unencrypted && d.sealed.is_empty()));
-        assert_eq!((got.destinations[0].server.as_str(), got.destinations[1].server.as_str()), ("", "rtmps://evil.example.com/app"));
+        // The key that this user enters would go there, and what it is called says nothing.
+        assert!(got.destinations.iter().all(|d| d.server.is_empty()));
         assert_eq!(got.hotkeys.iter().map(|h| h.act).collect::<Vec<_>>(), [Act::StopStream, Act::Transition]);
     }
 

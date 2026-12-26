@@ -151,11 +151,15 @@ impl Desk {
         response.on_hover_text(trouble.map_or_else(|| input.name.clone(), |why| format!("{}: {why}", input.name)));
     }
 
-    fn sound_buttons(&mut self, ui: &mut Ui, input: &Input) {
+    pub(super) fn mute_button(&mut self, ui: &mut Ui, input: &Input) {
         let (icon, tip) = if input.muted { (Icon::Silent, "Unmute") } else { (Icon::Heard, "Mute") };
         if look::icon_toggle(ui, icon, &format!("{tip} {}", input.name), if input.muted { tone().live } else { tone().dim }).clicked() {
             self.project.input_mut(input.id).into_iter().for_each(|i| i.muted = !i.muted);
         }
+    }
+
+    fn sound_buttons(&mut self, ui: &mut Ui, input: &Input) {
+        self.mute_button(ui, input);
         let more = look::icon_button(ui, Icon::More, &format!("More for {}", input.name));
         Popup::menu(&more).show(|ui| {
             if ui.button("Rename").clicked() {
@@ -180,7 +184,7 @@ impl Desk {
         });
     }
 
-    fn volume(&mut self, ui: &mut Ui, room: Rect, input: &Input, upright: bool) {
+    pub(super) fn volume(&mut self, ui: &mut Ui, room: Rect, input: &Input, upright: bool) {
         let mut db = decibels(input.volume);
         if fader(ui, room, &mut db, input.muted, &input.name, upright) {
             self.project.input_mut(input.id).into_iter().for_each(|i| i.volume = from_decibels(db).min(LOUDEST));

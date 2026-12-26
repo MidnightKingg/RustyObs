@@ -27,8 +27,12 @@ not yet by many people. Make a test recording before something that matters.
   platform. You choose where your message goes.
 
 **Scenes and sources**
-- Displays, windows, webcams, pictures, slide shows, videos (also see-through WebM), web pages for alerts and
+- Games, displays, windows, webcams, pictures, slide shows, videos (also see-through WebM), web pages for alerts and
   overlays, texts, colours, groups, and scenes inside scenes.
+- Game Capture as in OBS: any game that fills a display, one that you choose, or the one in front when you press a hotkey.
+  Windows takes the picture, nothing is put into the game. If a game stays black, set it to borderless window.
+- A bar below the preview has what you need most of the chosen source: its game, window, display or camera, its volume, its
+  text, its colour, play and pause. If nothing is seen, it says why.
 - Filters for pictures and for sound, Studio Mode, transitions with stingers, undo for everything.
 
 **Outputs**
@@ -59,7 +63,8 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
   notes about their addresses is deleted when they are loaded.
 - Profiles and scenes that somebody gives you start nothing by themselves. Their platforms are switched off and bring no
   servers, and before scenes open web pages, cameras, microphones or displays, you are asked. A log-in only ever goes
-  to servers of its own platform.
+  to servers of its own platform. An OBS from another folder brings its servers, and its keys if you tick them, but its
+  platforms are switched off too.
 - The control server is off until you turn it on. It then only listens to your own computer and always wants a
   password. It gives nobody your keys.
 - Your scenes, with the names of the windows and files in them, are kept as plain text in

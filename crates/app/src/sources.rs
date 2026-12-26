@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use rusty_core::filter::Kind as Work;
-use rusty_core::project::{Id, Page, Project, Source, Text};
+use rusty_core::project::{Game, Id, Page, Pick, Project, Source, Text};
 use rusty_core::transition::Way;
 use rusty_win::capture::{Capture, Target};
 use rusty_win::filter::Extra;
@@ -35,10 +35,15 @@ enum Kind {
     Missing(String),
 }
 
+/// The windows that were in front when the hotkeys of Game Captures were pressed.
+type Grabbed = Arc<Mutex<HashMap<Id, isize>>>;
+
 /// An input that is open.
 pub struct Live {
     source: Source,
     kind: Kind,
+    /// The window of a game.
+    game: Option<isize>,
     opened: Instant,
     /// When the file of a picture or a text was last written.
     written: Option<SystemTime>,
@@ -112,8 +117,20 @@ fn site(page: &Page) -> Result<Site, String> {
     Ok(Site { at, size: page.size, fps: page.fps, css: page.css.clone(), mute: page.mute, close: page.close, refresh: page.refresh })
 }
 
+/// The window of a game that is wanted now. What was shown `before` stays while the user looks at something else.
+fn aim(game: &Game, grabbed: Option<isize>, before: Option<&Live>) -> Option<isize> {
+    let kept = || before?.game.filter(|w| desk::window_is_there(*w));
+    match game.pick {
+        Pick::Fullscreen => desk::game_in_front().or_else(kept),
+        // To go through all windows takes a while.
+        Pick::Window if before.is_some_and(|b| b.game.is_none() && b.opened.elapsed() < AGAIN) => None,
+        Pick::Window => kept().or_else(|| desk::find_window(&desk::windows(), &game.program, &game.title)),
+        Pick::Front => grabbed,
+    }
+}
+
 impl Live {
-    fn open(tools: &Tools, pages: &Pages, lines: &Lines, id: Id, source: &Source) -> Self {
+    fn open(tools: &Tools, pages: &Pages, lines: &Lines, id: Id, source: &Source, game: Option<isize>) -> Self {
         let (gpu, mut at) = (&tools.gpu, None);
         let screen = |target, cursor| Capture::start(gpu, target, cursor).map(|c| Kind::Screen(Mutex::new(c))).unwrap_or_else(|e| Kind::Missing(say(&e)));
         let kind = match source {
@@ -138,7 +155,15 @@ impl Live {
                 Some(window) => screen(Target::Window(window), *cursor),
                 None => Kind::Missing(format!("{program} is not running.")),
             },
-            Source::Webcam { device } => Kind::Camera(Webcam::start(gpu, device.clone())),
+            Source::Game(Game { pick, program, cursor, .. }) => match (game, pick) {
+                (Some(window), _) => screen(Target::Window(window), *cursor),
+                (None, Pick::Fullscreen) => Kind::Missing("It waits for a game that fills a display.".into()),
+                (None, Pick::Window) if program.is_empty() => Kind::Missing("No window is chosen yet.".into()),
+                (None, Pick::Window) => Kind::Missing(format!("{program} is not running.")),
+                (None, Pick::Front) => Kind::Missing("It waits for its hotkey.".into()),
+            },
+            Source::Webcam { off: true, .. } => Kind::Missing("The camera is switched off.".into()),
+            Source::Webcam { device, .. } => Kind::Camera(Webcam::start(gpu, device.clone())),
             Source::Browser(page) => site(page).map_or_else(Kind::Missing, |site| Kind::Web(pages.open(gpu, site))),
             source if source.is_played() => match List::of(source).filter(|list| !list.files.is_empty()) {
                 Some(list) => Kind::Played(Player::start(tools, list, lines.line(By::Input(id)))),
@@ -147,7 +172,7 @@ impl Live {
             // Not opened here: what has layers is drawn from them, and sounds are for the mixer.
             _ => Kind::Missing(String::new()),
         };
-        Self { source: source.clone(), kind, opened: Instant::now(), written: at }
+        Self { source: source.clone(), kind, game, opened: Instant::now(), written: at }
     }
 
     /// Whether it should be opened anew, although the project says the same as before.
@@ -159,6 +184,11 @@ impl Live {
             (Kind::Missing(_), source) => !source.is_sound() && self.opened.elapsed() > AGAIN,
             _ => false,
         }
+    }
+
+    /// Whether it is this game, whether or not with the cursor.
+    fn is_of(&self, game: &Game) -> bool {
+        matches!(&self.source, Source::Game(mine) if (mine.pick, &mine.program, &mine.title) == (game.pick, &game.program, &game.title))
     }
 
     /// What it looks like at this time.
@@ -216,15 +246,32 @@ pub struct Open {
 pub struct Sources {
     projects: Sender<Arc<Project>>,
     open: Arc<Mutex<Arc<Open>>>,
+    grabbed: Grabbed,
 }
 
 impl Sources {
     pub fn start(tools: &Tools, pages: Pages, lines: Lines) -> Self {
         let (projects, told) = channel();
         let open: Arc<Mutex<Arc<Open>>> = Arc::default();
-        let (tools, out) = (tools.clone(), open.clone());
-        thread::spawn(move || keep(&tools, &pages, &lines, &told, &out));
-        Self { projects, open }
+        let grabbed = Grabbed::default();
+        let (tools, out, games) = (tools.clone(), open.clone(), grabbed.clone());
+        thread::spawn(move || keep(&tools, &pages, &lines, &told, &out, &games));
+        Self { projects, open, grabbed }
+    }
+
+    /// The window in front is the game of `input` from now on.
+    pub fn grab(&self, input: Id) {
+        if let Some(window) = desk::front_window() {
+            self.grabbed.lock().unwrap().insert(input, window);
+        }
+    }
+
+    pub fn let_go(&self, input: Id) {
+        self.grabbed.lock().unwrap().remove(&input);
+    }
+
+    pub fn has_grabbed(&self, input: Id) -> bool {
+        self.grabbed.lock().unwrap().get(&input).is_some_and(|w| desk::window_is_there(*w))
     }
 
     pub fn follow(&self, project: Arc<Project>) {
@@ -240,22 +287,31 @@ impl Sources {
     }
 }
 
-fn keep(tools: &Tools, pages: &Pages, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>) {
+fn keep(tools: &Tools, pages: &Pages, lines: &Lines, projects: &Receiver<Arc<Project>>, out: &Mutex<Arc<Open>>, grabbed: &Mutex<HashMap<Id, isize>>) {
     let Ok(mut project) = projects.recv() else { return };
     loop {
         // Only the latest counts.
         while let Ok(newer) = projects.try_recv() {
             project = newer;
         }
+        // Some day Windows gives the number of a window that is gone to another one.
+        grabbed.lock().unwrap().retain(|_, w| desk::window_is_there(*w));
         let old = out.lock().unwrap().clone();
         let mut open = Open::default();
         let mut changed = false;
         for input in project.inputs.iter().filter(|i| !i.source.is_sound() && !i.source.has_layers()) {
             let had = old.inputs.get(&input.id).filter(|live| live.source == input.source);
-            let live = had.filter(|live| !live.stale()).cloned().unwrap_or_else(|| {
+            let game = match &input.source {
+                Source::Game(game) => {
+                    let grabbed = grabbed.lock().unwrap().get(&input.id).copied();
+                    aim(game, grabbed, old.inputs.get(&input.id).filter(|live| live.is_of(game)).map(|live| &**live))
+                }
+                _ => None,
+            };
+            let live = had.filter(|live| live.game == game && !live.stale()).cloned().unwrap_or_else(|| {
                 // It is another one with the same line from now on.
                 old.inputs.get(&input.id).and_then(|live| live.player()).into_iter().for_each(Player::hush);
-                let new = Arc::new(Live::open(tools, pages, lines, input.id, &input.source));
+                let new = Arc::new(Live::open(tools, pages, lines, input.id, &input.source, game));
                 match had {
                     // Another program writes the picture just now. The old one is shown until it is done.
                     Some(had) if matches!((&had.kind, &new.kind), (Kind::Still(_), Kind::Missing(_))) => had.clone(),

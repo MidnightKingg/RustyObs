@@ -138,6 +138,8 @@ pub fn acts(name: &str, id: Id) -> Vec<Act> {
         "MediaSource.Stop" | "SlideShow.Stop" => Act::End(id),
         "SlideShow.NextSlide" => Act::Next(id),
         "SlideShow.PreviousSlide" => Act::Previous(id),
+        "hotkey_start" => Act::Grab(id),
+        "hotkey_stop" => Act::LetGo(id),
         _ => return Vec::new(),
     }]
 }

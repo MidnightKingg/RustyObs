@@ -47,6 +47,7 @@ pub(super) fn icon_of(source: &Source) -> Icon {
     match source {
         Source::Display { .. } => Icon::Display,
         Source::Window { .. } => Icon::Window,
+        Source::Game(_) => Icon::Game,
         Source::Webcam { .. } => Icon::Webcam,
         Source::Picture { .. } => Icon::Picture,
         Source::Text(_) => Icon::Text,

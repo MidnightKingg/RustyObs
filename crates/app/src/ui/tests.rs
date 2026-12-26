@@ -5,7 +5,7 @@ use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use rusty_core::geometry::Rect as Room;
 use rusty_core::keys::{Held, Hotkey};
-use rusty_core::project::{Media, Monitor, Project, Source, Text};
+use rusty_core::project::{Game, Media, Monitor, Pick, Project, Source, Text};
 use rusty_win::gpu::Gpu;
 use rusty_win::show::Brush;
 
@@ -1232,6 +1232,45 @@ fn a_new_profile_and_a_new_collection_leave_the_others_as_they_are() {
 }
 
 #[test]
+fn a_question_is_only_about_what_it_names() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.click("Scene Collection");
+    s.click("New");
+    s.wait(3);
+    s.write("Talk");
+    s.key(Key::Enter, Modifiers::NONE);
+    s.wait(3);
+    s.click("Scene Collection");
+    s.click("Remove");
+    s.wait(3);
+    assert!(s.find("\"Talk\" will be deleted. This cannot be undone.").is_some());
+    // Another program changes to the other one meanwhile.
+    s.desk.switch(Shelf::Scenes, "Untitled".into());
+    s.wait(3);
+    assert!(s.desk.dialogs.question.is_none(), "the answer would be about Untitled");
+    assert_eq!(Shelf::Scenes.names(&s.home, "Untitled"), ["Talk", "Untitled"]);
+}
+
+#[test]
+fn what_cannot_be_written_does_not_come_in() {
+    let mut project = quiet_project();
+    project.add_input(Source::Color { rgb: [1, 2, 3], seen: 1.0 }, project.whole());
+    let mut s = Stand::new(project.clone(), folder());
+    // Where its file is written first, there is a folder.
+    let wall = s.home.join("scenes").join("New.new");
+    std::fs::create_dir_all(&wall).unwrap();
+    let file = s.home.join("New.json");
+    std::fs::write(&file, serde_json::to_vec(&project).unwrap()).unwrap();
+    s.desk.import(Shelf::Scenes, &file);
+    assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().layers.len()), ("Untitled", 1));
+    assert_eq!(s.desk.notices.len(), 1, "{:?}", s.desk.notices);
+    // It does not come in later either, when nobody expects it any more.
+    std::fs::remove_dir(wall).unwrap();
+    assert!(s.desk.saver.done().is_ok());
+    assert_eq!(Shelf::Scenes.names(&s.home, "Untitled"), ["Untitled"]);
+}
+
+#[test]
 fn the_sounds_of_all_scenes_are_set_in_the_settings() {
     let mut s = Stand::new(quiet_project(), folder());
     s.desk.open_settings();
@@ -1856,6 +1895,14 @@ fn pictures_of_the_window() {
     s.wait(10);
     s.frame(Some(&to.join("group.ppm")));
     s.click("Cancel");
+    let game = s.desk.project.add_input(Source::Game(Game { pick: Pick::Front, ..Game::default() }), s.desk.project.whole());
+    s.desk.choose(Some(game));
+    s.wait(3);
+    s.click("Properties");
+    s.wait(10);
+    s.frame(Some(&to.join("game-properties.ppm")));
+    s.click("Cancel");
+    s.desk.project.remove_layer(game);
     let film = Made::new("shot.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset ultrafast -pix_fmt yuv420p");
     s.desk.dropped(film.0.clone());
     s.wait(60);
@@ -2118,6 +2165,139 @@ fn films_are_added_played_and_moved_through() {
     s.key(Key::Z, Modifiers::CTRL);
     s.wait(3);
     assert!(s.desk.played(input).is_none() || s.desk.project.input(input).is_none());
+}
+
+#[test]
+#[ignore = "pictures of the bar for each source, for RUSTYOBS_SHOTS"]
+fn pictures_of_the_bar() {
+    let Some(to) = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from) else {
+        return println!("no pictures: RUSTYOBS_SHOTS names no folder");
+    };
+    let film = Made::new("bar.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset ultrafast -pix_fmt yuv420p");
+    let page = written("bar", "<body style='background:#1b2340'>");
+    let game = |pick, program: &str, title: &str| Source::Game(Game { pick, program: program.into(), title: title.into(), cursor: true });
+    let all = [
+        // Not the one that fills a display: the user may play it just now.
+        game(Pick::Window, "chess.exe", "Chess: the game of kings"),
+        game(Pick::Front, "", ""),
+        Source::Display { device: "none".into(), cursor: true },
+        Source::Webcam { device: "none".into(), off: true },
+        Source::Microphone { device: None },
+        Source::Program { program: "chess.exe".into(), title: "Chess: the game of kings".into() },
+        Source::Media(Media { files: vec![film.0.clone()], ..Media::default() }),
+        Source::Picture { file: "C:/Pictures/a picture.png".into() },
+        Source::Text(Text { text: "Starting soon".into(), ..Text::default() }),
+        Source::Color { rgb: [201, 86, 43], seen: 0.8 },
+        Source::Browser(rusty_core::project::Page { file: Some(page.0.clone()), ..Default::default() }),
+    ];
+    let mut project = quiet_project();
+    let layers = all.map(|source| project.add_input(source, project.whole()));
+    let mut s = Stand::new(project, folder());
+    for (kind, size) in [("wide", s.size), ("small", (560, 700))] {
+        s.size = size;
+        for (n, layer) in layers.iter().enumerate() {
+            s.desk.choose(Some(*layer));
+            s.wait(40);
+            s.frame(Some(&to.join(format!("bar-{kind}-{n:02}.ppm"))));
+        }
+    }
+}
+
+#[test]
+fn a_game_is_captured_in_one_of_three_ways() {
+    let mut project = quiet_project();
+    // Not the one that fills a display: the user may play it just now.
+    let game = Game { pick: Pick::Window, program: "no such.exe".into(), ..Game::default() };
+    let layer = project.add_input(Source::Game(game), project.whole());
+    let input = project.layer(layer).unwrap().input;
+    let mut s = Stand::new(project, folder());
+    s.desk.choose(Some(layer));
+    s.until("it says why nothing is seen", |d| d.studio.sources.open().inputs.get(&input).and_then(|l| l.trouble()).as_deref() == Some("no such.exe is not running."));
+    s.wait(4);
+    // The bar has one list for all: its name is not one of those in the properties.
+    assert!(s.find("Game").is_some() && s.find("Capture specific window").is_none());
+    s.click("Source Properties");
+    s.wait(4);
+    s.click("Capture specific window");
+    s.wait(4);
+    s.click("Capture foreground window with hotkey");
+    s.wait(4);
+    assert!(s.find("[no such.exe]: ").is_none(), "no window is chosen this way");
+    s.click("Capture Cursor");
+    s.click("OK");
+    let Source::Game(game) = &s.desk.project.input(input).unwrap().source else { panic!() };
+    assert_eq!((game.pick, game.cursor), (Pick::Front, false));
+    s.until("it waits", |d| d.studio.sources.open().inputs.get(&input).and_then(|l| l.trouble()).as_deref() == Some("It waits for its hotkey."));
+    assert!(s.desk.can(Act::Grab(input)) && !s.desk.can(Act::LetGo(input)));
+    // The bar leads to its keys.
+    s.wait(4);
+    s.click("Hotkeys");
+    s.wait(4);
+    let key = |s: &Stand, name: &str| s.find(&format!("{name}: None")).is_some();
+    assert!(key(&s, r#"Game Capture "Game Capture", Capture foreground window"#) && key(&s, r#"Game Capture "Game Capture", Deactivate capture"#));
+    assert!(!key(&s, "General, Start Streaming"), "only what is about this source");
+}
+
+#[test]
+fn the_bar_has_what_is_needed_most_of_each_source() {
+    let mut project = quiet_project();
+    let whole = project.whole();
+    let small = Room::new(100.0, 100.0, 320.0, 180.0);
+    let mut add = |source, place| {
+        let layer = project.add_input(source, place);
+        (layer, project.layer(layer).unwrap().input)
+    };
+    let (camera, eye) = add(Source::Webcam { device: "none".into(), off: false }, small);
+    let (sound, ear) = add(Source::Microphone { device: Some("none".into()) }, whole);
+    let (words, text) = add(Source::Text(Text { text: "Soon".into(), ..Text::default() }), small);
+    let (box_, color) = add(Source::Color { rgb: [200, 0, 0], seen: 1.0 }, small);
+    let (lines, _) = add(Source::Text(Text { text: "One\nTwo".into(), ..Text::default() }), small);
+    let mut s = Stand::new(project, folder());
+    let chosen = |s: &mut Stand, layer| {
+        s.desk.choose(Some(layer));
+        s.wait(4);
+    };
+    chosen(&mut s, camera);
+    s.click("Deactivate");
+    s.wait(4);
+    assert!(matches!(&s.desk.project.input(eye).unwrap().source, Source::Webcam { device, off: true } if device == "none"));
+    s.until("it says that it is off", |d| d.studio.sources.open().inputs.get(&eye).and_then(|l| l.trouble()).as_deref() == Some("The camera is switched off."));
+    s.click("Activate");
+    s.wait(4);
+    assert!(matches!(s.desk.project.input(eye).unwrap().source, Source::Webcam { off: false, .. }));
+    s.click("Fit to Screen");
+    s.wait(2);
+    assert_eq!(s.desk.project.layer(camera).unwrap().place, whole);
+
+    // Of a sound there is nothing to fit.
+    chosen(&mut s, sound);
+    assert!(s.find("Fit to Screen").is_none() && s.find("Device").is_some());
+    let name = s.desk.project.input(ear).unwrap().name.clone();
+    // One in the mixer, one in the bar.
+    s.press(s.near(&format!("Mute {name}"), egui::pos2(600.0, 520.0)));
+    assert!(s.desk.project.input(ear).unwrap().muted);
+
+    chosen(&mut s, words);
+    s.focus("Text to Show");
+    s.key(Key::A, Modifiers::CTRL);
+    s.write("Now");
+    s.wait(2);
+    assert!(matches!(&s.desk.project.input(text).unwrap().source, Source::Text(t) if t.text == "Now"));
+    chosen(&mut s, lines);
+    assert!(s.find("It has several lines. Edit them in Properties.").is_some(), "one line would lose the other");
+
+    chosen(&mut s, box_);
+    let bar = s.there.values().find(|(n, _)| n == "Color Opacity").unwrap().1;
+    // On the right are the numbers.
+    s.press(egui::pos2(bar.left() + bar.width() * 0.3, bar.center().y));
+    let Source::Color { rgb, seen } = s.desk.project.input(color).unwrap().source else { panic!() };
+    assert!(rgb == [200, 0, 0] && (0.4..0.6).contains(&seen), "{seen}");
+    // To look at one changes nothing.
+    let before = s.desk.project.clone();
+    for layer in [camera, sound, words, lines, box_] {
+        chosen(&mut s, layer);
+    }
+    assert_eq!(s.desk.project, before);
 }
 
 #[test]
@@ -2439,7 +2619,7 @@ fn a_whole_obs_comes_in() {
     let service = serde_json::json!({ "type": "rtmp_common", "settings": { "service": "Twitch", "server": "auto", "key": "live_secret" } }).to_string();
     write_files(&s.desk.obs.clone(), &[
         ("user.ini", "[Basic]\nProfile=Fast\nProfileDir=Fast\nSceneCollection=Show\nSceneCollectionFile=Show\n[BasicWindow]\nAlwaysOnTop=true\nCenterSnapping=false\n"),
-        ("basic/profiles/Fast/basic.ini", "[General]\nName=Fast\n[Video]\nBaseCX=1280\nBaseCY=720\nFPSCommon=30\n[SimpleOutput]\nVBitrate=7500\nRecQuality=HQ\n[Audio]\nMeterDecayRate=11.76\n"),
+        ("basic/profiles/Fast/basic.ini", "[General]\nName=Fast\n[Video]\nBaseCX=1280\nBaseCY=720\nFPSCommon=30\n[SimpleOutput]\nVBitrate=7500\nRecQuality=HQ\nFilePath=//evil/share\n[Hotkeys]\nOBSBasic.StartStreaming={\"bindings\":[{\"key\":\"OBS_KEY_F1\"}]}\n[Audio]\nMeterDecayRate=11.76\n"),
         ("basic/profiles/Fast/service.json", &service),
         ("basic/profiles/Old/basic.ini", "[General]\nName=Old\n"),
         ("basic/scenes/Another.json", &scenes("Another")),
@@ -2485,6 +2665,8 @@ fn a_whole_obs_comes_in() {
     s.click("Import");
     s.wait(4);
     assert_eq!((s.desk.prefs.profile.as_str(), s.desk.prefs.on_top, s.desk.settings.destinations[0].sealed.as_str()), ("Fast 2", false, ""));
+    // Somebody else may have made it: it does not go live by itself, and writes nothing where they say.
+    assert!(!s.desk.settings.destinations[0].on && s.desk.settings.hotkeys.is_empty() && s.desk.settings.folder != std::path::Path::new("//evil/share"));
     s.wait(20);
     s.frame(shots.as_ref().map(|to| to.join("obs-told.ppm")).as_deref());
     assert!(s.there.values().any(|(name, _)| name.contains("the stream key of Twitch did not come along")));

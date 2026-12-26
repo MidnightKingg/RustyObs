@@ -2,6 +2,7 @@
 
 mod acts;
 mod audio;
+mod bar;
 mod camera;
 mod canvas;
 mod chat;
@@ -191,6 +192,8 @@ pub struct Desk {
     notices: Vec<String>,
     meters: HashMap<Id, sound::Meter>,
     troubles: (Instant, HashMap<Id, String>),
+    /// Whose controls the bar below the preview has.
+    bar_for: Option<Id>,
     numbers: outputs::Numbers,
     paces: HashMap<u64, outputs::Pace>,
     /// What was done last, for the line at the bottom.
@@ -272,6 +275,7 @@ impl Desk {
             notices,
             meters: HashMap::new(),
             troubles: (Instant::now(), HashMap::new()),
+            bar_for: None,
             numbers: Default::default(),
             paces: HashMap::new(),
             said: String::new(),
@@ -630,6 +634,8 @@ impl Desk {
         for one in self.ending.drain(..) {
             _ = one.join();
         }
+        // Windows may end the program as soon as this is done.
+        self.saver.wait();
     }
 
     fn ask(&mut self, purpose: Purpose) {
@@ -831,7 +837,12 @@ impl Devices {
         (self.backend, self.looking) = Default::default();
     }
 
-    /// Those found last, and looks again if that was a while ago.
+    /// Those found last.
+    fn known(&self) -> Arc<Found> {
+        self.found.lock().unwrap().clone()
+    }
+
+    /// The same, and looks again if that was a while ago.
     fn found(&mut self) -> Arc<Found> {
         if self.asked.is_none_or(|at| at.elapsed() > Duration::from_secs(3)) {
             self.asked = Some(Instant::now());
@@ -850,6 +861,6 @@ impl Devices {
                 *out.lock().unwrap() = Arc::new(found);
             });
         }
-        self.found.lock().unwrap().clone()
+        self.known()
     }
 }

@@ -1,17 +1,17 @@
 //! What there is to capture: the displays and the windows.
 
 use rusty_core::project::Size;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -128,6 +128,61 @@ pub fn in_front() -> Option<String> {
     }
 }
 
+/// The window that the user works with, unless it is one of RustyObs or of Windows itself.
+pub fn front_window() -> Option<isize> {
+    let front = window(unsafe { GetForegroundWindow() })?;
+    (!front.program.eq_ignore_ascii_case("explorer.exe")).then_some(front.handle)
+}
+
+/// The window that the user works with, if that is a game which fills its display.
+pub fn game_in_front() -> Option<isize> {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?;
+        game(front, info.rcMonitor)
+    }
+}
+
+fn game(front: HWND, display: RECT) -> Option<isize> {
+    unsafe {
+        let (mut inside, mut corner) = (RECT::default(), POINT::default());
+        GetClientRect(front, &mut inside).ok()?;
+        ClientToScreen(front, &mut corner).ok().ok()?;
+        // If the taskbar hides itself, any window that is maximized is as large.
+        let framed = GetWindowLongW(front, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 && IsZoomed(front).as_bool();
+        if framed || !fills(inside, corner, display) {
+            return None;
+        }
+        window(front).filter(|w| is_game(&w.program)).map(|w| w.handle)
+    }
+}
+
+fn fills(inside: RECT, corner: POINT, display: RECT) -> bool {
+    inside.right > 0 && corner.x <= display.left && corner.y <= display.top && corner.x + inside.right >= display.right && corner.y + inside.bottom >= display.bottom
+}
+
+/// Programs that also fill displays, and are no games. What is in them is nobody's business.
+const NO_GAMES: [&str; 57] = [
+    // Of Windows.
+    "explorer", "applicationframehost", "lockapp", "logonui", "searchhost", "searchapp", "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "systemsettings", "taskmgr", "snippingtool", "screenclippinghost", "screensketch", "photos", "mstsc",
+    // Browsers.
+    "chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi", "arc", "zen", "librewolf", "waterfox", "iexplore",
+    // Videos and music.
+    "vlc", "mpc-hc64", "mpc-be64", "mpv", "potplayermini64", "wmplayer", "microsoft.media.player", "spotify", "plex",
+    // Chats and calls.
+    "discord", "slack", "ms-teams", "teams", "zoom", "whatsapp", "telegram", "signal",
+    // Work.
+    "powerpnt", "winword", "excel", "acrobat", "acrord32", "code", "devenv", "windowsterminal",
+    // Shops for games, and programs that record.
+    "steam", "steamwebhelper", "epicgameslauncher", "obs64",
+];
+
+fn is_game(program: &str) -> bool {
+    let name = program.to_lowercase();
+    !NO_GAMES.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+}
+
 /// The process of a window. Of a program that is several, the first, which began the others.
 pub fn process_of(window: isize) -> Option<u32> {
     let mut process = 0;
@@ -163,6 +218,12 @@ fn processes() -> Vec<PROCESSENTRY32W> {
 }
 
 fn program(process: u32) -> Option<String> {
+    // Some games, or what guards them, let nobody ask them. Their names are no secret all the same.
+    let listed = || processes().iter().find(|p| p.th32ProcessID == process).map(|p| narrow(&p.szExeFile));
+    asked(process).or_else(listed)
+}
+
+fn asked(process: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
         let (mut path, mut long) = ([0; 1024], 1024);
@@ -222,7 +283,8 @@ pub fn copy_secret(text: &str) {
         }
     };
     unsafe {
-        if OpenClipboard(None).is_err() {
+        // Another program may have it for a moment.
+        if !(0..20).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false }) {
             return;
         }
         _ = EmptyClipboard();
@@ -291,6 +353,59 @@ mod tests {
         let apps = [window(4, "ApplicationFrameHost.exe", "Mail"), window(5, "ApplicationFrameHost.exe", "Calculator")];
         assert_eq!(find_window(&apps, "ApplicationFrameHost.exe", "Calculator"), Some(5));
         assert_eq!(find_window(&apps[..1], "ApplicationFrameHost.exe", "Calculator"), None, "mail is nobody's business");
+    }
+
+    #[test]
+    fn a_game_fills_its_display_and_is_no_browser() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (second, at) = (rect(2560, 0, 4480, 1080), |x, y| POINT { x, y });
+        assert!(fills(rect(0, 0, 1920, 1080), at(2560, 0), second));
+        // Some are a little larger.
+        assert!(fills(rect(0, 0, 1922, 1082), at(2559, -1), second));
+        assert!(!fills(rect(0, 0, 1920, 1040), at(2560, 0), second), "the taskbar is seen");
+        assert!(!fills(rect(0, 0, 1920, 1080), at(2560, 30), second) && !fills(rect(0, 0, 0, 0), at(0, 0), rect(0, 0, 0, 0)));
+        assert!(is_game("Witcher3.exe") && is_game("chrome-dino.exe"));
+        assert!(["Chrome.exe", "msedge.exe", "Discord.exe", "explorer.exe", "LockApp.exe"].iter().all(|p| !is_game(p)));
+        // Of every process there is a name, whether or not it may be asked.
+        let own = std::process::id();
+        assert_eq!(processes().iter().find(|p| p.th32ProcessID == own).map(|p| narrow(&p.szExeFile)), asked(own));
+    }
+
+    /// Not a test, but the other program of the next one.
+    #[test]
+    #[ignore = "opens a window beside all displays for the test after this"]
+    fn another_program() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE};
+        let Ok(title) = std::env::var("RUSTYOBS_WINDOW") else { return };
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        unsafe { CreateWindowExW(WS_EX_NOACTIVATE, windows::core::w!("STATIC"), PCWSTR(title.as_ptr()), WS_POPUP | WS_VISIBLE, -30_000, -30_000, 640, 360, None, None, None, None).unwrap() };
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    #[ignore = "opens a window of another program for a moment, beside all displays"]
+    fn a_game_of_another_program_is_found_and_shown() {
+        use crate::{capture::{Capture, Target}, gpu::Gpu};
+        let (me, title) = (std::env::current_exe().unwrap(), format!("Game {}", std::process::id()));
+        let mut child = std::process::Command::new(&me).args(["--ignored", "--exact", "desk::tests::another_program"]).env("RUSTYOBS_WINDOW", &title).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let program = me.file_name().unwrap().to_str().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let own = |list: Vec<Window>| list.into_iter().filter(|w| w.title == title).collect::<Vec<_>>();
+        let list = loop {
+            let list = own(windows());
+            if !list.is_empty() || std::time::Instant::now() > until {
+                break list;
+            }
+        };
+        let window = find_window(&list, program, &title).expect("its window");
+        let place = RECT { left: -30_000, top: -30_000, right: -29_360, bottom: -29_640 };
+        assert_eq!(game(HWND(window as _), place), Some(window));
+        assert_eq!(game(HWND(window as _), RECT { right: -29_000, ..place }), None, "a part of a display");
+        let capture = Capture::start(&Gpu::new().unwrap(), Target::Window(window), true).unwrap();
+        assert_eq!(capture.picture().unwrap().size, (640, 360));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(capture.ended() && !window_is_there(window) && own(windows()).is_empty());
     }
 
     /// Only alone: it gives this program a place of its own first, so that the user's clipboard stays as it is.

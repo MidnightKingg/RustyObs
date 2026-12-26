@@ -15,6 +15,8 @@ pub struct Mkv<W> {
     reached: Vec<i64>,
     /// What is gathered: when it begins, and the packets as they are written.
     piece: Option<(i64, Vec<u8>)>,
+    /// The last one is not whole: the disk is full.
+    cut: bool,
     /// Where the pieces are that begin with a key picture.
     index: Vec<(i64, u64)>,
     /// Marks that players can jump to: when, and their names.
@@ -132,7 +134,7 @@ impl<W: Write> Mkv<W> {
             }
         });
         out.write_all(&b)?;
-        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: vec![i64::MIN; audio.len() + 1], piece: None, index: Vec::new(), chapters: Vec::new(), end: 0, latest: 0, segment, seek, duration })
+        Ok(Self { out, at: b.len() as u64, waiting: Vec::new(), reached: vec![i64::MIN; audio.len() + 1], piece: None, cut: false, index: Vec::new(), chapters: Vec::new(), end: 0, latest: 0, segment, seek, duration })
     }
 
     /// Track 0 has the pictures, those after it the sounds. The packets of each come in the order of their times.
@@ -176,10 +178,12 @@ impl<W: Write> Mkv<W> {
         name(&mut head, 0x1F43_B675);
         size(&mut head, (time.len() + blocks.len()) as u64);
         head.extend(time);
+        // Only what is there whole counts: a disk can be full in the middle.
+        self.cut = true;
         self.out.write_all(&head)?;
         self.out.write_all(&blocks)?;
         self.out.flush()?;
-        // Only what is there whole counts: a disk can be full in the middle.
+        self.cut = false;
         self.at += (head.len() + blocks.len()) as u64;
         self.end = self.latest;
         Ok(())
@@ -202,7 +206,8 @@ impl<W: Write + Seek> Mkv<W> {
     /// Ends a file: with what still waits, an index, and its length at the start. On a full disk there may be no room
     /// for the first two, but the start is there already.
     pub fn finish_file(mut self) -> io::Result<W> {
-        let written = self.write(i64::MAX).and_then(|()| self.end_piece());
+        // Nothing can be played that comes after a hole.
+        let written = if self.cut { Ok(()) } else { self.write(i64::MAX).and_then(|()| self.end_piece()) };
         let mut foot = Vec::new();
         let inside = self.segment + 8;
         put(&mut foot, 0x1C53_BB6B, |b| {
@@ -346,7 +351,7 @@ mod tests {
     #[test]
     fn on_a_full_disk_everything_before_can_be_played() {
         let (video, _) = formats();
-        let mut disk = crate::mp4::tests::Full(Cursor::new(Vec::new()), 40_000);
+        let mut disk = crate::mp4::tests::Full(Cursor::new(Vec::new()), 40_000, 0);
         let mut file = Mkv::new(&mut disk, &video, &[]).unwrap();
         let failed = (0..300i64).find(|n| file.push(0, Packet { data: [1; 500][..].into(), time: n * 3000, key: n % 30 == 0 }).is_err());
         assert_eq!(failed, Some(90));
@@ -358,6 +363,26 @@ mod tests {
         assert_eq!(f64::from_be_bytes(inside(segment, &[0x1549_A966, 0x4489]).try_into().unwrap()), 1967.0);
         let index = &segment[int(inside(segment, &[0x114D_9B74, 0x4DBB, 0x53AC])) as usize..];
         assert_eq!(elements(elements(index)[0].1).len(), 2);
+    }
+
+    #[test]
+    fn nothing_is_written_behind_what_a_full_disk_cut_off() {
+        let (video, audio) = formats();
+        let mut disk = crate::mp4::tests::Full(Cursor::new(Vec::new()), 40_000, 1_000_000);
+        let mut file = Mkv::new(&mut disk, &video, &[audio]).unwrap();
+        for n in 0..300i64 {
+            // The sound comes first: some of it waits when the pictures do not fit.
+            file.push(1, Packet { data: [2; 50][..].into(), time: n * 1600 + 24_000, key: true }).unwrap();
+            if file.push(0, Packet { data: [1; 500][..].into(), time: n * 3000, key: n % 30 == 0 }).is_err() {
+                break;
+            }
+        }
+        file.finish_file().unwrap();
+        let segment = inside(&disk.0.get_ref()[..], &[0x1853_8067]);
+        let all = elements(segment);
+        assert_eq!(all.iter().map(|(id, _)| *id).filter(|id| [0x1F43_B675, 0x1C53_BB6B].contains(id)).collect::<Vec<_>>(), [0x1F43_B675, 0x1F43_B675, 0x1C53_BB6B]);
+        // Each piece is whole.
+        all.iter().filter(|(id, _)| *id == 0x1F43_B675).for_each(|(_, piece)| assert!(elements(piece).len() > 30));
     }
 
     #[test]

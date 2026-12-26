@@ -209,6 +209,7 @@ pub enum Icon {
     Microphone,
     Display,
     Window,
+    Game,
     Webcam,
     Picture,
     Text,
@@ -221,6 +222,7 @@ pub enum Icon {
     Up,
     Down,
     Filters,
+    Fit,
     Pause,
     Play,
     Application,
@@ -301,6 +303,19 @@ pub fn icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Window => {
             frame(-7.0, -6.0, 14.0, 12.0);
             line(&[(-7.0, -2.5), (7.0, -2.5)]);
+        }
+        Icon::Fit => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                line(&[(3.5 * x, 5.5 * y), (7.0 * x, 5.5 * y), (7.0 * x, 2.5 * y)]);
+            }
+            frame(-3.5, -2.0, 7.0, 4.0);
+        }
+        Icon::Game => {
+            _ = painter.rect_stroke(Rect::from_min_size(p(-7.5, -4.5), vec2(15.0, 9.5)), CornerRadiusF32::same(4.5), stroke, StrokeKind::Middle);
+            line(&[(-5.0, 0.25), (-1.0, 0.25)]);
+            line(&[(-3.0, -1.75), (-3.0, 2.25)]);
+            painter.circle_filled(p(2.0, 1.6), 1.1, color);
+            painter.circle_filled(p(4.4, -1.1), 1.1, color);
         }
         Icon::Webcam => {
             painter.circle_stroke(p(0.0, -1.5), 5.0, stroke);
