@@ -1,8 +1,9 @@
 //! The encoders that Windows has: those of the graphics cards, and its own on the processor.
 
 use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use rusty_core::video;
@@ -32,10 +33,6 @@ impl Found {
 
     pub fn hardware(&self) -> bool {
         self.1 != Way::Processor
-    }
-
-    pub fn close(&self) {
-        _ = unsafe { self.0.ShutdownObject() };
     }
 }
 
@@ -83,11 +80,17 @@ fn windows_name(codec: Codec) -> Option<(GUID, i32)> {
 struct Hear {
     events: IMFMediaEventGenerator,
     tell: Mutex<Sender<Job>>,
+    /// Where it hears: it holds the encoder too.
+    queue: u32,
 }
 
 impl IMFAsyncCallback_Impl for Hear_Impl {
-    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Result<()> {
-        Err(E_NOTIMPL.into())
+    fn GetParameters(&self, flags: *mut u32, queue: *mut u32) -> Result<()> {
+        unsafe {
+            flags.write(0);
+            queue.write(self.queue);
+        }
+        Ok(())
     }
 
     fn Invoke(&self, result: Ref<IMFAsyncResult>) -> Result<()> {
@@ -123,6 +126,47 @@ impl IMFAsyncCallback_Impl for Kept_Impl {
     }
 }
 
+/// Lets go of something where it is called.
+#[implement(IMFAsyncCallback)]
+struct Last<T>(Mutex<Option<T>>, Sender<()>)
+where
+    T: 'static;
+
+impl<T> IMFAsyncCallback_Impl for Last_Impl<T> {
+    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Invoke(&self, _: Ref<IMFAsyncResult>) -> Result<()> {
+        drop(self.0.lock().unwrap().take());
+        _ = self.1.send(());
+        Ok(())
+    }
+}
+
+/// One thread of Media Foundation, on which an encoder does what it does beside us.
+struct Queue(u32);
+
+impl Queue {
+    fn new() -> Result<Self> {
+        Ok(Self(unsafe { MFAllocateWorkQueueEx(MF_STANDARD_WORKQUEUE)? }))
+    }
+
+    /// Lets go of this on that thread, after all that was to be done there before, and waits for it.
+    fn let_go<T: 'static>(&self, last: T) {
+        let (tell, told) = channel();
+        // If it cannot be put there, it goes here.
+        _ = unsafe { MFPutWorkItem(self.0, &IMFAsyncCallback::from(Last(Mutex::new(Some(last)), tell)), None) };
+        _ = told.recv_timeout(PATIENCE);
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        _ = unsafe { MFUnlockWorkQueue(self.0) };
+    }
+}
+
 /// How an encoder gets its pictures.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
@@ -138,11 +182,14 @@ pub(crate) struct Engine {
     gpu: Gpu,
     /// The other card, if it is on one.
     other: Option<Gpu>,
-    transform: IMFTransform,
+    activate: IMFActivate,
+    transform: ManuallyDrop<IMFTransform>,
+    /// Where the encoder works, if it lets itself be told.
+    queue: Queue,
     way: Way,
     settings: Settings,
     /// The device, for as long as the encoder uses it.
-    _manager: Option<IMFDXGIDeviceManager>,
+    manager: Option<IMFDXGIDeviceManager>,
 }
 
 unsafe impl Send for Engine {}
@@ -151,19 +198,24 @@ impl Engine {
     pub fn open(gpu: &Gpu, &Found(ref activate, way): &Found, settings: &Settings, tell: &Sender<Job>) -> Result<Self> {
         let (subtype, profile) = windows_name(settings.codec).ok_or_else(Error::empty)?;
         unsafe {
-            let transform: IMFTransform = activate.ActivateObject()?;
-            let (mut manager, mut other) = (None, None);
+            let (queue, transform) = (Queue::new()?, ManuallyDrop::new(activate.ActivateObject()?));
+            // From here on it ends as it should, also if something fails.
+            let mut engine = Self { gpu: gpu.clone(), other: None, activate: activate.clone(), transform, queue, way, settings: settings.clone(), manager: None };
+            let transform = IMFTransform::clone(&engine.transform);
+            if let Ok(real) = transform.cast::<IMFRealTimeClientEx>() {
+                _ = real.SetWorkQueueEx(engine.queue.0, 0);
+            }
             if way != Way::Processor {
                 transform.GetAttributes()?.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
             }
             if way == Way::OtherCard {
-                other = Some(Gpu::made_by(vendor(activate))?);
+                engine.other = Some(Gpu::made_by(vendor(activate))?);
             }
             if way != Way::Processor {
                 let mut token = 0;
-                MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-                let manager = manager.as_ref().ok_or_else(Error::empty)?;
-                manager.ResetDevice(other.as_ref().unwrap_or(gpu).device(), token)?;
+                MFCreateDXGIDeviceManager(&mut token, &mut engine.manager)?;
+                let manager = engine.manager.as_ref().ok_or_else(Error::empty)?;
+                manager.ResetDevice(engine.other.as_ref().unwrap_or(gpu).device(), token)?;
                 transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
             }
             let rate = settle(&transform.cast()?, settings)?;
@@ -188,12 +240,12 @@ impl Engine {
             transform.SetInputType(0, &kind(&MFVideoFormat_NV12)?, 0)?;
             if way != Way::Processor {
                 let events: IMFMediaEventGenerator = transform.cast()?;
-                let hear: IMFAsyncCallback = Hear { events: events.clone(), tell: Mutex::new(tell.clone()) }.into();
+                let hear: IMFAsyncCallback = Hear { events: events.clone(), tell: Mutex::new(tell.clone()), queue: engine.queue.0 }.into();
                 events.BeginGetEvent(&hear, None)?;
             }
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self { gpu: gpu.clone(), other, transform, way, settings: settings.clone(), _manager: manager })
+            Ok(engine)
         }
     }
 
@@ -295,9 +347,11 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
-            _ = unsafe { shutdown.Shutdown() };
-        }
+        let transform = unsafe { ManuallyDrop::take(&mut self.transform) };
+        // That holds it as well, until then.
+        _ = unsafe { self.activate.ShutdownObject() };
+        // NVIDIA's says that it is done before the last of its work has come, and that looks for it without holding it.
+        self.queue.let_go(transform);
     }
 }
 
@@ -335,9 +389,47 @@ fn settle(api: &ICodecAPI, settings: &Settings) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
     use crate::encode::One;
     use crate::encode::tests::noise;
+
+    /// Something that is to be done on a queue, and takes a while.
+    #[implement(IMFAsyncCallback)]
+    struct Slow(Arc<AtomicUsize>);
+
+    impl IMFAsyncCallback_Impl for Slow_Impl {
+        fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn Invoke(&self, _: Ref<IMFAsyncResult>) -> Result<()> {
+            thread::sleep(Duration::from_millis(50));
+            self.0.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        }
+    }
+
+    /// NVIDIA's encoder says that it is done while something of its own is still to come, which then looked
+    /// for an encoder that was gone: the program crashed now and then.
+    #[test]
+    fn an_encoder_goes_after_all_that_it_still_does() {
+        struct Gone(Arc<AtomicUsize>, Sender<usize>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.1.send(self.0.load(Ordering::Acquire)).unwrap();
+            }
+        }
+        start().unwrap();
+        let (queue, done, (tell, told)) = (Queue::new().unwrap(), Arc::new(AtomicUsize::new(0)), channel());
+        for _ in 0..3 {
+            unsafe { MFPutWorkItem(queue.0, &IMFAsyncCallback::from(Slow(done.clone())), None).unwrap() };
+        }
+        queue.let_go(Gone(done, tell));
+        assert_eq!(told.try_recv(), Ok(3), "it is gone when that returns, and not before the rest was done");
+    }
 
     #[test]
     fn every_encoder_keeps_to_its_rate_and_its_key_pictures() {

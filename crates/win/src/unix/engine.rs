@@ -32,10 +32,6 @@ impl Found {
     pub fn hardware(&self) -> bool {
         match *self {}
     }
-
-    pub fn close(&self) {
-        match *self {}
-    }
 }
 
 impl Engine {

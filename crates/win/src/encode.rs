@@ -218,9 +218,6 @@ impl Encoder {
                 }
                 Err(e) => last = e,
             }
-            if let One::System(found) = &one {
-                found.close();
-            }
             // What the failed one had to say does not concern the next.
             while todo.try_recv().is_ok() {}
         }
