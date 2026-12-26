@@ -844,7 +844,8 @@ mod tests {
         test.plays().is(Phase::Ended);
         test.watch(200, |_| false);
         let steps = test.steps();
-        assert!(steps.len() > 26 && steps.windows(2).filter(|w| w[1] < w[0]).count() == 1, "{steps:?} {:?} {:?}", test.player.trouble(), test.seen.iter().map(|s| (s.0 - test.seen[0].0) / 10_000).collect::<Vec<_>>());
+        // Of thirty. A busy computer leaves out some: that none is missing has a test of its own, this is about their order.
+        assert!(steps.len() > 20 && steps.windows(2).filter(|w| w[1] < w[0]).count() == 1, "{steps:?} {:?} {:?}", test.player.trouble(), test.seen.iter().map(|s| (s.0 - test.seen[0].0) / 10_000).collect::<Vec<_>>());
         assert_eq!(test.look(), None);
         let heard = test.heard();
         assert!(heard.len() == 1 && (heard[0].1 - heard[0].0 - 500).abs() < 20, "{heard:?}");

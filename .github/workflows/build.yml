@@ -80,7 +80,7 @@ jobs:
       matrix:
         system: [macos-15, macos-26]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       # As in build.sh.
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -102,7 +102,7 @@ jobs:
           SwitchAudioSource -t input -s "BlackHole 2ch"
       - run: cargo test --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 30
       - name: The tests that need a Mac to themselves
         if: ${{ !cancelled() }}
         timeout-minutes: 10
