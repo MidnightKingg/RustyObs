@@ -121,7 +121,7 @@ pub(super) struct Placing {
 }
 
 fn kinds() -> Vec<Source> {
-    let mut all = vec![
+    vec![
         Source::Program { program: String::new(), title: String::new() },
         Source::Microphone { device: None },
         Source::Desktop { device: None },
@@ -137,10 +137,7 @@ fn kinds() -> Vec<Source> {
         Source::Window { program: String::new(), title: String::new(), cursor: true },
         Source::Scene { scene: 0 },
         Source::Group(Group { size: (1, 1), layers: Vec::new() }),
-    ];
-    // Those that come in from OBS say that they are not shown yet.
-    all.retain(|kind| cfg!(windows) || !matches!(kind, Source::Browser(_) | Source::Webcam { .. }));
-    all
+    ]
 }
 
 /// A window in front of everything, with the rest behind a veil. Returns whether Escape was pressed.

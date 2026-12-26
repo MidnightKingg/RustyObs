@@ -33,6 +33,19 @@ name=RustyObs-$version-Linux-x86_64
 tar -C "$root" --owner=0 --group=0 -czf "$out/$name.tar.gz" usr
 if command -v dpkg-deb >/dev/null; then
     mkdir "$root/DEBIAN"
+    # Only systems with a new AppArmor ask for this, and older ones cannot read it.
+    if [ -e /etc/apparmor.d/abi/4.0 ]; then
+        install -Dm644 assets/rustyobs.apparmor "$root/etc/apparmor.d/rustyobs"
+        echo /etc/apparmor.d/rustyobs >"$root/DEBIAN/conffiles"
+        cat >"$root/DEBIAN/postinst" <<'END'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
+    apparmor_parser -r -T -W /etc/apparmor.d/rustyobs || true
+fi
+END
+        chmod 755 "$root/DEBIAN/postinst"
+    fi
     # The glibc of the system that builds it is the oldest that it runs with.
     cat >"$root/DEBIAN/control" <<END
 Package: rustyobs
@@ -44,7 +57,8 @@ Section: video
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= $(getconf GNU_LIBC_VERSION | cut -d' ' -f2)), libgcc-s1, libpipewire-0.3-0t64 | libpipewire-0.3-0, libssl3t64 | libssl3, libvulkan1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, ffmpeg
-Recommends: mesa-vulkan-drivers, pipewire-pulse | pulseaudio, xdg-desktop-portal, gnome-keyring | org.freedesktop.secrets
+Recommends: mesa-vulkan-drivers, pipewire-pulse | pulseaudio, xdg-desktop-portal, xdg-utils, gnome-keyring | org.freedesktop.secrets, libwebkit2gtk-4.1-0, gstreamer1.0-libav, pkexec, kmod
+Suggests: v4l2loopback-dkms
 Description: Streams to several platforms at once while it records
  A free studio for streams and recordings, written from scratch in Rust.
 END

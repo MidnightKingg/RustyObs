@@ -210,10 +210,7 @@ impl Desk {
             if self.settings.replay.on || self.replay.is_some() {
                 self.replay_buttons(ui, wide);
             }
-            // shortcut: there is none elsewhere yet.
-            if cfg!(windows) {
-                self.camera_buttons(ui, wide);
-            }
+            self.camera_buttons(ui, wide);
             let studio = self.prefs.studio.on;
             if look::wide_button(ui, wide, "Studio Mode", studio.then_some(tone().select)).clicked() {
                 self.set_studio(!studio);

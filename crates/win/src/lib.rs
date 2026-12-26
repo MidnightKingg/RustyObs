@@ -10,7 +10,7 @@ pub mod aac;
 pub mod ask;
 #[cfg_attr(unix, path = "linux/audio.rs")]
 mod audio;
-#[cfg_attr(unix, path = "unix/camera.rs")]
+#[cfg_attr(unix, path = "linux/camera.rs")]
 pub mod camera;
 #[cfg_attr(unix, path = "linux/capture.rs")]
 pub mod capture;
@@ -44,7 +44,7 @@ mod known;
 mod media;
 #[cfg_attr(unix, path = "unix/net.rs")]
 mod net;
-#[cfg_attr(unix, path = "unix/page.rs")]
+#[cfg_attr(unix, path = "linux/page.rs")]
 pub mod page;
 pub mod player;
 mod pool;
@@ -62,11 +62,17 @@ pub mod show;
 mod site;
 mod slide;
 pub mod sound;
+#[cfg(unix)]
+#[path = "linux/v4l.rs"]
+mod v4l;
 #[cfg_attr(unix, path = "unix/video.rs")]
 mod video;
 pub mod web;
-#[cfg_attr(unix, path = "unix/webcam.rs")]
+#[cfg_attr(unix, path = "linux/webcam.rs")]
 pub mod webcam;
+#[cfg(unix)]
+#[path = "linux/webkit.rs"]
+mod webkit;
 
 #[cfg(unix)]
 #[path = "unix/error.rs"]

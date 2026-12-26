@@ -206,21 +206,61 @@ pub(crate) struct Reader {
     /// The number of the next picture, and of the first since the last start.
     n: i64,
     first: i64,
+    planes: Planes,
+}
+
+/// A picture as FFmpeg gives it, on its way to the graphics card.
+pub(crate) struct Planes {
+    size: Size,
+    see_through: bool,
     bytes: Vec<u8>,
     tint: Vec<u8>,
     /// How bright it is, its colours for two by two pixels, and how opaque it is.
-    planes: [Picture; 3],
+    parts: [Picture; 3],
+}
+
+impl Planes {
+    pub fn new(gpu: &Gpu, size: Size, see_through: bool) -> Result<Self> {
+        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let plane = |size, format| -> Result<Picture> { Ok(Picture::of(gpu.texture(size, format)?, size, true)) };
+        let solid = if see_through { size } else { (1, 1) };
+        let parts = [plane(size, TextureFormat::R8Unorm)?, plane(half, TextureFormat::Rg8Unorm)?, plane(solid, TextureFormat::R8Unorm)?];
+        let (whole, tint) = (size.0 as usize * size.1 as usize, half.0 as usize * half.1 as usize * 2);
+        Ok(Self { size, see_through, bytes: vec![0; whole + tint + if see_through { whole } else { 0 }], tint: Vec::new(), parts })
+    }
+
+    /// Takes the next one, if there is one.
+    pub fn read(&mut self, from: &mut impl Read) -> bool {
+        from.read_exact(&mut self.bytes).is_ok()
+    }
+
+    /// Makes a picture of what was read.
+    pub fn join(&mut self, tools: &Tools, pool: &mut Pool) -> Result<Picture> {
+        let (gpu, size) = (&tools.gpu, self.size);
+        let whole = size.0 as usize * size.1 as usize;
+        let tints = self.bytes.len() - if self.see_through { whole } else { 0 };
+        let (light, tint) = self.bytes[..tints].split_at(whole);
+        gpu.fill(&self.parts[0].view, light, size.0);
+        if self.see_through {
+            let (blue, red) = tint.split_at(tint.len() / 2);
+            self.tint.clear();
+            self.tint.extend(blue.iter().zip(red).flat_map(|(b, r)| [*b, *r]));
+            gpu.fill(&self.parts[1].view, &self.tint, size.0.div_ceil(2) * 2);
+            gpu.fill(&self.parts[2].view, &self.bytes[tints..], size.0);
+        } else {
+            gpu.fill(&self.parts[1].view, tint, size.0.div_ceil(2) * 2);
+        }
+        let canvas = pool.canvas(gpu, size, !self.see_through)?;
+        let [light, tint, solid] = &self.parts;
+        tools.composer.join(&light.view, &tint.view, self.see_through.then_some(&solid.view), &canvas)?;
+        Ok(canvas.picture)
+    }
 }
 
 impl Reader {
     fn new(gpu: &Gpu, file: &Path, track: Track, long: i64) -> Result<Self> {
-        let (size, half) = (track.size, (track.size.0.div_ceil(2), track.size.1.div_ceil(2)));
-        let plane = |size, format| -> Result<Picture> { Ok(Picture::of(gpu.texture(size, format)?, size, true)) };
-        let solid = if track.see_through { size } else { (1, 1) };
-        let planes = [plane(size, TextureFormat::R8Unorm)?, plane(half, TextureFormat::Rg8Unorm)?, plane(solid, TextureFormat::R8Unorm)?];
-        let (whole, tint) = (size.0 as usize * size.1 as usize, half.0 as usize * half.1 as usize * 2);
-        let long_bytes = whole + tint + if track.see_through { whole } else { 0 };
-        Ok(Self { file: file.to_owned(), long, run: None, over: false, n: 0, first: 0, bytes: vec![0; long_bytes], tint: Vec::new(), planes, track })
+        let planes = Planes::new(gpu, track.size, track.see_through)?;
+        Ok(Self { file: file.to_owned(), long, run: None, over: false, n: 0, first: 0, planes, track })
     }
 
     fn start(&self) -> Result<Run> {
@@ -240,33 +280,17 @@ impl Reader {
         if self.run.is_none() {
             self.run = Some(self.start()?);
         }
-        let there = self.run.as_mut().and_then(|r| r.output.as_mut()).is_some_and(|from| from.read_exact(&mut self.bytes).is_ok());
+        let there = self.run.as_mut().and_then(|r| r.output.as_mut()).is_some_and(|from| self.planes.read(from));
         if !there {
             self.over = true;
             let ended = self.run.take().map_or(Ok(()), |r| r.finish(PATIENCE));
             // What is damaged later on ends where it is.
             return if self.n == self.first { ended.map(|()| None).map_err(wrong) } else { Ok(None) };
         }
-        let (gpu, size) = (&tools.gpu, self.track.size);
-        let whole = size.0 as usize * size.1 as usize;
-        let tints = self.bytes.len() - if self.track.see_through { whole } else { 0 };
-        let (light, tint) = self.bytes[..tints].split_at(whole);
-        gpu.fill(&self.planes[0].view, light, size.0);
-        if self.track.see_through {
-            let (blue, red) = tint.split_at(tint.len() / 2);
-            self.tint.clear();
-            self.tint.extend(blue.iter().zip(red).flat_map(|(b, r)| [*b, *r]));
-            gpu.fill(&self.planes[1].view, &self.tint, size.0.div_ceil(2) * 2);
-            gpu.fill(&self.planes[2].view, &self.bytes[tints..], size.0);
-        } else {
-            gpu.fill(&self.planes[1].view, tint, size.0.div_ceil(2) * 2);
-        }
-        let canvas = pool.canvas(gpu, size, !self.track.see_through)?;
-        let [light, tint, solid] = &self.planes;
-        tools.composer.join(&light.view, &tint.view, self.track.see_through.then_some(&solid.view), &canvas)?;
+        let picture = self.planes.join(tools, pool)?;
         let time = |n: i64| (i128::from(n) * i128::from(SECOND) * i128::from(self.track.rate.1) / i128::from(self.track.rate.0)) as i64;
         self.n += 1;
-        Ok(Some(Shown { at: time(self.n - 1), long: time(self.n) - time(self.n - 1), picture: canvas.picture }))
+        Ok(Some(Shown { at: time(self.n - 1), long: time(self.n) - time(self.n - 1), picture }))
     }
 }
 

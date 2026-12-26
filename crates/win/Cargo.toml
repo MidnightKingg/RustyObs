@@ -31,8 +31,11 @@ openssl = "0.10"
 pipewire = "0.10"
 pollster = "1"
 pulseaudio = "0.3"
+# How a picture is laid out for other programs.
+rusty-camera.workspace = true
 rusty-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 # Draws around letters.
 swash = "0.2"
 tungstenite = { version = "0.30", features = ["native-tls"] }

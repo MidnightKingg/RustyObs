@@ -464,8 +464,8 @@ impl<'a> Import<'a> {
                 };
                 Source::Game(Game { pick, program, title, cursor: yes(of, "capture_cursor", true) })
             }
-            "dshow_input" => {
-                let called = word(of, "video_device_id").replace("#3A", ":").replace("#22", "#");
+            "dshow_input" | "v4l2_input" => {
+                let called = if kind == "v4l2_input" { word(of, "device_id").to_owned() } else { word(of, "video_device_id").replace("#3A", ":").replace("#22", "#") };
                 let device = self.here.webcam(&called).unwrap_or_else(|| {
                     note(&mut self.notes, About::Other, format!("{name}: its camera is not there. Choose one in its properties."));
                     // Not empty: that would be any camera.
@@ -474,7 +474,9 @@ impl<'a> Import<'a> {
                 Source::Webcam { device, off: !yes(of, "active", true) }
             }
             "wasapi_output_capture" => Source::Desktop { device: device() },
-            "wasapi_input_capture" => Source::Microphone { device: device() },
+            // It has the name of what listens to the speakers, and not theirs.
+            "pulse_output_capture" => Source::Desktop { device: device().map(|d| d.strip_suffix(".monitor").unwrap_or(&d).to_owned()) },
+            "wasapi_input_capture" | "pulse_input_capture" => Source::Microphone { device: device() },
             "wasapi_process_output_capture" => {
                 let (program, title) = window(of)?;
                 Source::Program { program, title }
@@ -1041,6 +1043,21 @@ mod tests {
         assert_eq!(got.project.scenes[0].transition, Some(Timed { transition: fade, millis: 120 }));
         assert_eq!((got.project.quick.len(), got.project.quick[0].timed.millis), (1, 450));
         assert_eq!(got.notes[&About::Other].len(), 2, "{:?}", got.notes);
+    }
+
+    #[test]
+    fn what_obs_has_on_linux_comes_along() {
+        let got = import(&json!({ "name": "A", "scene_order": [{ "name": "S" }],
+            "DesktopAudioDevice1": { "id": "pulse_output_capture", "name": "Speakers", "settings": { "device_id": "alsa_output.usb.monitor" } },
+            "AuxAudioDevice1": { "id": "pulse_input_capture", "name": "Mic", "settings": { "device_id": "default" } },
+            "sources": [{ "name": "S", "id": "scene", "settings": { "items": [{ "name": "Face", "id": 1 }, { "name": "Old", "id": 2 }] } },
+                { "name": "Face", "id": "v4l2_input", "settings": { "device_id": "Cam:/dev/video0" } }, { "name": "Old", "id": "v4l2_input", "settings": { "device_id": "/dev/video9" } }] }));
+        let of = |name: &str| got.project.inputs.iter().find(|i| i.name == name).unwrap().source.clone();
+        assert_eq!(of("Speakers"), Source::Desktop { device: Some("alsa_output.usb".into()) });
+        assert_eq!(of("Mic"), Source::Microphone { device: None });
+        assert_eq!(of("Face"), Source::Webcam { device: "Cam:/dev/video0".into(), off: false });
+        assert_eq!(of("Old"), Source::Webcam { device: "not there: /dev/video9".into(), off: false });
+        assert_eq!(got.notes[&About::Other].iter().filter(|n| n.contains("its camera is not there")).count(), 1, "{:?}", got.notes);
     }
 
     #[test]

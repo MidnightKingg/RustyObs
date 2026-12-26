@@ -92,12 +92,21 @@ impl Stand {
             modifiers: Modifiers::NONE,
             begun: Instant::now(),
         };
+        #[cfg(unix)]
+        {
+            *rusty_win::page::HELPER.lock().unwrap() = &["ui::tests::pages_helper", "--exact", "--ignored"];
+        }
         this.desk.any_key = || HELD.get();
         this.desk.front = || FRONT.with_borrow(Clone::clone);
         #[cfg(windows)]
         {
             this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
         }
+        #[cfg(unix)]
+        {
+            this.desk.open_camera = |_| Err("There is no camera in tests.".into());
+        }
+        this.desk.prepare_camera = || None;
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
         this
@@ -434,6 +443,42 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     s.until("the end", |desk| !desk.camera_on());
     assert_eq!(seen(), None);
     assert!(s.desk.notices.iter().any(|n| n.contains("turned off")) && s.desk.prefs.camera == Shows::Program);
+}
+
+/// As on Linux, where the system asks for a password first: the window goes on while it does.
+#[test]
+fn the_window_waits_for_nobody_who_adds_the_camera() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut deck = with_a_deck(&mut s, false);
+    s.desk.open_camera = |_| Err("It was tried.".into());
+    s.desk.prepare_camera = || {
+        Some(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        }))
+    };
+    s.click("Start Virtual Camera");
+    assert!(s.desk.camera_comes.is_some() && s.desk.notices.is_empty() && s.desk.said.contains("asks you"));
+    // Once more changes nothing.
+    s.desk.prepare_camera = || panic!("it was asked already");
+    s.desk.start_camera();
+    s.until("it is tried once that is done", |d| d.notices.iter().any(|n| n == "It was tried."));
+    s.desk.notices.clear();
+    s.desk.prepare_camera = || Some(std::thread::spawn(|| Err("You said no.".into())));
+    asked(&mut s, &mut deck, "StartVirtualCam", Value::Null).expect("it is not told that it failed before the user has answered");
+    s.until("why there is none", |d| d.notices.iter().any(|n| n == "You said no."));
+    assert!(s.desk.camera_comes.is_none() && !s.desk.camera_on());
+}
+
+/// The device takes no pictures. It has to be one that is always there.
+#[cfg(unix)]
+#[test]
+fn a_camera_that_fails_is_turned_off_and_says_so() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::over(gpu, rusty_win::camera::NAME.into(), std::fs::File::open("/dev/null").unwrap()), false));
+    s.click("Start Virtual Camera");
+    s.until("it says so", |d| d.notices.iter().any(|n| n.starts_with("The virtual camera stopped: ")));
+    assert!(!s.desk.camera_on());
 }
 
 /// A program that asks from another thread, as they do, while the window goes on.
@@ -2727,9 +2772,18 @@ fn written(name: &str, page: &str) -> Made {
     Made(file)
 }
 
+/// The engine, on Linux: that is this program once more.
+#[cfg(unix)]
+#[test]
+#[ignore = "is begun by the others"]
+fn pages_helper() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        rusty_win::page::help();
+    }
+}
+
 /// The engine refuses what these begin with before it starts: nothing here reaches the internet.
 #[test]
-#[cfg_attr(unix, ignore = "there are no web pages yet")]
 fn the_address_of_a_page_is_hidden_and_encrypted() {
     let secret = "x-alerts://token-1234";
     let mut s = Stand::new(quiet_project(), folder());
@@ -2773,7 +2827,6 @@ fn the_address_of_a_page_is_hidden_and_encrypted() {
 }
 
 #[test]
-#[cfg_attr(unix, ignore = "there are no web pages yet")]
 fn a_page_gets_a_dock_with_a_name() {
     let mut s = Stand::new(quiet_project(), folder());
     s.click("Docks");
@@ -2812,7 +2865,7 @@ fn a_page_gets_a_dock_with_a_name() {
 }
 
 #[test]
-#[ignore = "starts the engine of Edge"]
+#[ignore = "starts the engine"]
 fn a_page_is_on_air_and_can_be_used() {
     let page = written("use", "<style>*{margin:0}</style><div id=d style='width:800px;height:600px;background:rgb(200,0,0)' onclick='d.style.background=`rgb(0,0,200)`'></div>\
         <input id=i style='position:fixed;left:0;top:0;width:300px;height:100px;opacity:0' onkeydown='if(event.key==`Enter`&&i.value==`hello`)d.style.background=`rgb(0,200,0)`'>");

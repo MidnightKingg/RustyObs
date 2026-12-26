@@ -9,7 +9,7 @@ use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::{Error, HSTRING, Result};
 
-pub type Size = (u32, u32);
+pub use crate::fit::{Size, fitted};
 
 /// It is there for the programs of this user in this session.
 pub const PLACE: &str = if cfg!(test) { "Local\\RustyObs-Camera-Test" } else { "Local\\RustyObs-Camera" };
@@ -53,15 +53,6 @@ pub fn fits((w, h): Size) -> bool {
 
 fn bytes((w, h): Size) -> usize {
     w as usize * h as usize * 3 / 2
-}
-
-/// The largest size of this shape that a picture can have.
-pub fn fitted((w, h): Size) -> Size {
-    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    let scale = (1920.0 / w.max(h)).min((1920.0 * 1080.0 / (w * h)).sqrt()).min(1.0);
-    // A hair more: 1080 rows could be 1079.99.
-    let even = |side: f64| ((side * scale + 0.01) as u32 / 2 * 2).clamp(16, 1920);
-    (even(w), even(h))
 }
 
 struct Memory {

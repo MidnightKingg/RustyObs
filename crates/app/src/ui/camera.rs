@@ -15,12 +15,25 @@ impl Desk {
     }
 
     pub(super) fn start_camera(&mut self) {
+        if self.camera_comes.is_some() {
+            return;
+        }
+        self.camera_comes = (self.prepare_camera)();
+        if self.camera_comes.is_some() {
+            self.said = "Your system asks you for the virtual camera".into();
+        } else {
+            self.turn_camera_on(false);
+        }
+    }
+
+    /// `added`: the system has it only since now.
+    fn turn_camera_on(&mut self, added: bool) {
         let made = (self.open_camera)(&self.studio.gpu);
         match made {
             Ok((camera, new)) => {
+                self.said = if camera.name() == camera::NAME { "The virtual camera is on".into() } else { format!("The virtual camera is on, as \"{}\"", camera.name()) };
                 *self.studio.shared.camera.lock().unwrap() = Some((self.prefs.camera, camera));
-                self.said = "The virtual camera is on".into();
-                if new {
+                if new || added {
                     self.notice(format!("Other programs can now choose \"{}\" as their camera. One that is open already has to be restarted first.", camera::NAME));
                 }
             }
@@ -42,6 +55,18 @@ impl Desk {
     }
 
     pub(super) fn follow_camera(&mut self) {
+        if let Some(done) = self.camera_comes.take_if(|job| job.is_finished()) {
+            match done.join() {
+                Ok(Ok(())) => self.turn_camera_on(true),
+                Ok(Err(why)) => self.notice(why),
+                Err(_) => {}
+            }
+        }
+        let trouble = self.studio.shared.camera.lock().unwrap().as_ref().and_then(|(_, camera)| camera.trouble());
+        if let Some(why) = trouble {
+            self.stop_camera();
+            self.notice(why);
+        }
         if !self.prefs.camera.is_in(&self.project) {
             self.camera_lost();
         }
@@ -59,7 +84,8 @@ impl Desk {
         let scenes: Vec<(Shows, &str)> = project.scenes.iter().map(|s| (Shows::Scene(s.id), s.name.as_str())).collect();
         let sources: Vec<(Shows, &str)> = project.inputs.iter().map(|i| (Shows::Source(i.id), i.name.as_str())).filter(|(shows, _)| shows.is_in(project)).collect();
         let mut shows = self.prefs.camera;
-        let (on, mut remove) = (self.studio.shared.camera.lock().unwrap().is_some(), false);
+        let called = self.studio.shared.camera.lock().unwrap().as_ref().map(|(_, camera)| camera.name().to_owned());
+        let (on, mut remove) = (called.is_some(), false);
         let escape = modal(ui, "Virtual Camera", 440.0, |ui| {
             let kinds = [("Program", Some(Shows::Program)), ("Preview", Some(Shows::Preview)), ("Scene", scenes.first().map(|s| s.0)), ("Source", sources.first().map(|s| s.0))];
             let of = |shows: Shows| kinds.iter().find(|k| k.1.is_some_and(|k| std::mem::discriminant(&k) == std::mem::discriminant(&shows))).map_or("", |k| k.0);
@@ -91,7 +117,7 @@ impl Desk {
                 });
             }
             ui.add_space(4.0);
-            ui.label(quiet(format!("Programs for video calls find it as \"{}\". Its picture stays on this computer: only programs that you run can read it, and only while it is on.", camera::NAME)));
+            ui.label(quiet(format!("Programs for video calls find it as \"{}\". Its picture stays on this computer: only programs that you run can read it, and only while it is on.", called.as_deref().unwrap_or(camera::NAME))));
             if !on && camera::installed() {
                 ui.add_space(4.0);
                 remove = ui.button("Remove the Camera from Windows").clicked();
@@ -111,3 +137,6 @@ impl Desk {
 
 /// How the camera is turned on. Tests have a way of their own, which leaves Windows as it is.
 pub(super) type OpenCamera = fn(&rusty_win::gpu::Gpu) -> Result<(Camera, bool), String>;
+
+/// What the system has to do before that, for as long as it does it.
+pub(super) type Coming = std::thread::JoinHandle<Result<(), String>>;

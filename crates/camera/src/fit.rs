@@ -1,6 +1,15 @@
 //! Makes a picture as large as a program wants it, and lays it out as that program reads it.
 
-use crate::memory::Size;
+pub type Size = (u32, u32);
+
+/// The largest size of this shape that a picture can have.
+pub fn fitted((w, h): Size) -> Size {
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let scale = (1920.0 / w.max(h)).min((1920.0 * 1080.0 / (w * h)).sqrt()).min(1.0);
+    // A hair more: 1080 rows could be 1079.99.
+    let even = |side: f64| ((side * scale + 0.01) as u32 / 2 * 2).clamp(16, 1920);
+    (even(w), even(h))
+}
 
 /// How the bytes of a picture lie. All have the brightness of each pixel, and a colour for several.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,8 +128,15 @@ pub fn fit(from: &[u8], size: Size, to: Size) -> Vec<u8> {
 /// Programs take a picture for BT.709, as RustyObs makes it, only if it is Full HD. All others are BT.601 to them:
 /// this turns the first into the second, which has other shares of red, green and blue.
 pub fn recolor(size: Size, picture: &mut [u8]) {
+    if size != (1920, 1080) {
+        to_601(size, picture);
+    }
+}
+
+/// The same whatever its size.
+pub fn to_601(size: Size, picture: &mut [u8]) {
     let wide = size.0 as usize;
-    if size == (1920, 1080) || picture.len() != Layout::Nv12.bytes(size) || wide == 0 {
+    if picture.len() != Layout::Nv12.bytes(size) || wide == 0 {
         return;
     }
     let (light, colors) = picture.split_at_mut(wide * size.1 as usize);

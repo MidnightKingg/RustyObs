@@ -150,7 +150,7 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
 - Your scenes, with the names of the windows and files in them, are kept as plain text in
   `%APPDATA%\RustyObs`.
 - On Linux the key that all this is encrypted with is in your desktop's keyring, and the files are in `~/.config/RustyObs`,
-  which only you can open. Without a keyring no stream key and no log-in is kept.
+  which only you can open. Without a keyring no stream key and no log-in is kept, and web pages forget theirs too.
 
 Encryption protects your keys on a stolen disk or in a backup. It does not protect them from a program that
 already runs as you on your computer: nothing that a program keeps can.
@@ -166,9 +166,8 @@ along, and give both a folder of their own, not the one for downloads: Windows a
 
 ### On Linux
 
-It records and streams displays, windows, sound, pictures, texts and videos with the same window, encoders and platforms as on
-Windows. **It has no web pages, webcams or virtual camera yet**, and it was only tried in a container with Ubuntu 24.04, not on
-a real desktop. So please [tell how it does on yours](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
+It does nearly all that it does on Windows, with the same window; what it cannot do yet is below. It was only tried in a
+container and a virtual computer with Ubuntu 24.04, **not on a real desktop** and not with a real webcam. So please [tell how it does on yours](https://github.com/MidnightKingg/RustyObs/issues/new/choose).
 
 1. Install [Rust](https://rustup.rs), and what the build needs. On Debian 13, Ubuntu 24.04 and their relatives:
 
@@ -183,6 +182,11 @@ You need:
 - FFmpeg with its `ffprobe`: here it encodes everything and reads the videos. With an NVIDIA card it uses NVENC. For AMD and Intel
   it uses VA-API, which nobody has tried yet. Otherwise the processor encodes. Fedora's own FFmpeg comes without H.264:
   take the one of RPM Fusion.
+- For web pages, WebKitGTK 4.1 (2.42 or newer). The package brings it along. Scripts of a page run locked up in a sandbox if
+  your system has `bubblewrap` and lets it: Ubuntu does if you install the package, not if you unpack the archive.
+- For the virtual camera, `v4l2loopback`: `sudo apt install v4l2loopback-dkms`. The first time after each start of the computer,
+  your system asks for your password, because it is a part of Linux itself.
+- Webcams that Linux knows by itself (V4L2), which nearly all with a USB plug are. Those that only give H.264 are not used yet.
 - On Wayland, your desktop asks you what RustyObs may show: Choose Again, in the properties of the source, asks once more. It
   needs XWayland, and hotkeys only work while a window that runs through it has the keyboard.
 
@@ -202,6 +206,6 @@ warranty.
 It is built with the work of others, all listed with their licences in
 [THIRD-PARTY.txt](THIRD-PARTY.txt); among them [egui](https://github.com/emilk/egui) for the
 window, [windows-rs](https://github.com/microsoft/windows-rs), [wgpu](https://github.com/gfx-rs/wgpu) for Linux, [webview2-com](https://github.com/wravery/webview2-rs) for web
-pages and [nnnoiseless](https://github.com/jneem/nnnoiseless) for noise suppression (BSD 3-Clause). The typeface
+pages on Windows and [nnnoiseless](https://github.com/jneem/nnnoiseless) for noise suppression (BSD 3-Clause). The typeface
 [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby, under the [SIL Open Font License](assets/fonts/OFL.txt), stands in
 where Windows' own is missing.

@@ -27,7 +27,7 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 |---|---|---|
 | `crates/core` | The project (inputs, scenes, layers, undo), geometry, mixing and sound filters, the lists of codecs, MP4, MKV, FLV, RTMP, reading of OBS files, the remote protocol | no |
 | `crates/win` | All that is done with a system: drawing, capture, webcams, videos, web pages, text and pictures, sound devices, encoders, FFmpeg, sealed secrets | yes, and Linux |
-| `crates/camera` | The virtual camera: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes |
+| `crates/camera` | The virtual camera of Windows: a DirectShow filter that other programs load, and the memory it shares with RustyObs | yes, but for how a picture fits into it |
 | `crates/look` | How RustyObs looks: colours, letters, icons, a few controls, and the windows they are drawn in | hardly |
 | `crates/app` | The studio that ties them together, the platforms, and the window | hardly |
 | `crates/setup` | Installs RustyObs for one user and removes it again. `build.bat` puts the program and the camera behind it in one file; without them it is the uninstaller | yes |
@@ -35,6 +35,10 @@ OBS Studio (scenes, sources, a mixer, outputs, docks) and shares no code with it
 `crates/win` is made once for each system, behind the same functions, so that `crates/app` is one for all. Files that lie in
 `src` are for all systems or for Windows, those in `src/unix` for the others, and those in `src/linux` for Linux: `lib.rs` says
 which of them stands for which part.
+
+On Linux, web pages are shown by a process of their own, which is the same program started with `--pages`: WebKitGTK wants to
+rule a thread and a display, and a page that brings it down must not take a recording along. It paints into memory that both
+share. Log-ins of pages reach the disk only sealed, by RustyObs and not by the engine.
 
 `core` has no Windows in it, so everything that can go wrong in arithmetic or in a file format is tested
 without a graphics card or a sound device.

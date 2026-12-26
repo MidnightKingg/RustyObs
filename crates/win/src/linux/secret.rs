@@ -61,6 +61,17 @@ pub fn open(sealed: &str) -> Option<String> {
     Some(text)
 }
 
+/// As `seal`, for what is too long to be looked for in every text of a log. It never asks the user for anything, and so only
+/// does it with a key that is known already. Whoever has opened something that was sealed knows it.
+pub(crate) fn seal_long(text: &str) -> Option<String> {
+    let known = *KEY.lock().unwrap();
+    seal_with(&known.flatten()?, text)
+}
+
+pub(crate) fn open_long(sealed: &str) -> Option<String> {
+    if sealed.is_empty() { None } else { open_with(&key(false)?, sealed) }
+}
+
 /// Whether the keyring did not give the key when it was asked: what is sealed may be good and only cannot be read now.
 pub fn locked() -> bool {
     matches!(*KEY.lock().unwrap(), Some(None))

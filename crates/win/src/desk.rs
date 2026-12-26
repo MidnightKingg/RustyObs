@@ -11,6 +11,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_CAPTION, WS_EX_TOOLWINDOW,
@@ -144,6 +145,11 @@ pub fn in_front() -> Option<String> {
 pub fn front_window() -> Option<isize> {
     let front = window(unsafe { GetForegroundWindow() })?;
     (!front.program.eq_ignore_ascii_case("explorer.exe")).then_some(front.handle)
+}
+
+/// Gives a window of ours the keyboard back, which a page in it had.
+pub fn take_keyboard(window: isize) {
+    _ = unsafe { SetFocus(Some(HWND(window as _))) };
 }
 
 /// The window that the user works with, if that is a game which fills its display.
@@ -354,6 +360,21 @@ pub fn bring_up(title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only this thread's idea of who has it: the windows are hidden, and the user's keyboard stays where it is.
+    #[test]
+    fn a_window_takes_the_keyboard_back_from_what_is_in_it() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_POPUP};
+        let new = |style, more: WINDOW_EX_STYLE, parent| unsafe { CreateWindowExW(more, w!("STATIC"), None, style, 0, 0, 1, 1, parent, None, None, None) }.unwrap();
+        let main = new(WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, None);
+        let page = new(WS_CHILD, WINDOW_EX_STYLE::default(), Some(main));
+        unsafe { SetFocus(Some(page)) }.unwrap_or_default();
+        assert_eq!(unsafe { GetFocus() }, page);
+        take_keyboard(main.0 as isize);
+        assert_eq!(unsafe { GetFocus() }, main);
+        unsafe { DestroyWindow(main) }.unwrap();
+    }
 
     #[test]
     fn a_window_is_found_again_by_title_and_then_by_program() {

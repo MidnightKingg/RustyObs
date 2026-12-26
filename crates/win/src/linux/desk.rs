@@ -10,7 +10,7 @@ use rusty_core::project::Size;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
-use x11rb::protocol::xproto::{Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, Window as Id};
+use x11rb::protocol::xproto::{Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, Window as Id};
 use x11rb::rust_connection::RustConnection;
 
 x11rb::atom_manager! {
@@ -183,6 +183,14 @@ pub fn in_front() -> Option<String> {
 /// The window that the user works with, unless it is one of RustyObs or of the desktop itself.
 pub fn front_window() -> Option<isize> {
     x()?.window(x()?.front()?).map(|w| w.handle)
+}
+
+/// Gives a window of ours the keyboard back, which a page in it had.
+pub fn take_keyboard(window: isize) {
+    if let (Some(x), Ok(window)) = (x(), u32::try_from(window)) {
+        _ = x.to.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME);
+        _ = x.to.flush();
+    }
 }
 
 /// The window that the user works with, if that is a game which fills its display.

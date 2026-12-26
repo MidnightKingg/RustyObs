@@ -8,9 +8,10 @@
 - Log Files and Crash Reports, in the menu Help: what RustyObs did, and what happened if it crashed. They stay on your
   computer until you show them to somebody, and stream keys, log-ins and the addresses of web pages are not in them.
 - What's New, in the menu Help: this list.
-- A first version for Linux, to build yourself: displays, windows, sound, recording and streaming. Web pages, webcams and the
-  virtual camera are not in it yet.
+- A first version for Linux, to build yourself. It has nearly all that the one for Windows has, but was not yet tried on a real
+  desktop.
 - Fixed: in the properties of a source, the field you typed in could lose the keyboard when a message above it came or went.
+- Fixed: after a click into a page in a dock, the keyboard stayed there when you clicked somewhere else in RustyObs.
 - Fixed: a recording with an encoder of FFmpeg could lose the first pictures.
 - Fixed: an FFmpeg that no longer answers is stopped after 30 seconds. Before, a recording with it never came to its end.
 

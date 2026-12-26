@@ -2,7 +2,8 @@
 # tools/world.sh <command…>: runs it with a display, a session, a sound server and a keyring of their own. The tests
 # need these, and must not touch yours. It wants xvfb, openbox, dbus, pipewire-pulse, wireplumber, pulseaudio-utils
 # and gnome-keyring.
-export DISPLAY=:77 XDG_RUNTIME_DIR=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) XDG_STATE_HOME=$(mktemp -d)
+# The first folder is not in /tmp: the pages of the tests are there, and what is beside a page can only be read by the engine.
+export DISPLAY=:77 XDG_RUNTIME_DIR=$(mktemp -d -p ~) XDG_DATA_HOME=$(mktemp -d) XDG_STATE_HOME=$(mktemp -d)
 unset WAYLAND_DISPLAY
 trap 'rm -rf "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_STATE_HOME"' EXIT
 dbus-run-session -- bash -c '

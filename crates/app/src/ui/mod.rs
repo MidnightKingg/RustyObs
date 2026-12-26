@@ -138,7 +138,7 @@ pub struct Desk {
     chat: Room,
     /// What is written for the chat, and not sent yet.
     writing: String,
-    window: isize,
+    pub window: isize,
     chosen: Option<Id>,
     /// Others that are chosen with it.
     also: Vec<Id>,
@@ -177,6 +177,8 @@ pub struct Desk {
     /// Asks which keys are pressed, when hotkeys are chosen.
     any_key: fn() -> Option<Combo>,
     open_camera: camera::OpenCamera,
+    prepare_camera: fn() -> Option<camera::Coming>,
+    camera_comes: Option<camera::Coming>,
     /// The newest version, while it is looked for without being asked.
     newer: Option<updates::Found>,
     /// Whether the setup can replace this program, and how it is started. Tests start none.
@@ -275,6 +277,8 @@ impl Desk {
             holding: Vec::new(),
             any_key: keys::any,
             open_camera: rusty_win::camera::Camera::start,
+            prepare_camera: rusty_win::camera::prepare,
+            camera_comes: None,
             newer: None,
             installed: crate::update::installed,
             start_update: crate::update::begin,

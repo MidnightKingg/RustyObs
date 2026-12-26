@@ -340,6 +340,8 @@ impl ApplicationHandler<Event> for App {
             }
             WindowEvent::Resized(_) => open.look(),
             WindowEvent::Focused(focused) => open.desk.in_front = focused,
+            // A page in a dock had it: neither system gives it back to a window that is in front already.
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if !open.desk.in_front => desk::take_keyboard(open.desk.window),
             WindowEvent::DroppedFile(file) => open.desk.dropped(file),
             WindowEvent::ModifiersChanged(held) => open.ctrl = held.state().control_key(),
             WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, physical_key: PhysicalKey::Code(KeyCode::KeyV), repeat: false, .. }, .. } => open.desk.pasting |= open.ctrl,
@@ -349,6 +351,11 @@ impl ApplicationHandler<Event> for App {
 }
 
 fn main() {
+    // The engine of web pages is this program once more.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--pages") {
+        return rusty_win::page::help();
+    }
     let mut home = DefaultHasher::new();
     settings::home().hash(&mut home);
     let name = format!("RustyObs-{:x}", home.finish());

@@ -61,8 +61,11 @@ jobs:
       - name: Install it, start it, and remove it again
         run: |
           sudo apt-get install -y ./target/release/RustyObs-*.deb
+          test -e /etc/apparmor.d/rustyobs
           timeout 60 tools/world.sh sh -c 'rustyobs & xdotool search --sync --onlyvisible --class rustyobs && kill $! && wait $!'
           sudo apt-get remove -y rustyobs
+      # The package brought the engine of web pages along.
+      - run: tools/world.sh cargo test --locked -p rusty-win -- --ignored --exact page::tests::nothing_is_seen_before_the_page_is
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux

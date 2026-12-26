@@ -742,7 +742,8 @@ impl Desk {
             Act::StartStream => self.broadcast.is_some(),
             Act::StartRecording => self.recording.is_some(),
             Act::StartReplay => self.replay.is_some(),
-            Act::StartCamera => self.camera_on(),
+            // The user may still be asked for a password.
+            Act::StartCamera => self.camera_on() || self.camera_comes.is_some(),
             _ => true,
         };
         done.then_some(()).ok_or_else(|| wrong(code::FAILED, "This cannot be started now. The window of RustyObs says why."))

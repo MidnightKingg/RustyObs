@@ -103,7 +103,9 @@ built once more for each of the others, behind the same functions, so that `crat
 
 - [x] `crates/core` builds for macOS
 - [x] Linux: the window, scenes and pictures; displays and windows; sound; videos; recording and streaming; keys; a package
-- [ ] Linux: web pages, webcams, the virtual camera, hotkeys on Wayland while another window is used
+- [x] Linux: web pages, webcams, the virtual camera
+- [ ] Linux: hotkeys on Wayland while another window is used, webcams that only PipeWire knows or that only give H.264, a try on
+      real desktops
 - [ ] macOS: the same
 - [ ] The tests run on all three for every change
 

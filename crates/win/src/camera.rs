@@ -63,6 +63,11 @@ pub fn installed() -> bool {
     library().is_some_and(|file| is_told(CLASSES, &file))
 }
 
+/// What has to be done before the camera can start, and takes a while: nothing, on Windows.
+pub fn prepare() -> Option<JoinHandle<std::result::Result<(), String>>> {
+    None
+}
+
 /// Takes the camera out of Windows again.
 pub fn remove() -> Result<()> {
     forget(CLASSES)
@@ -114,6 +119,16 @@ impl Camera {
             }
         });
         Ok(Self { pictures: Some(pictures), worker: Some(worker) })
+    }
+
+    /// What other programs call it.
+    pub fn name(&self) -> &str {
+        NAME
+    }
+
+    /// Why it shows nothing any more: it is only memory, which cannot fail.
+    pub fn trouble(&self) -> Option<String> {
+        None
     }
 
     /// Hands on a picture of this size, unless there are still others to do.

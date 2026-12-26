@@ -28,6 +28,7 @@ pub struct Site {
 
 /// Who needs a page.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(unix, derive(serde::Serialize, serde::Deserialize))]
 pub struct Seen {
     /// A scene that is shown has it.
     pub shown: bool,
@@ -39,6 +40,7 @@ pub struct Seen {
 
 /// Where in the main window a page is, in pixels.
 #[derive(Clone, PartialEq, Debug, Default)]
+#[cfg_attr(unix, derive(serde::Serialize, serde::Deserialize))]
 pub struct Place {
     /// Left, top, width and height.
     pub at: [i32; 4],
@@ -48,6 +50,7 @@ pub struct Place {
 
 /// What a user does to a page that is only a picture.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(unix, derive(serde::Serialize, serde::Deserialize))]
 pub enum Touch {
     Move(f32, f32),
     /// Where, which button (0 left, 1 middle, 2 right), and how often in a row.
@@ -57,7 +60,15 @@ pub enum Touch {
     Wheel(f32, f32, f32, f32),
     Write(String),
     /// What pages call the key, the number that Windows gives it, and whether Shift, Ctrl and Alt are held with it.
-    Key { name: &'static str, key: u16, down: bool, shift: bool, ctrl: bool, alt: bool },
+    Key {
+        #[cfg_attr(unix, serde(skip))]
+        name: &'static str,
+        key: u16,
+        down: bool,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    },
 }
 
 /// Whether others in between can read what is sent to this address and comes from there.
@@ -68,9 +79,33 @@ pub fn is_open_to_others(address: &str) -> bool {
     scheme.eq_ignore_ascii_case("http") && !(name.eq_ignore_ascii_case("localhost") || name.starts_with("127.") || name == "::1")
 }
 
+/// A text as JavaScript and JSON have it.
+pub(crate) fn quoted(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            // Also the two that end a line in older engines.
+            c if c < ' ' || matches!(c, '\u{2028}' | '\u{2029}') => out += &format!("\\u{:04x}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+/// Puts this style over the page's own; not over those of its frames.
+pub(crate) fn dressed(css: &str) -> String {
+    format!("if (window === top) {{ const sheet = new CSSStyleSheet(); sheet.replaceSync({}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }}", quoted(css))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_style_stays_a_text() {
+        assert_eq!(quoted("a\"b\\c\n\u{2028}é"), "\"a\\\"b\\\\c\\u000a\\u2028é\"");
+    }
 
     #[test]
     fn it_is_known_what_others_can_read() {
