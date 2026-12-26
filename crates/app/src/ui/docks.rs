@@ -143,6 +143,13 @@ impl Layout {
         self
     }
 
+    /// Adds a page of the user's, whose dock is not shown yet.
+    pub fn add_page(&mut self, name: &str, sealed: String) {
+        let id = self.pages.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        self.pages.push(Web { id, name: if name.is_empty() { "Browser".into() } else { name.into() }, sealed });
+        self.places.push(Place { shown: false, ..Dock::Page(id).usual() });
+    }
+
     /// Every dock there is, shown or not.
     pub fn all(&self) -> Vec<Dock> {
         Dock::ALL.into_iter().chain(self.pages.iter().map(|p| Dock::Page(p.id))).collect()

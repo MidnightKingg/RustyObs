@@ -364,9 +364,10 @@ impl Project {
         }
     }
 
-    pub fn add_quick(&mut self, timed: Timed, black: bool) {
+    pub fn add_quick(&mut self, timed: Timed, black: bool) -> Id {
         let id = self.next();
         self.quick.push(Quick { id, timed, black });
+        id
     }
 
     /// Adds a transition and chooses it.

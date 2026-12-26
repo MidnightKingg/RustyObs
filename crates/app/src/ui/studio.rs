@@ -194,7 +194,7 @@ impl Desk {
                     new = self.project.transitions.iter().find(|t| t.way == Way::Fade).map(|t| (t.id, true));
                 }
                 if let Some((transition, black)) = new {
-                    self.project.add_quick(Timed { transition, millis: 300 }, black);
+                    _ = self.project.add_quick(Timed { transition, millis: 300 }, black);
                 }
             });
         });

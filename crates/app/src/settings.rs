@@ -523,7 +523,7 @@ impl Default for Prefs {
 
 impl Prefs {
     /// Makes what was edited by hand right.
-    fn mended(mut self) -> Self {
+    pub fn mended(mut self) -> Self {
         self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
         self.zoom = self.zoom.clamp(75, 200);
         self.layout = self.layout.mended();
@@ -564,7 +564,7 @@ impl Default for Settings {
 
 impl Settings {
     /// Makes what was edited by hand right.
-    fn mended(mut self) -> Self {
+    pub fn mended(mut self) -> Self {
         self.fps = self.fps.clamp(10, 240);
         self.quality = self.quality.clamp(20, 95);
         mend_height(&mut self.height);

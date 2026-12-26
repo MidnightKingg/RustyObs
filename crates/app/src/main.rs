@@ -8,6 +8,7 @@ mod film;
 mod library;
 mod look;
 mod mixer;
+mod obs;
 mod record;
 mod reel;
 mod settings;

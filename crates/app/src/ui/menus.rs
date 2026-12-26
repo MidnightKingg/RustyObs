@@ -91,6 +91,9 @@ impl Desk {
         if ui.button("Settings").clicked() {
             self.open_settings();
         }
+        if ui.add_enabled(!self.busy(), Button::new("Import from OBS…")).on_disabled_hover_text("Not while something is streamed or recorded.").clicked() {
+            self.look_for_obs(self.obs.clone());
+        }
         ui.checkbox(&mut self.prefs.on_top, "Always On Top");
         ui.separator();
         if ui.button("Exit").clicked() {
@@ -205,8 +208,8 @@ impl Desk {
             if ui.button("Import…").clicked() {
                 self.ask(Purpose::Import(shelf));
             }
-            if shelf == Shelf::Scenes {
-                self.obs_menu(ui);
+            if ui.button("Import from OBS…").clicked() {
+                self.look_for_obs(self.obs.clone());
             }
             if ui.button("Export…").clicked() {
                 self.ask(Purpose::Export(shelf));
@@ -240,10 +243,16 @@ impl Desk {
         } = name;
     }
 
-    /// Uses another one, which is saved already.
-    pub(super) fn switch(&mut self, shelf: Shelf, name: String) {
+    /// Writes what is used now, even if nothing in it was ever changed: without a file it would be gone.
+    fn keep_present(&mut self) {
+        self.saver.save(&self.prefs, &self.project, &self.settings);
         self.save();
         self.saver.wait();
+    }
+
+    /// Uses another one, which is saved already.
+    pub(super) fn switch(&mut self, shelf: Shelf, name: String) {
+        self.keep_present();
         let (home, mut trouble) = (self.saver.home().to_owned(), Vec::new());
         let read = match shelf {
             Shelf::Scenes => load_scenes(&home, &name, &mut trouble).map(|project| self.show_scenes(project)),
@@ -277,8 +286,7 @@ impl Desk {
         if act != Act::Remove && !mine && (file(&name).exists() || library::same(&name, &current)) {
             return Err(format!("There is a {} with this name already.", shelf.one().to_lowercase()));
         }
-        self.save();
-        self.saver.wait();
+        self.keep_present();
         let (old, new) = (shelf.file(self.saver.home(), &current), shelf.file(self.saver.home(), &name));
         match act {
             Act::New => {

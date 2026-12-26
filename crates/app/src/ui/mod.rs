@@ -74,6 +74,8 @@ enum Purpose {
     Ffmpeg,
     Import(Shelf),
     Export(Shelf),
+    /// The settings of an OBS.
+    Obs,
 }
 
 /// A name that is being typed.
@@ -203,7 +205,7 @@ impl Desk {
             changed: None,
             history: History::default(),
             saver: Saver::new(home),
-            obs: import::of_obs(),
+            obs: crate::obs::installed(),
             window,
             chosen: None,
             also: Vec::new(),
@@ -584,7 +586,7 @@ impl Desk {
     fn ask(&mut self, purpose: Purpose) {
         const JSON: (&str, &str) = ("RustyObs", "*.json");
         let what = match &purpose {
-            Purpose::Folder | Purpose::FolderOf(_) => ask::What::Folder,
+            Purpose::Folder | Purpose::FolderOf(_) | Purpose::Obs => ask::What::Folder,
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
@@ -632,6 +634,7 @@ impl Desk {
             (Some(Purpose::FilterFile(of, id)), Some(path)) => self.set_filter(of, id, |f| f.kind.file_mut().into_iter().for_each(|file| file.clone_from(&path))),
             (Some(Purpose::Import(shelf)), Some(path)) => self.import(shelf, &path),
             (Some(Purpose::Export(shelf)), Some(path)) => self.export(shelf, &path),
+            (Some(Purpose::Obs), Some(path)) => self.look_for_obs(path),
             _ => {}
         }
     }

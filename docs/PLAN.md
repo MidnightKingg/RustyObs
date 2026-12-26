@@ -60,6 +60,9 @@ icons are RustyObs' own.
 
 ## 7. Platforms
 
+- [x] Import of a whole OBS, the installed one or one in any folder: profiles with stream keys (encrypted at once),
+  scene collections, hotkeys, browser docks and the settings of the program. Each part can be left out, and what is
+  different here is listed
 - [ ] Log in to Twitch, YouTube and Kick instead of entering a key; the best server is found by itself
 - [ ] One chat for all platforms with the mark of each, and a choice of where to write
 - [ ] One list of follows, subscriptions, gifts and raids

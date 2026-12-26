@@ -13,7 +13,7 @@ use super::dialogs::Sure;
 use super::settings::Page;
 use super::*;
 use crate::reel::Phase;
-use crate::settings::{Destination, Platform, Way, When};
+use crate::settings::{Decay, Destination, Platform, Way, When};
 use crate::window::Textures;
 
 thread_local! {
@@ -1899,6 +1899,84 @@ fn a_page_is_on_air_and_can_be_used() {
     s.sees_at(960, 540, [200, 0, 0]);
 }
 
+fn write_files(folder: &std::path::Path, files: &[(&str, &str)]) {
+    for (file, text) in files {
+        let file = folder.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+}
+
+#[test]
+fn a_whole_obs_comes_in() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let scenes = |name: &str| serde_json::json!({ "name": name, "sources": [{ "id": "scene", "name": format!("In {name}"), "settings": {}, "hotkeys": { "OBSBasic.SelectScene": [{ "key": "OBS_KEY_F7" }] } }] }).to_string();
+    let service = serde_json::json!({ "type": "rtmp_common", "settings": { "service": "Twitch", "server": "auto", "key": "live_secret" } }).to_string();
+    write_files(&s.desk.obs.clone(), &[
+        ("user.ini", "[Basic]\nProfile=Fast\nProfileDir=Fast\nSceneCollection=Show\nSceneCollectionFile=Show\n[BasicWindow]\nAlwaysOnTop=true\nCenterSnapping=false\n"),
+        ("basic/profiles/Fast/basic.ini", "[General]\nName=Fast\n[Video]\nBaseCX=1280\nBaseCY=720\nFPSCommon=30\n[SimpleOutput]\nVBitrate=7500\nRecQuality=HQ\n[Audio]\nMeterDecayRate=11.76\n"),
+        ("basic/profiles/Fast/service.json", &service),
+        ("basic/profiles/Old/basic.ini", "[General]\nName=Old\n"),
+        ("basic/scenes/Another.json", &scenes("Another")),
+        ("basic/scenes/Show.json", &scenes("Show")),
+    ]);
+    // Pictures of it, for whoever wants to look.
+    let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
+    s.click("File");
+    s.click("Import from OBS…");
+    s.wait(20);
+    s.frame(shots.as_ref().map(|to| to.join("obs-choose.ppm")).as_deref());
+    assert!(s.find("Fast (in use)").is_some() && s.find("Show (in use)").is_some());
+    // What is not wanted stays there.
+    s.click("Old");
+    s.click("Import");
+    s.wait(4);
+    let desk = &s.desk;
+    assert_eq!((desk.prefs.profile.as_str(), desk.prefs.collection.as_str(), desk.prefs.on_top, desk.prefs.snap.centre, desk.prefs.decay), ("Fast", "Show", true, false, Decay::Medium));
+    assert_eq!((desk.settings.stream.rate, desk.settings.fps, desk.project.canvas, desk.project.scene().name.as_str(), desk.project.hotkeys.len()), (7500, 30, (1280, 720), "In Show", 1));
+    assert_eq!(rusty_win::secret::open(&desk.settings.destinations[0].sealed).as_deref(), Some("live_secret"));
+    assert_eq!((Shelf::Profiles.names(&s.home, "Fast"), Shelf::Scenes.names(&s.home, "Show")), (vec!["Fast".into(), "Untitled".into()], vec!["Another".into(), "Show".into(), "Untitled".into()]));
+    assert!(s.there.values().any(|(name, _)| name.starts_with("1 profile, 2 scene collections, the settings of the program came along")));
+    s.click("Close");
+    // The key is in no file that can be read.
+    s.desk.saver.wait();
+    let mut folders = vec![s.home.clone()];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| *f != s.desk.obs) {
+            if file.is_dir() {
+                folders.push(file);
+            } else {
+                assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("live_secret"), "{file:?}");
+            }
+        }
+    }
+    // From another folder, without the keys and without the settings of the program. There is a Fast already.
+    let copy = s.home.join("Copy");
+    std::fs::rename(s.desk.obs.join("basic/profiles/Fast"), &copy).unwrap();
+    s.desk.prefs.on_top = false;
+    s.desk.look_for_obs(copy);
+    s.wait(2);
+    s.click("Stream keys");
+    s.click("Import");
+    s.wait(4);
+    assert_eq!((s.desk.prefs.profile.as_str(), s.desk.prefs.on_top, s.desk.settings.destinations[0].sealed.as_str()), ("Fast 2", false, ""));
+    s.wait(20);
+    s.frame(shots.as_ref().map(|to| to.join("obs-told.ppm")).as_deref());
+    assert!(s.there.values().any(|(name, _)| name.contains("the stream key of Twitch did not come along")));
+    s.click("Close");
+    // Where there is none, that is said, and there is nothing to do.
+    s.desk.look_for_obs(s.home.join("scenes").join("none"));
+    s.wait(2);
+    s.wait(20);
+    s.frame(shots.as_ref().map(|to| to.join("obs-none.ppm")).as_deref());
+    assert!(s.there.values().any(|(name, _)| name.starts_with("There are no settings of OBS here")));
+    s.click("Import");
+    assert!(s.desk.dialogs.moving.is_some());
+    s.click("Cancel");
+    s.wait(2);
+    assert!(!s.desk.dialogs.in_front());
+}
+
 #[test]
 fn scenes_of_obs_come_in_beside_those_there_are() {
     let mut s = Stand::new(quiet_project(), folder());
@@ -1913,11 +1991,10 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
             { "id": "image_source", "name": "Gone", "settings": { "file": "C:/none/gone.png" } },
         ],
     });
-    std::fs::create_dir_all(&s.desk.obs).unwrap();
-    std::fs::write(s.desk.obs.join("Show.json"), obs.to_string()).unwrap();
+    write_files(&s.desk.obs, &[("basic/scenes/Show.json", &obs.to_string())]);
     s.click("Scene Collection");
-    s.click("Import from OBS");
-    s.click("Show");
+    s.click("Import from OBS…");
+    s.click("Import");
     s.wait(4);
     // Nothing is replaced by one with the same name.
     assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().name.as_str(), s.desk.project.scenes.len()), ("Untitled 2", "Two", 2));
@@ -1935,7 +2012,7 @@ fn scenes_of_obs_come_in_beside_those_there_are() {
     assert!(s.there.values().any(|(name, _)| name.starts_with("Gone: ") && name.contains("gone.png")));
     s.click("Close");
     s.wait(3);
-    assert!(s.find("Scenes Imported").is_none());
+    assert!(s.desk.dialogs.told.is_none());
     s.click("Scene Collection");
     s.click("Untitled");
     s.wait(3);

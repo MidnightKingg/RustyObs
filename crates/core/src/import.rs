@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use crate::filter::{Kind, Mask};
 use crate::geometry::Rect;
 use crate::group::Group;
+use crate::keys::{Act, Hotkey};
 use crate::lua;
+use crate::obs::{acts, combos};
 use crate::project::{Align, Audio, Crop, Id, Layer, Media, Monitor, Page, Project, Push, Scene, Size, Slides, Source, Text};
 use crate::source::{Frame, Gradient, Letters, Outline, Paint};
 use crate::transition::{Shape, Side, Timed, Way};
@@ -57,7 +59,7 @@ pub struct Imported {
     pub notes: Notes,
 }
 
-fn note(notes: &mut Notes, about: About, what: String) {
+pub fn note(notes: &mut Notes, about: About, what: String) {
     let all = notes.entry(about).or_default();
     if !all.contains(&what) {
         all.push(what);
@@ -85,7 +87,7 @@ pub fn read(file: &Path, bytes: &[u8], canvas: Size, here: &dyn Here) -> Option<
     let canvas = side("x").zip(side("y")).unwrap_or(canvas);
     let mut project = Project::new(canvas);
     project.scenes.clear();
-    let mut this = Import { here, all: &all, project, scenes: HashMap::new(), inputs: HashMap::new(), sizes: HashMap::new(), beside: Vec::new(), notes: Notes::new() };
+    let mut this = Import { here, all: &all, project, scenes: HashMap::new(), inputs: HashMap::new(), sizes: HashMap::new(), items: HashMap::new(), beside: Vec::new(), notes: Notes::new() };
     for name in &scenes {
         let id = this.project.next();
         this.project.scenes.push(Scene::new(id, name.clone()));
@@ -248,6 +250,8 @@ struct Import<'a> {
     inputs: HashMap<&'a str, Option<Id>>,
     /// How large the pictures are, if that is known.
     sizes: HashMap<Id, Size>,
+    /// The layers, by what they are in and the number that OBS has for them there.
+    items: HashMap<(&'a str, i64), Id>,
     /// Which compressor listens to which source: that may come later.
     beside: Vec<(Id, Id, String)>,
     notes: Notes,
@@ -257,8 +261,9 @@ impl<'a> Import<'a> {
     fn scene(&mut self, name: &'a str) {
         let (all, id) = (self.all, self.scenes[name]);
         let obs = &all[name];
-        let layers = self.layers(&obs["settings"]);
+        let layers = self.layers(name, &obs["settings"]);
         self.filters(id, obs);
+        self.hotkeys(id, obs);
         let own = &obs["private_settings"];
         let way = self.project.transitions.iter().find(|t| t.name == word(own, "transition")).map(|t| t.id);
         let Some(scene) = self.project.scenes.iter_mut().find(|s| s.id == id) else { return };
@@ -267,10 +272,14 @@ impl<'a> Import<'a> {
     }
 
     /// What is in a scene or a group.
-    fn layers(&mut self, settings: &'a Value) -> Vec<Layer> {
+    fn layers(&mut self, of: &'a str, settings: &'a Value) -> Vec<Layer> {
         let items = settings["items"].as_array().map_or(&[][..], Vec::as_slice);
         // What is in a group is written down a second time, for versions that had none.
-        items.iter().filter(|item| !yes(item, "group_item_backup", false)).filter_map(|item| self.layer(item)).collect()
+        items.iter().filter(|item| !yes(item, "group_item_backup", false)).filter_map(|item| {
+            let layer = self.layer(item)?;
+            self.items.extend(item["id"].as_i64().map(|n| ((of, n), layer.id)));
+            Some(layer)
+        }).collect()
     }
 
     fn layer(&mut self, item: &'a Value) -> Option<Layer> {
@@ -317,7 +326,7 @@ impl<'a> Import<'a> {
         let (mut source, size) = match word(obs, "id") {
             "scene" => (Source::Scene { scene: *self.scenes.get(name)? }, Some(self.project.canvas)),
             "group" => {
-                let layers = self.layers(settings);
+                let layers = self.layers(name, settings);
                 let far = |side: fn(&Rect) -> f32| layers.iter().map(|l| side(&l.place)).fold(1.0, f32::max) as u32;
                 let size = (whole(settings, "cx", 0), whole(settings, "cy", 0));
                 let size = if size.0 > 0 && size.1 > 0 { size } else { (far(|r| r.x + r.w), far(|r| r.y + r.h)) };
@@ -345,7 +354,34 @@ impl<'a> Import<'a> {
             hush: push("push-to-mute"),
         };
         self.filters(id, obs);
+        // Those of a scene are not for one of the places where it is shown.
+        if obs["id"] != "scene" {
+            self.hotkeys(id, obs);
+        }
         Some(id)
+    }
+
+    /// The hotkeys of a scene or a source, and of what is in it.
+    fn hotkeys(&mut self, id: Id, obs: &'a Value) {
+        let owner = word(obs, "name");
+        for (name, bindings) in obs["hotkeys"].as_object().into_iter().flatten() {
+            let layer = |begin: &str| self.items.get(&(owner, name.strip_prefix(begin)?.parse().ok()?)).copied();
+            let acts = match (layer("libobs.show_scene_item."), layer("libobs.hide_scene_item.")) {
+                (Some(layer), _) => vec![Act::Show(layer)],
+                (_, Some(layer)) => vec![Act::Hide(layer)],
+                _ => acts(name, id),
+            };
+            self.press(&format!("{owner}, {name}"), bindings, &acts);
+        }
+    }
+
+    fn press(&mut self, what: &str, bindings: &Value, acts: &[Act]) {
+        for combo in combos(bindings) {
+            match combo {
+                Some(combo) if !acts.is_empty() => self.project.hotkeys.extend(acts.iter().map(|act| Hotkey { act: *act, combo })),
+                _ => note(&mut self.notes, About::Unknown, format!("the hotkey of {what}")),
+            }
+        }
     }
 
     /// Everything that is not made of layers.
@@ -426,6 +462,15 @@ impl<'a> Import<'a> {
             "wasapi_process_output_capture" => {
                 let (program, title) = window(of)?;
                 Source::Program { program, title }
+            }
+            // Of a plugin that many have: <https://github.com/bozbez/win-capture-audio>. It has a list of programs.
+            "audio_capture" if whole(of, "mode", 0) == 0 && !yes(of, "exclude", false) => {
+                let mut programs = of["executable_list"].as_array().into_iter().flatten().map(|p| word(p, "value"));
+                let program = programs.next().unwrap_or_default().to_owned();
+                if programs.next().is_some() {
+                    note(&mut self.notes, About::Other, format!("{name}: only {program} is heard, the first of its programs. Add a source for each of the others."));
+                }
+                Source::Program { program, title: String::new() }
             }
             _ => {
                 let what = if id == "game_capture" { "Game Capture of any fullscreen game: use Window Capture" } else { id };
@@ -547,10 +592,13 @@ impl<'a> Import<'a> {
         let timed = |name: &str, millis: u32| known.iter().find(|(n, _)| n == name).map(|(_, id)| Timed { transition: *id, millis });
         let fade = self.project.transitions.iter().find(|t| t.way == Way::Fade).map_or(0, |t| t.id);
         self.project.transition = timed(word(obs, "current_transition"), whole(obs, "transition_duration", 300)).unwrap_or(Timed { transition: fade, millis: 300 });
-        let quick: Vec<(Timed, bool)> = obs["quick_transitions"].as_array().into_iter().flatten().filter_map(|q| Some((timed(word(q, "name"), whole(q, "duration", 300))?, yes(q, "fade_to_black", false)))).collect();
+        let quick: Vec<(Timed, bool, &Value)> = obs["quick_transitions"].as_array().into_iter().flatten().filter_map(|q| Some((timed(word(q, "name"), whole(q, "duration", 300))?, yes(q, "fade_to_black", false), &q["hotkeys"]))).collect();
         if !quick.is_empty() {
             self.project.quick.clear();
-            quick.into_iter().for_each(|(timed, black)| self.project.add_quick(timed, black));
+            for (timed, black, keys) in quick {
+                let id = self.project.add_quick(timed, black);
+                self.press("a quick transition", keys, &[Act::Quick(id)]);
+            }
         }
     }
 
@@ -563,10 +611,6 @@ impl<'a> Import<'a> {
                     *beside = listens;
                 }
             }
-        }
-        let has_keys = |of: &Value| of["hotkeys"].as_object().into_iter().flatten().any(|(_, keys)| keys.as_array().is_some_and(|k| !k.is_empty()));
-        if self.all.values().any(has_keys) {
-            note(&mut self.notes, About::Other, "Hotkeys: set them again in Settings.".into());
         }
     }
 }
@@ -744,6 +788,7 @@ fn fill(value: &mut Value, base: &str) {
 mod tests {
     use super::*;
     use crate::filter::Filter;
+    use crate::keys::{Combo, Held};
 
     struct Fake;
 
@@ -837,24 +882,27 @@ mod tests {
                 { "id": "slide_transition", "name": "Push", "settings": { "direction": "up" } },
                 { "id": "move_transition", "name": "Move", "settings": {} },
             ],
-            "quick_transitions": [{ "name": "Fade", "duration": 500, "fade_to_black": true }, { "name": "Move", "duration": 1 }],
+            "quick_transitions": [{ "name": "Fade", "duration": 500, "fade_to_black": true, "hotkeys": [{ "key": "OBS_KEY_F4" }] }, { "name": "Move", "duration": 1 }],
             "DesktopAudioDevice1": { "id": "wasapi_output_capture", "name": "Desktop Audio", "settings": { "device_id": "default" }, "volume": 0.5, "mixers": 5 },
             "AuxAudioDevice1": { "id": "wasapi_input_capture", "name": "Mic", "settings": { "device_id": "{mic}" }, "muted": true, "sync": 120_000_000, "monitoring_type": 2, "flags": 2, "push-to-talk": true, "push-to-talk-delay": 90,
+                "hotkeys": { "libobs.mute": [{ "key": "OBS_KEY_M", "control": true }], "libobs.unmute": [], "libobs.push-to-talk": [{ "key": "OBS_KEY_MOUSE4" }, { "control": true }], "Plugin.Own": [] },
                 "filters": [{ "id": "compressor_filter", "name": "Duck", "settings": { "ratio": 4.0, "sidechain_source": "Music" } }, { "id": "vst_filter", "name": "Plugin", "settings": {} }] },
-            "groups": [{ "id": "group", "name": "Box", "settings": { "cx": 500, "cy": 300, "items": [{ "name": "Label", "pos": { "x": 10.0, "y": 20.0 }, "align": 5 }] } }],
+            "groups": [{ "id": "group", "name": "Box", "settings": { "cx": 500, "cy": 300, "items": [{ "id": 1, "name": "Label", "pos": { "x": 10.0, "y": 20.0 }, "align": 5 }] },
+                "hotkeys": { "libobs.hide_scene_item.1": [{ "key": "OBS_KEY_F6" }] } }],
             "sources": [
-                { "id": "scene", "name": "Game", "settings": { "items": [
-                    { "name": "Screen", "visible": true, "align": 5 },
+                { "id": "scene", "name": "Game", "hotkeys": { "OBSBasic.SelectScene": [{ "key": "OBS_KEY_NUM1" }], "libobs.show_scene_item.1": [{ "key": "OBS_KEY_F5" }], "libobs.show_scene_item.9": [] }, "settings": { "items": [
+                    { "id": 1, "name": "Screen", "visible": true, "align": 5 },
                     { "name": "Box", "visible": false, "locked": true, "pos": { "x": 100.0, "y": 100.0 }, "scale": { "x": 2.0, "y": 2.0 }, "align": 5 },
                     { "name": "Label", "group_item_backup": true },
                     { "name": "Intro", "align": 5, "scale": { "x": 0.5, "y": 0.5 } },
                     { "name": "Gone" },
                 ] }, "filters": [{ "id": "color_filter", "name": "Grey", "enabled": false, "settings": { "saturation": -1.0, "opacity": 50 } }] },
-                { "id": "scene", "name": "Intro", "settings": { "items": [{ "name": "Alerts" }, { "name": "Music" }, { "name": "Back" }] }, "private_settings": { "transition": "Push", "transition_duration": 450 } },
+                { "id": "scene", "name": "Intro", "settings": { "items": [{ "name": "Alerts" }, { "name": "Music" }, { "name": "Back" }, { "name": "Calls" }] }, "private_settings": { "transition": "Push", "transition_duration": 450 } },
                 { "id": "monitor_capture", "name": "Screen", "settings": { "monitor_id": "second", "capture_cursor": false } },
                 { "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3", "name": "Label", "settings": { "text": "Hi", "font": { "face": "Arial", "size": 40, "flags": 1 }, "color": 4_278_190_335u32, "outline": true, "outline_size": 6, "align": "center" } },
                 { "id": "browser_source", "name": "Alerts", "settings": { "url": "https://alerts.example/secret", "width": 1000, "height": 500, "shutdown": true } },
                 { "id": "ffmpeg_source", "name": "Music", "settings": { "local_file": "C:/none/song.mp3", "looping": true } },
+                { "id": "audio_capture", "name": "Calls", "settings": { "executable_list": [{ "value": "calls.exe" }, { "value": "other.exe" }] } },
                 { "id": "color_source_v3", "name": "Back", "settings": { "color": 2_147_483_648u32 } },
             ],
         }));
@@ -874,6 +922,8 @@ mod tests {
         assert_eq!((page.sealed.as_str(), page.size, page.close, page.fps), ("sealed 29", (1000, 500), true, 60));
         assert_eq!(input("Back").source, Source::Color { rgb: [0; 3], seen: 128.0 / 255.0 });
         assert_eq!(intro.layers[2].place, Rect::new(-1280.0 + 1280.0, 0.0, 2560.0, 1440.0));
+        assert_eq!(input("Calls").source, Source::Program { program: "calls.exe".into(), title: String::new() });
+        assert!(got.notes[&About::Other].iter().any(|n| n.starts_with("Calls: only calls.exe")));
         let mic = input("Mic");
         assert_eq!((mic.global, mic.muted, &mic.source), (true, true, &Source::Microphone { device: Some("{mic}".into()) }));
         assert_eq!(mic.audio, Audio { offset: 120, mono: true, monitor: Monitor::Both, talk: Push { on: true, delay: 90 }, ..Audio::default() });
@@ -883,7 +933,12 @@ mod tests {
         assert_eq!(p.way_to(game.id), (Way::Stinger { file: "C:/none/swoosh.webm".into(), point: 900, dip: false }, 700));
         assert_eq!(p.way_to(intro.id), (Way::Slide { to: Side::Up }, 450));
         assert_eq!(p.quick.iter().map(|q| (q.timed.millis, q.black)).collect::<Vec<_>>(), [(500, true)]);
-        assert_eq!((got.notes[&About::Lost].len(), got.notes[&About::Unknown].len()), (2, 2), "{:?}", got.notes);
+        let hot = |act, key, ctrl| Hotkey { act, combo: Combo { key, held: Held { ctrl, ..Held::default() } } };
+        let mut keys = p.hotkeys.clone();
+        keys.sort_by_key(|h| h.combo.key);
+        assert_eq!(keys, [hot(Act::PushToTalk(mic.id), 5, false), hot(Act::Mute(mic.id), 0x4D, true), hot(Act::Scene(game.id), 0x61, false), hot(Act::Quick(p.quick[0].id), 0x73, false), hot(Act::Show(game.layers[0].id), 0x74, false), hot(Act::Hide(group.layers[0].id), 0x75, false)]);
+        // Of the last one, a hotkey with nothing but Ctrl.
+        assert_eq!((got.notes[&About::Lost].len(), got.notes[&About::Unknown].len()), (2, 3), "{:?}", got.notes);
         assert!(!format!("{:?}", got.notes).contains("alerts.example"));
     }
 

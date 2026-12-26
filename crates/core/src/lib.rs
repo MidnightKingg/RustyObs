@@ -16,6 +16,7 @@ pub mod mix;
 pub mod mkv;
 pub mod mp4;
 pub mod naming;
+pub mod obs;
 pub mod project;
 pub mod rtmp;
 pub mod source;
