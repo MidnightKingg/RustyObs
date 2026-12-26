@@ -60,6 +60,11 @@ impl Gpu {
         &self.0.adapter
     }
 
+    /// What the maker calls this one.
+    pub fn name(&self) -> String {
+        self.0.adapter.get_info().name
+    }
+
     /// Why the device can be used no more, if so: its driver was updated, or it hung.
     pub fn lost(&self) -> Option<Error> {
         self.0.trouble.lock().unwrap().as_ref().map(wrong)

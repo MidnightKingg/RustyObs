@@ -3,6 +3,8 @@
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 
+pub use crate::known::{hide, remember};
+
 /// A sealed secret is of no use to another program that asks Windows to open it without this.
 const SALT: &[u8] = b"RustyObs stream key";
 
@@ -32,6 +34,7 @@ pub const KEEPER: &str = "Windows";
 
 /// `text` sealed, as letters and digits.
 pub fn seal(text: &str) -> Option<String> {
+    remember(text);
     let mut sealed = Made::default();
     unsafe { CryptProtectData(&ours(text.as_bytes()), None, Some(&ours(SALT)), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut sealed.0) }.ok()?;
     let mut letters = String::new();
@@ -51,7 +54,9 @@ pub fn open(sealed: &str) -> Option<String> {
     }
     let mut text = Made::default();
     unsafe { CryptUnprotectData(&ours(&bytes), None, Some(&ours(SALT)), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut text.0) }.ok()?;
-    std::str::from_utf8(text.bytes()).ok().map(str::to_owned)
+    let text = std::str::from_utf8(text.bytes()).ok()?;
+    remember(text);
+    Some(text.to_owned())
 }
 
 #[cfg(test)]

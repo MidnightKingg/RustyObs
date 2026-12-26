@@ -21,6 +21,8 @@ mod cast;
 pub mod clock;
 #[cfg_attr(unix, path = "unix/compose.rs")]
 pub mod compose;
+#[cfg_attr(unix, path = "linux/crash.rs")]
+pub mod crash;
 #[cfg_attr(unix, path = "linux/desk.rs")]
 pub mod desk;
 #[cfg_attr(unix, path = "unix/draw.rs")]
@@ -37,6 +39,7 @@ pub mod install;
 #[cfg_attr(unix, path = "linux/keyboard.rs")]
 mod keyboard;
 pub mod keys;
+mod known;
 #[cfg(windows)]
 mod media;
 #[cfg_attr(unix, path = "unix/net.rs")]

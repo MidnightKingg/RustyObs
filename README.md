@@ -83,6 +83,8 @@ only know Windows' newest camera interface do not see it.
 Turn it on in **Tools, WebSocket Server Settings**, and enter the port and the password in the other program, where it asks
 for those of OBS. Programs that instead need a plugin inside OBS cannot work.
 
+With Live Delay on, the hotkeys `RustyObs.AddStreamDelay` and `RustyObs.BackToLive` add the delay and drop it.
+
 ## What it does
 
 **Several platforms at once**
@@ -106,6 +108,8 @@ for those of OBS. Programs that instead need a plugin inside OBS cannot work.
 - Recording to MKV, MP4, MOV, WebM and others, in 42 codecs from H.264, H.265 and AV1 to ProRes and FFV1. Streams have 9
   codecs of their own. Each is only offered with what it can really do.
 - Six audio tracks, replay buffer, pause, chapters, splitting, stream delay.
+- Live Delay: add a delay while you are live, against stream snipers, and drop it again to talk with your chat. The stream
+  never stops. Turn it on in **Tools, Plugin Manager**.
 - The status bar shows how your connection takes the stream: bars, bitrate, and dropped frames with their share. Hover over
   it to see each platform.
 - A virtual camera for video calls, projectors in windows or on whole displays, a multiview.
@@ -123,6 +127,10 @@ What is planned and what is left out is in [docs/PLAN.md](docs/PLAN.md).
 - Stream keys, log-ins, the addresses of web pages and the control password are encrypted by Windows for your
   user account. A copy of the files is worth nothing on another computer. Stream keys and log-ins are never
   written to a log or handed to FFmpeg.
+- RustyObs writes a log each time it runs, and a report if it crashes, for when you ask somebody for help: **Help, Log
+  Files** and **Crash Reports**. They stay with your scenes, the newest ten of each, and are sent nowhere. In them are
+  your system and graphics card, when streams and recordings began and ended, what went wrong, and the names of
+  your sources and of files that are missing. Look through them before you show them to others.
 - Twitch, YouTube and Kick are only spoken to over encrypted connections, and only if the server proves who it is.
   A server without encryption is refused until you allow it for that one server.
 - RustyObs speaks to the platforms, to the web pages you add, and at its start to GitHub: it asks there which version is the

@@ -1,17 +1,19 @@
-//! The menu Tools: a timer that ends the stream or the recording, and scenes that follow the window in front.
+//! The menu Tools: a timer that ends the stream or the recording, scenes that follow the window in front, and the
+//! plugins.
 
 use std::time::{Duration, Instant};
 
-use egui::{Button, Checkbox, ComboBox, DragValue, ScrollArea, TextEdit, Ui};
+use egui::{Align, Button, Checkbox, ComboBox, CornerRadius, DragValue, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, vec2};
 use rusty_core::keys::Act;
 use rusty_core::project::{Id, Switcher};
 
 use super::dialogs::{answers, modal};
 use super::outputs::time;
 use super::settings::heading;
+use super::sources::field;
 use super::{Desk, look, quiet};
-use crate::look::Icon;
-use crate::settings::Timer;
+use crate::look::{Icon, tone};
+use crate::settings::{LEAST_DELAY, MOST_DELAY, Timer};
 
 /// How often it is looked at which window is in front.
 const PAUSE: Duration = Duration::from_millis(300);
@@ -47,6 +49,9 @@ impl Desk {
         }
         if ui.button("WebSocket Server Settings").clicked() {
             self.open_remote();
+        }
+        if ui.button("Plugin Manager").clicked() {
+            self.dialogs.plugins = Some(self.prefs.live_delay.clone());
         }
     }
 
@@ -171,6 +176,46 @@ impl Desk {
             open = answers(ui, true, &["Close"]).is_none();
         });
         self.dialogs.switcher = open && !escape;
+    }
+
+    pub(super) fn plugins_dialog(&mut self, ui: &mut Ui) {
+        let Some(mut plugin) = self.dialogs.plugins.take() else { return };
+        let mut answer = None;
+        let escape = modal(ui, "Plugin Manager", 640.0, |ui| {
+            let all = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 230.0));
+            ui.allocate_rect(all, Sense::hover());
+            let (pages, page) = (all.with_max_x(all.left() + 150.0), all.with_min_x(all.left() + 160.0));
+            ui.painter().rect_filled(pages, CornerRadius::same(4), tone().sunk);
+            ui.scope_builder(UiBuilder::new().id_salt("pages").max_rect(pages.shrink(4.0)), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (name, here) in [("Browse", false), ("Installed", true), ("Updates", false)] {
+                    let button = Button::selectable(here, name).min_size(vec2(ui.available_width(), 30.0));
+                    ui.add_enabled(here, button).on_disabled_hover_text("Plugins come with RustyObs, and are updated with it.");
+                }
+            });
+            ui.scope_builder(UiBuilder::new().id_salt("page").max_rect(page), |ui| {
+                ui.label(RichText::new("Installed").font(look::strong(14.0)));
+                ui.label(quiet("These come with RustyObs."));
+                ui.add_space(4.0);
+                Frame::NONE.fill(tone().sunk).corner_radius(4).inner_margin(10).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Live Delay").font(look::strong(13.0)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| look::switch(ui, &mut plugin.on, "Use Live Delay"));
+                    });
+                    ui.label(quiet("Add a delay while you are live, and drop it again, without ending the stream. The button is in the dock Controls, and there are hotkeys for it."));
+                    ui.add_enabled_ui(plugin.on, |ui| {
+                        field(ui, "Delay", |ui| ui.add(DragValue::new(&mut plugin.seconds).range(LEAST_DELAY..=MOST_DELAY).speed(0.2).suffix(" s")));
+                    });
+                    ui.label(quiet("When you add it, viewers see that much of the stream again. It is kept in memory for that, and not on the disk."));
+                });
+            });
+            answer = answers(ui, true, &["Save", "Discard"]);
+        });
+        match answer {
+            Some(0) => self.prefs.live_delay = plugin,
+            None if !escape => self.dialogs.plugins = Some(plugin),
+            _ => {}
+        }
     }
 }
 

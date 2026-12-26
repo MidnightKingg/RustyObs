@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{CornerRadius, Popup, Rect, RichText, Sense, Ui, pos2, vec2};
+use rusty_core::keys::Act;
 use rusty_core::project::Size;
 use rusty_win::clock;
 use rusty_win::encode::Backend;
 
 use super::dialogs::Sure;
 use super::docks::{Dock, hint, with_tools};
+use super::logs::how;
 use super::settings::Page;
 use super::{Desk, quiet};
 use crate::accounts::Accounts;
@@ -147,7 +149,7 @@ impl Desk {
             let wide = ui.available_width();
             let live = self.broadcast.is_some();
             // How long viewers still have something to see.
-            let left = self.broadcast.as_ref().and_then(|b| Some(b.delay.saturating_sub(b.leaving?.elapsed())));
+            let left = self.broadcast.as_ref().and_then(|b| Some(b.delay().saturating_sub(b.leaving?.elapsed())));
             let text = match left {
                 Some(left) => format!("End Now ({} s left)", left.as_secs() + 1),
                 None => if live { "Stop Streaming" } else { "Start Streaming" }.into(),
@@ -160,6 +162,9 @@ impl Desk {
                     (true, ..) => self.leave_stream(),
                 }
                 self.done(1);
+            }
+            if self.prefs.live_delay.on {
+                self.delay_button(ui, wide);
             }
             let state = self.recording.as_ref().map(|r| (r.phase(), r.paused(), r.chapters));
             let phase = state.map(|(phase, ..)| phase);
@@ -235,6 +240,22 @@ impl Desk {
                 self.dialogs.camera = true;
             }
         });
+    }
+
+    /// Adds the delay of the plugin, or drops the one there is.
+    fn delay_button(&mut self, ui: &mut Ui, wide: f32) {
+        let (long, live) = (self.prefs.live_delay.long(), self.broadcast.as_ref().filter(|b| b.leaving.is_none()));
+        let act = if live.is_some_and(|b| !b.delay().is_zero()) { Act::DropDelay } else { Act::AddDelay };
+        let text = match live.map(|b| long.saturating_sub(b.kept())) {
+            Some(_) if act == Act::DropDelay => act.name().into(),
+            Some(left) if !left.is_zero() => format!("Delay ready in {} s", left.as_secs() + 1),
+            _ => format!("Add {} s Delay", long.as_secs()),
+        };
+        let lit = (act == Act::DropDelay).then_some(tone().select);
+        if ui.add_enabled_ui(self.can(act), |ui| look::wide_button(ui, wide, &text, lit)).inner.clicked() && self.once(4) {
+            self.act(act);
+            self.done(4);
+        }
     }
 
     fn replay_buttons(&mut self, ui: &mut Ui, wide: f32) {
@@ -379,7 +400,7 @@ impl Desk {
     }
 
     /// What a stream is called.
-    fn name_of(&self, id: u64) -> &str {
+    pub(super) fn name_of(&self, id: u64) -> &str {
         self.settings.destinations.iter().find(|d| d.id == id).map_or("Stream", |d| d.title())
     }
 
@@ -397,7 +418,7 @@ impl Desk {
             let lamp = |on: bool| if on { tone().live } else { tone().dim };
             let paused = record.as_ref().is_some_and(|s| s.paused.is_some());
             part(ui, format!("REC: {}{}", time(record.as_ref().map_or(Duration::ZERO, Status::long)), if paused { " (Paused)" } else { "" }), if paused { tone().warn } else { lamp(record.is_some()) });
-            let (long, delay) = self.broadcast.as_ref().map_or_else(Default::default, |b| (b.since.elapsed(), b.delay));
+            let (long, delay) = self.broadcast.as_ref().map_or_else(Default::default, |b| (b.since.elapsed(), b.delay()));
             let later = if delay.is_zero() { String::new() } else { format!(" (Delay {} s)", delay.as_secs()) };
             part(ui, format!("LIVE: {}{later}", time(long)), lamp(self.broadcast.is_some()));
             if let Some(broadcast) = &self.broadcast {
@@ -502,7 +523,10 @@ impl Desk {
 
     pub(super) fn record(&mut self) {
         match self.settings.recording(self.project.canvas, &self.devices.backend_now()) {
-            Ok(take) => self.recording = Some(Recording::start(self.studio.kit(), take, &self.settings.folder)),
+            Ok(take) => {
+                self.log.say(&format!("Recording: {}", how(&take.encoding)));
+                self.recording = Some(Recording::start(self.studio.kit(), take, &self.settings.folder));
+            }
             Err(why) => self.notice(why),
         }
     }
@@ -526,6 +550,7 @@ impl Desk {
         }
         // The others go live anyway: one that is not set up should not keep them.
         if !goals.is_empty() {
+            goals.iter().for_each(|goal| self.log.say(&format!("Stream to {}: {}", self.name_of(goal.id), how(&goal.encoding))));
             self.paces.clear();
             self.broadcast = Some(Broadcast::start(self.studio.kit(), goals));
             if self.prefs.record_streams && self.recording.is_none() {
@@ -540,7 +565,7 @@ impl Desk {
     /// With a delay, viewers see the rest of it first. Asked for again, it ends at once.
     pub(super) fn leave_stream(&mut self) {
         match &mut self.broadcast {
-            Some(broadcast) if broadcast.leaving.is_none() && !broadcast.delay.is_zero() => broadcast.leave(),
+            Some(broadcast) if broadcast.leaving.is_none() && !broadcast.delay().is_zero() => broadcast.leave(),
             _ => self.end_stream(),
         }
     }
@@ -564,6 +589,7 @@ impl Desk {
     /// Takes away what has ended by itself, and says why.
     pub(super) fn watch_outputs(&mut self) {
         self.count();
+        self.log_outputs();
         for one in self.ending.extract_if(.., |e| e.is_finished()).collect::<Vec<_>>() {
             self.heard(one.join().unwrap_or_default());
         }
@@ -582,6 +608,8 @@ impl Desk {
             }
         }
         let Some(broadcast) = &self.broadcast else { return };
+        let plugin = &self.prefs.live_delay;
+        broadcast.keep(if plugin.on { plugin.long() } else { Duration::ZERO });
         let mut ended = Vec::new();
         let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
         self.paces.retain(|id, _| all.iter().any(|(one, _)| one == id));

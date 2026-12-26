@@ -100,6 +100,14 @@ pub(crate) fn on_wayland() -> bool {
     env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
 }
 
+/// `Ubuntu 24.04.3 LTS (ubuntu:GNOME, wayland)`
+pub fn system() -> String {
+    let about = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let name = about.lines().find_map(|line| line.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux").trim_matches('"');
+    let of = |name| env::var(name).unwrap_or_else(|_| "?".into());
+    format!("{name} ({}, {})", of("XDG_CURRENT_DESKTOP"), of("XDG_SESSION_TYPE"))
+}
+
 #[derive(Clone, Debug)]
 pub struct Display {
     pub handle: isize,

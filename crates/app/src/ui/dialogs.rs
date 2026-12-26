@@ -18,6 +18,7 @@ use super::studio::Setting;
 use super::{Desk, INPUTS, quiet, show_picture};
 use crate::library::Shelf;
 use crate::look::{self, tone};
+use crate::settings::LiveDelay;
 
 #[derive(Default)]
 pub(super) struct Dialogs {
@@ -56,12 +57,17 @@ pub(super) struct Dialogs {
     pub switcher: bool,
     /// About a newer version.
     pub update: Option<super::updates::Update>,
+    /// The plugins, while they are set.
+    pub plugins: Option<LiveDelay>,
+    pub news: bool,
+    /// The log or the report that is read.
+    pub log: Option<super::logs::Reading>,
 }
 
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher || self.update.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher || self.update.is_some() || self.plugins.is_some() || self.news || self.log.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -185,6 +191,9 @@ impl Desk {
         self.remote_dialog(ui);
         self.timers_dialog(ui);
         self.switcher_dialog(ui);
+        self.plugins_dialog(ui);
+        self.news_dialog(ui);
+        self.log_dialog(ui);
         self.show_sheet(ui);
         self.show_question(ui);
         self.show_sure(ui);

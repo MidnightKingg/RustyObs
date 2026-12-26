@@ -1,7 +1,13 @@
 # What is new
 
-## Next
+## Next version
 
+- Plugin Manager, in the menu Tools: extras that come with RustyObs, each off until you turn it on.
+- Live Delay, the first plugin: add a delay while you are live, against stream snipers, and drop it again to talk with
+  your chat. The stream never stops. With a button, hotkeys and from a Stream Deck.
+- Log Files and Crash Reports, in the menu Help: what RustyObs did, and what happened if it crashed. They stay on your
+  computer until you show them to somebody, and stream keys, log-ins and the addresses of web pages are not in them.
+- What's New, in the menu Help: this list.
 - A first version for Linux, to build yourself: displays, windows, sound, recording and streaming. Web pages, webcams and the
   virtual camera are not in it yet.
 - Fixed: in the properties of a source, the field you typed in could lose the keyboard when a message above it came or went.

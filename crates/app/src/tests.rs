@@ -476,6 +476,53 @@ fn a_stream_with_a_delay_ends_when_all_was_seen() {
     assert!(white.len() >= 6 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
 }
 
+/// For whoever receives it, a stream that goes back and then on to what is new is one like any other.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_delay_that_comes_and_goes_leaves_no_hole_in_a_stream() {
+    let folder = Folder::new("jumps");
+    let mut server = Server::start(19_372, folder.0.join("jumps.mkv"));
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    sleep(Duration::from_millis(700));
+    let encoding = Settings { fps: 30, key: 1, ..signal.settings(Quality::Steady(2_000_000)) };
+    let broadcast = Broadcast::start(signal.studio.kit(), vec![Server::goal(1, 19_372, encoding)]);
+    broadcast.keep(Duration::from_secs(3));
+    let mut kept = Vec::new();
+    for n in 0..12 {
+        match n {
+            5 => broadcast.set_delay(Duration::from_secs(3)),
+            9 => broadcast.set_delay(Duration::ZERO),
+            _ => {}
+        }
+        signal.flash(Duration::from_millis(1000));
+        kept.push(broadcast.kept().as_secs_f32());
+    }
+    drop(broadcast);
+    assert!(server.0.wait().unwrap().success());
+    println!("kept {kept:.1?}");
+    assert!(kept[4] >= 3.0 && kept[9] < 2.0, "what waited is gone");
+    let check = Command::new("ffmpeg").args(["-v", "warning", "-i", server.1.to_str().unwrap(), "-f", "null", "-"]).output().unwrap();
+    assert!(check.stderr.is_empty(), "{}", String::from_utf8_lossy(&check.stderr));
+    let times: Vec<f64> = pictures(&server.1).into_iter().map(|(at, _)| at).collect();
+    let steps = times.windows(2).map(|two| two[1] - two[0]);
+    let (least, most) = steps.fold((f64::MAX, 0.0), |(least, most): (f64, f64), step| (least.min(step), most.max(step)));
+    let (white, mut loud) = onsets(&server.1);
+    // Where it jumps the sound pauses for a moment, which is not in what was counted.
+    let sound: Vec<f64> = probe(&server.1, &["-select_streams", "a", "-show_entries", "packet=pts_time"]).iter().map(|at| at.parse::<f64>().unwrap() * 1000.0).collect();
+    let holes: Vec<(f64, f64)> = sound.windows(2).map(|two| (two[0], two[1] - two[0] - 1024.0 / 48.0)).filter(|(_, long)| long.abs() > 5.0).collect();
+    loud.iter_mut().for_each(|at| *at += holes.iter().filter(|(when, _)| when < at).map(|(_, long)| long).sum::<f64>());
+    println!("holes {holes:.0?}");
+    assert!(holes.len() <= 2 && holes.iter().all(|(_, long)| (0.0..60.0).contains(long)));
+    println!("{least:.0} to {most:.0} ms from one to the next, {:.0} ms long, white {white:.0?} loud {loud:.0?}", times[times.len() - 1]);
+    // Of twelve seconds, less what it took to connect.
+    assert!(least > 0.0 && most < 90.0 && times[times.len() - 1] > 9_000.0);
+    // It can land in the last picture of a flash, whose sound is over.
+    let landed = |at: &f64| holes.iter().any(|(when, _)| (0.0..150.0).contains(&(at - when)));
+    assert!(white.len() >= 8 && white.iter().all(|at| landed(at) || loud.iter().any(|l| (-10.0..60.0).contains(&(at - l)))));
+}
+
 /// Stands for a platform that says where the stream goes, and counts what it is asked.
 struct Porter(Result<u16, String>, Mutex<[u32; 2]>);
 

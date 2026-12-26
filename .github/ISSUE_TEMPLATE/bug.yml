@@ -18,6 +18,12 @@ body:
       placeholder: "1. Add a Game Capture\n2. Press Start Recording\n3. …"
     validations:
       required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or crash report
+      description: Help, Log Files or Crash Reports, then Copy. It has no stream keys in it, but the names of your sources. Look through it first.
+      render: text
   - type: input
     id: version
     attributes:
@@ -28,7 +34,7 @@ body:
   - type: input
     id: computer
     attributes:
-      label: Windows version and graphics card
+      label: System and graphics card
       placeholder: Windows 11, NVIDIA RTX 3060
     validations:
       required: true

@@ -429,6 +429,27 @@ pub struct Prefs {
     /// Looks for a newer version at each start, and does not tell of this one.
     pub updates: bool,
     pub skipped: String,
+    pub live_delay: LiveDelay,
+}
+
+/// A plugin: a delay that is added and dropped while the stream runs.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveDelay {
+    pub on: bool,
+    pub seconds: u32,
+}
+
+impl Default for LiveDelay {
+    fn default() -> Self {
+        Self { on: false, seconds: 30 }
+    }
+}
+
+impl LiveDelay {
+    pub fn long(&self) -> Duration {
+        Duration::from_secs(self.seconds.into())
+    }
 }
 
 /// After how long the stream and the recording end by themselves.
@@ -623,6 +644,7 @@ impl Default for Prefs {
             timers: Timers::default(),
             updates: true,
             skipped: String::new(),
+            live_delay: LiveDelay::default(),
         }
     }
 }
@@ -633,6 +655,7 @@ impl Prefs {
         self.window = (self.window.0.clamp(900, 8192), self.window.1.clamp(600, 8192), self.window.2);
         self.zoom = self.zoom.clamp(75, 200);
         self.layout = self.layout.mended();
+        self.live_delay.seconds = self.live_delay.seconds.clamp(LEAST_DELAY, MOST_DELAY);
         self.snap.reach = if self.snap.reach.is_finite() { self.snap.reach.clamp(1.0, 50.0) } else { 8.0 };
         for name in [&mut self.profile, &mut self.collection] {
             *name = library::clean(name).unwrap_or_else(|| FIRST.into());
@@ -708,7 +731,7 @@ impl Settings {
     pub fn at_rest(mut self, mine: &Self) -> Self {
         self.folder.clone_from(&mine.folder);
         self.monitor.clone_from(&mine.monitor);
-        self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
+        self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::AddDelay | Act::DropDelay | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
         self.destinations.iter_mut().for_each(|one| (one.on, one.unencrypted) = (false, false));
         self
     }
@@ -853,6 +876,8 @@ impl Settings {
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 /// In seconds. What waits is in memory.
 pub const MOST_DELAY: u32 = 900;
+/// The least that the plugin adds: a key picture can be that far from the next.
+pub const LEAST_DELAY: u32 = 5;
 
 /// The folder that everything is kept in.
 pub fn home() -> PathBuf {
@@ -1153,7 +1178,7 @@ pub mod tests {
             (one.server, one.sealed, one.account, one.unencrypted, one.title) = ("rtmps://evil.example.com/app".into(), "x".into(), true, true, "Mine".into());
         }
         let key = |act| Hotkey { act, combo: rusty_core::keys::Combo { key: 1, held: Default::default() } };
-        theirs.hotkeys = [Act::StartStream, Act::StartRecording, Act::StartCamera, Act::StopStream, Act::Transition].map(key).into();
+        theirs.hotkeys = [Act::StartStream, Act::AddDelay, Act::DropDelay, Act::StartRecording, Act::StartCamera, Act::StopStream, Act::Transition].map(key).into();
         let given = theirs.clone().for_others();
         assert!(given.folder.as_os_str().is_empty() && given.destinations.iter().all(|d| d.sealed.is_empty() && d.title.is_empty()));
         let mine = Settings { folder: r"C:\Mine".into(), monitor: "phones".into(), ..Settings::default() };
@@ -1163,6 +1188,13 @@ pub mod tests {
         // The key that this user enters would go there, and what it is called says nothing.
         assert!(got.destinations.iter().all(|d| d.server.is_empty()));
         assert_eq!(got.hotkeys.iter().map(|h| h.act).collect::<Vec<_>>(), [Act::StopStream, Act::Transition]);
+    }
+
+    #[test]
+    fn the_plugin_is_off_at_first_and_its_delay_is_one_that_can_be() {
+        let read = |text: &str| serde_json::from_str::<Prefs>(text).unwrap().mended().live_delay;
+        assert_eq!(read("{}"), LiveDelay { on: false, seconds: 30 });
+        assert_eq!([0, 5, 60, 5000].map(|n| read(&format!(r#"{{"live_delay":{{"on":true,"seconds":{n}}}}}"#)).seconds), [5, 5, 60, 900]);
     }
 
     #[test]

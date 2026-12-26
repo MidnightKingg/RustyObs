@@ -10,6 +10,8 @@ use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
+pub use crate::known::{hide, remember};
+
 /// A sealed secret is of no use where something else is expected.
 const SALT: &[u8] = b"RustyObs stream key";
 const NONCE: usize = 12;
@@ -44,13 +46,16 @@ pub const KEEPER: &str = "Your keyring";
 
 /// `text` sealed, as letters and digits. Nothing without a keyring: it is never kept in a way that others can read.
 pub fn seal(text: &str) -> Option<String> {
+    remember(text);
     seal_with(&key(true)?, text)
 }
 
 /// What was sealed. Nothing if it was by another user, on another computer, or is damaged.
 pub fn open(sealed: &str) -> Option<String> {
     // Whoever has nothing sealed is not asked for the password of their keyring.
-    if sealed.is_empty() { None } else { open_with(&key(false)?, sealed) }
+    let text = if sealed.is_empty() { None } else { open_with(&key(false)?, sealed) }?;
+    remember(&text);
+    Some(text)
 }
 
 /// The key, from the keyring or, if it has none yet, a new one. `wanted`: the user has just asked for something that needs
