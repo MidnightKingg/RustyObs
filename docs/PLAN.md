@@ -55,7 +55,8 @@ icons are RustyObs' own.
       its address is encrypted
 - [x] Media with video, sound and see-through WebM; image slide show
 - [x] Groups, scenes in scenes, text with outline and from a file, colour with opacity
-- [ ] Import of OBS scene collections and of overlay packs such as Cybernetik; scripts are read, never run
+- [x] Import of OBS scene collections and of overlay packs such as Cybernetik; scripts are read, never run. What is
+      missing or different is listed, and nothing on another computer is opened
 
 ## 7. Platforms
 

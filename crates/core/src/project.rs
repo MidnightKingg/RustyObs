@@ -76,6 +76,26 @@ impl Source {
         matches!(self, Self::Scene { .. } | Self::Group(_))
     }
 
+    /// The files it is made of.
+    pub fn files_mut(&mut self) -> Vec<&mut PathBuf> {
+        match self {
+            Self::Picture { file } => vec![file],
+            Self::Text(text) => text.file.iter_mut().collect(),
+            Self::Browser(page) => page.file.iter_mut().collect(),
+            Self::Media(Media { files, .. }) | Self::Slides(Slides { files, .. }) => files.iter_mut().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Forgets files without a name.
+    pub(crate) fn drop_empty(&mut self) {
+        match self {
+            Self::Text(Text { file, .. }) => _ = file.take_if(|f| f.as_os_str().is_empty()),
+            Self::Media(Media { files, .. }) | Self::Slides(Slides { files, .. }) => files.retain(|f| !f.as_os_str().is_empty()),
+            _ => {}
+        }
+    }
+
     /// What one is called until it is given a name.
     pub fn label(&self) -> &'static str {
         match self {
@@ -221,7 +241,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn new(id: Id, input: Id, place: Rect) -> Self {
+    pub(crate) fn new(id: Id, input: Id, place: Rect) -> Self {
         Self { id, input, visible: true, locked: false, place, degrees: 0.0, stretch: false, crop: Crop::default(), opacity: 1.0, flip: (false, false) }
     }
 
@@ -421,7 +441,7 @@ impl Project {
         }
     }
 
-    fn next(&mut self) -> Id {
+    pub(crate) fn next(&mut self) -> Id {
         self.last += 1;
         self.last
     }
@@ -465,7 +485,7 @@ impl Project {
         self.inputs.iter().filter(|i| i.source.is_heard())
     }
 
-    fn new_input(&mut self, name: &str, source: Source) -> Id {
+    pub(crate) fn new_input(&mut self, name: &str, source: Source) -> Id {
         let (id, name) = (self.next(), free_name(name, |n| self.inputs.iter().any(|i| i.name == n)));
         self.inputs.push(Input { id, name, source, volume: 1.0, muted: false, global: false, audio: Audio::default(), filters: Vec::new() });
         id

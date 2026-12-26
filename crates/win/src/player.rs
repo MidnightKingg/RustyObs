@@ -73,6 +73,19 @@ impl List {
     }
 }
 
+/// Large enough for the widest and the highest of some pictures, but not larger than a screen.
+fn largest(files: &[PathBuf]) -> Size {
+    let all = files.iter().filter_map(|f| draw::picture_size(f).ok()).fold((0, 0), |all, one| (all.0.max(one.0), all.1.max(one.1)));
+    let scale = (3840.0 / f64::from(all.0.max(1))).min(2160.0 / f64::from(all.1.max(1))).min(1.0);
+    ((f64::from(all.0) * scale).round().max(1.0) as u32, (f64::from(all.1) * scale).round().max(1.0) as u32)
+}
+
+/// How large the pictures of a source that plays files will be, if it can be told.
+pub fn size(source: &Source) -> Option<Size> {
+    let list = List::of(source)?;
+    if list.slides.is_some() { Some(largest(&list.all())).filter(|s| *s != (1, 1)) } else { list.files.iter().find_map(|f| crate::video::size(f).ok()?) }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Order {
     Play,
@@ -392,10 +405,7 @@ impl Worker {
     fn fill(&mut self) {
         self.files = self.shared.list.all();
         if self.shared.list.slides.is_some() {
-            // Large enough for the widest and the highest of them, but not larger than a screen.
-            let all = self.files.iter().filter_map(|f| draw::picture_size(f).ok()).fold((0, 0), |all, one| (all.0.max(one.0), all.1.max(one.1)));
-            let scale = (3840.0 / f64::from(all.0.max(1))).min(2160.0 / f64::from(all.1.max(1))).min(1.0);
-            self.size = ((f64::from(all.0) * scale).round().max(1.0) as u32, (f64::from(all.1) * scale).round().max(1.0) as u32);
+            self.size = largest(&self.files);
         }
         self.shared.state().of = self.files.len();
     }

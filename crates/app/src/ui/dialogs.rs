@@ -9,6 +9,7 @@ use rusty_win::draw;
 use super::audio::Sounds;
 use super::docks::hint;
 use super::filters::Sieves;
+use super::import::Told;
 use super::pages::{PageDock, Typed};
 use super::properties::Properties;
 use super::settings::Sheet;
@@ -37,6 +38,8 @@ pub(super) struct Dialogs {
     pub interact: Option<Id>,
     /// The address in the properties of a web page, while they are open.
     pub typed: Typed,
+    /// About scenes that were imported.
+    pub told: Option<Told>,
     /// The web pages in docks, while they are edited.
     pub page_docks: Option<Vec<PageDock>>,
 }
@@ -44,7 +47,7 @@ pub(super) struct Dialogs {
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.told.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -158,6 +161,7 @@ impl Desk {
         self.show_sheet(ui);
         self.show_question(ui);
         self.show_sure(ui);
+        self.show_told(ui);
         if self.dialogs.about && modal(ui, "About RustyObs", 420.0, |ui| self.about(ui)) {
             self.dialogs.about = false;
         }

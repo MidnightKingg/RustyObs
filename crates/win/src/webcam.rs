@@ -41,6 +41,14 @@ pub fn devices() -> Vec<Device> {
     found().unwrap_or_default().iter().filter_map(|d| Some(Device { id: id(d)?, name: name(d)? })).collect()
 }
 
+/// The camera that other programs call by its name and its place on the computer. They end that place with a
+/// number of their own.
+pub fn called(what: &str) -> Option<String> {
+    let what = what.to_lowercase();
+    let place = |id: &str| id.to_lowercase().rsplit_once("#{").map(|(place, _)| place.to_owned());
+    devices().into_iter().map(|d| d.id).find(|id| place(id).is_some_and(|place| what.contains(&place)))
+}
+
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,

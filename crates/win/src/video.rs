@@ -65,6 +65,21 @@ pub(crate) fn explain(file: &Path, e: &Error) -> String {
     }
 }
 
+/// How large the pictures of a file are, without making any. Nothing if it has none.
+pub(crate) fn size(file: &Path) -> Result<Option<Size>> {
+    com();
+    let mut head = [0; 6];
+    if File::open(file)?.read_exact(&mut head).is_ok() && matches!(&head, b"GIF87a" | b"GIF89a") {
+        return Gif::open(file).map(|gif| Some(gif.size));
+    }
+    if let Ok(Some(webm)) = Webm::open(File::open(file)?) {
+        return Ok(Some(webm.size));
+    }
+    let reader = Reader::open(file, None)?;
+    // One without pictures has no such stream.
+    unsafe { reader.reader.GetNativeMediaType(PICTURES, 0) }.ok().map(|kind| Ok(media::sizes(&kind)?.1)).transpose()
+}
+
 /// The pictures of a file.
 pub(crate) enum Film {
     Windows(Reader),

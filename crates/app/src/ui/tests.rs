@@ -76,6 +76,7 @@ impl Stand {
             begun: Instant::now(),
         };
         this.desk.any_key = || HELD.get();
+        this.desk.obs = this.home.join("OBS");
         this.wait(4);
         this
     }
@@ -1896,4 +1897,87 @@ fn a_page_is_on_air_and_can_be_used() {
     assert!(s.desk.dialogs.interact.is_none());
     s.click("Refresh");
     s.sees_at(960, 540, [200, 0, 0]);
+}
+
+#[test]
+fn scenes_of_obs_come_in_beside_those_there_are() {
+    let mut s = Stand::new(quiet_project(), folder());
+    s.desk.project.add_input(Source::Color { rgb: [90, 90, 90], seen: 1.0 }, s.desk.project.whole());
+    s.wait(3);
+    let obs = serde_json::json!({
+        "name": "Untitled", "current_scene": "Two", "sources": [
+            { "id": "scene", "name": "One", "settings": { "items": [{ "name": "Label", "align": 5, "scale": { "x": 2.0, "y": 2.0 } }] } },
+            { "id": "scene", "name": "Two", "settings": { "items": [{ "name": "Alerts", "align": 5 }, { "name": "Gone", "align": 5 }] } },
+            { "id": "text_gdiplus", "name": "Label", "settings": { "text": "Hello", "font": { "face": "Segoe UI", "size": 72 } } },
+            { "id": "browser_source", "name": "Alerts", "settings": { "url": "x-alerts://token-1234" } },
+            { "id": "image_source", "name": "Gone", "settings": { "file": "C:/none/gone.png" } },
+        ],
+    });
+    std::fs::create_dir_all(&s.desk.obs).unwrap();
+    std::fs::write(s.desk.obs.join("Show.json"), obs.to_string()).unwrap();
+    s.click("Scene Collection");
+    s.click("Import from OBS");
+    s.click("Show");
+    s.wait(4);
+    // Nothing is replaced by one with the same name.
+    assert_eq!((s.desk.prefs.collection.as_str(), s.desk.project.scene().name.as_str(), s.desk.project.scenes.len()), ("Untitled 2", "Two", 2));
+    let label = s.desk.project.inputs.iter().find(|i| i.name == "Label").unwrap();
+    let Source::Text(text) = &label.source else { panic!() };
+    // OBS counts the lines, which are a third higher than the letters of this font.
+    assert!((53.0..56.0).contains(&text.size), "{}", text.size);
+    let size = rusty_win::draw::text_size(text).unwrap();
+    assert_eq!(s.desk.project.scenes[0].layers[0].place, Room::new(0.0, 0.0, size.0 as f32 * 2.0, size.1 as f32 * 2.0));
+    let Source::Browser(page) = &s.desk.project.inputs.iter().find(|i| i.name == "Alerts").unwrap().source else { panic!() };
+    assert_eq!(rusty_win::secret::open(&page.sealed).as_deref(), Some("x-alerts://token-1234"));
+    s.desk.saver.wait();
+    assert!(!std::fs::read_to_string(Shelf::Scenes.file(&s.home, "Untitled 2")).unwrap().contains("token"));
+    // What is missing is said, and nothing else is clicked meanwhile.
+    assert!(s.there.values().any(|(name, _)| name.starts_with("Gone: ") && name.contains("gone.png")));
+    s.click("Close");
+    s.wait(3);
+    assert!(s.find("Scenes Imported").is_none());
+    s.click("Scene Collection");
+    s.click("Untitled");
+    s.wait(3);
+    assert_eq!(s.desk.project.scene().layers.len(), 1);
+    // One of RustyObs that somebody changed opens nothing elsewhere either, and what is no such file says so.
+    let mut own = quiet_project();
+    own.add_input(Source::Picture { file: r"\\evil\share\x.png".into() }, own.whole());
+    let file = s.home.join("Given.json");
+    std::fs::write(&file, serde_json::to_vec(&own).unwrap()).unwrap();
+    s.desk.import(Shelf::Scenes, &file);
+    s.wait(3);
+    assert_eq!((s.desk.prefs.collection.as_str(), &s.desk.project.inputs[0].source), ("Given", &Source::Picture { file: PathBuf::new() }));
+    assert!(s.desk.dialogs.told.take().is_some());
+    std::fs::write(&file, "nothing").unwrap();
+    s.desk.import(Shelf::Scenes, &file);
+    assert!(s.desk.prefs.collection == "Given" && s.desk.notices.iter().any(|n| n.contains("holds no scenes")), "{:?}", s.desk.notices);
+}
+
+/// Imports the scene collection or pack that RUSTYOBS_IMPORT names, and draws each of its scenes.
+#[test]
+#[ignore = "needs a file to import"]
+fn a_real_one_comes_in() {
+    let (Some(file), Some(to)) = (std::env::var_os("RUSTYOBS_IMPORT").map(PathBuf::from), std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from)) else {
+        return println!("nothing to import: RUSTYOBS_IMPORT names no file, or RUSTYOBS_SHOTS no folder");
+    };
+    let mut s = Stand::new(quiet_project(), folder());
+    let begun = Instant::now();
+    s.desk.import(Shelf::Scenes, &file);
+    println!("{} scenes, {} sources in {:?}", s.desk.project.scenes.len(), s.desk.project.inputs.len(), begun.elapsed());
+    s.wait(10);
+    s.frame(Some(&to.join("import-told.ppm")));
+    if let Some(told) = s.desk.dialogs.told.take() {
+        println!("{told:#?}");
+    }
+    for n in 0..s.desk.project.scenes.len() {
+        s.desk.project.current = s.desk.project.scenes[n].id;
+        let begun = Instant::now();
+        s.wait(60);
+        while begun.elapsed() < Duration::from_millis(2500) {
+            s.wait(1);
+        }
+        s.frame(Some(&to.join(format!("import-{n}.ppm"))));
+        println!("{}: trouble {:?}", s.desk.project.scenes[n].name, s.desk.troubles.1.values().collect::<Vec<_>>());
+    }
 }

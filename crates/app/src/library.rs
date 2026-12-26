@@ -46,10 +46,10 @@ impl Shelf {
         names
     }
 
-    /// `name`, or with a number if there is one already.
-    pub fn free(self, home: &Path, name: &str) -> String {
+    /// `name`, or with a number if there is one already. That may be `current`, which was perhaps never saved.
+    pub fn free(self, home: &Path, name: &str, current: &str) -> String {
         let numbered = (2..).map(|n| format!("{name} {n}"));
-        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists()).expect("numbers do not end")
+        std::iter::once(name.to_owned()).chain(numbered).find(|n| !self.file(home, n).exists() && !same(n, current)).expect("numbers do not end")
     }
 }
 
@@ -91,7 +91,8 @@ mod tests {
             fs::write(Shelf::Scenes.file(&home, name), "{}").unwrap();
         }
         assert_eq!(Shelf::Scenes.names(&home, "untitled"), ["Apple 1.5", "untitled", "zebra"]);
-        assert_eq!((Shelf::Scenes.free(&home, "Zebra"), Shelf::Scenes.free(&home, "new")), ("Zebra 2".into(), "new".into()));
+        assert_eq!((Shelf::Scenes.free(&home, "Zebra", "x"), Shelf::Scenes.free(&home, "new", "x")), ("Zebra 2".into(), "new".into()));
+        assert_eq!(Shelf::Scenes.free(&home, "New", "new"), "New 2");
         fs::remove_dir_all(home).unwrap();
     }
 }

@@ -2,12 +2,12 @@
 
 use rusty_core::project::Size;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
@@ -50,6 +50,28 @@ fn display(monitor: HMONITOR) -> Option<Display> {
     let number = device.trim_start_matches(r"\\.\DISPLAY");
     let name = if name.is_empty() || name.starts_with("Generic") { format!("Display {number}") } else { format!("Display {number}: {name}") };
     Some(Display { handle: monitor.0 as isize, label: format!("{name} ({}×{})", size.0, size.1), device, size, primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0 })
+}
+
+/// The display that Windows itself calls so, or the primary one for nothing.
+pub fn display_called(interface: &str) -> Option<String> {
+    /// `EDD_GET_DEVICE_INTERFACE_NAME`
+    const INTERFACE: u32 = 1;
+    let is = |display: &Display| {
+        let mut screen = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        let named = unsafe { EnumDisplayDevicesW(PCWSTR(wide(&display.device).as_ptr()), 0, &mut screen, INTERFACE) }.as_bool();
+        named && narrow(&screen.DeviceID).eq_ignore_ascii_case(interface)
+    };
+    displays().into_iter().find(|d| interface.is_empty() || is(d)).map(|d| d.device)
+}
+
+/// How large a window is that is there now and not minimized, without its shadow.
+pub fn window_size(program: &str, title: &str) -> Option<Size> {
+    let window = HWND(find_window(&windows(), program, title)? as _);
+    let mut r = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).ok()?;
+        (!IsIconic(window).as_bool()).then(|| ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

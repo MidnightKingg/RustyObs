@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
+use windows::Win32::Graphics::Gdi::{DEFAULT_CHARSET, LOGFONTW};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
     WICBitmapTransformFlipHorizontal, WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0, WICBitmapTransformRotate90, WICBitmapTransformRotate180,
@@ -136,11 +137,45 @@ fn letters() -> Result<&'static Letters> {
         .map_err(Clone::clone)
 }
 
+/// A font that is installed. Older programs, OBS among them, call each weight of one by a name of its own, such as
+/// "Segoe UI Semibold": then this is the one they mean.
+fn font(name: &str, bold: bool, italic: bool) -> Result<IDWriteFont> {
+    let weight = if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+    let style = if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+    unsafe {
+        let write = &letters()?.write;
+        let (mut collection, mut at, mut there) = (None, 0, BOOL(0));
+        write.GetSystemFontCollection(&mut collection, false)?;
+        let collection = collection.ok_or_else(Error::empty)?;
+        collection.FindFamilyName(&HSTRING::from(name), &mut at, &mut there)?;
+        if there.as_bool() {
+            return collection.GetFontFamily(at)?.GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, style);
+        }
+        let mut old = LOGFONTW { lfWeight: weight.0, lfItalic: italic.into(), lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+        // The last one stays zero.
+        old.lfFaceName[..31].iter_mut().zip(name.encode_utf16()).for_each(|(to, from)| *to = from);
+        write.GetGdiInterop()?.CreateFontFromLOGFONT(&old)
+    }
+}
+
+/// How large the letters of a font are, as a part of the height of its lines. Nothing if it is not installed.
+pub fn letters_of(name: &str) -> Option<f32> {
+    let mut metrics = DWRITE_FONT_METRICS::default();
+    unsafe { font(name, false, false).ok()?.GetMetrics(&mut metrics) };
+    Some(f32::from(metrics.designUnitsPerEm) / f32::from(metrics.ascent.saturating_add(metrics.descent).max(1)))
+}
+
+fn first_name(of: &IDWriteLocalizedStrings) -> Result<HSTRING> {
+    unsafe {
+        let mut name = vec![0; of.GetStringLength(0)? as usize + 1];
+        of.GetString(0, &mut name)?;
+        Ok(HSTRING::from_wide(&name[..name.len() - 1]))
+    }
+}
+
 /// The letters in their places, how large a picture they need, and where in it they begin.
 fn lay_out(text: &Text) -> Result<(IDWriteTextLayout, Size, Vector2)> {
     let what: Vec<u16> = text.spelled().encode_utf16().collect();
-    let weight = if text.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-    let style = if text.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
     let across = match text.across {
         Align::Start => DWRITE_TEXT_ALIGNMENT_LEADING,
         Align::Middle => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -150,7 +185,12 @@ fn lay_out(text: &Text) -> Result<(IDWriteTextLayout, Size, Vector2)> {
     let edge = text.outline.map_or(0.0, |o| (o.wide / 2.0).ceil());
     unsafe {
         let write = &letters()?.write;
-        let format = write.CreateTextFormat(&HSTRING::from(&text.font), None, weight, style, DWRITE_FONT_STRETCH_NORMAL, text.size, windows::core::w!("en-us"))?;
+        // Of one that is not installed, Windows takes another.
+        let font = font(&text.font, text.bold, text.italic).or_else(|_| font("Segoe UI", text.bold, text.italic))?;
+        // The slant and the weight are asked for: Windows makes them if the font has none.
+        let weight = if text.bold { DWRITE_FONT_WEIGHT(font.GetWeight().0.max(DWRITE_FONT_WEIGHT_BOLD.0)) } else { font.GetWeight() };
+        let style = if text.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+        let format = write.CreateTextFormat(&first_name(&font.GetFontFamily()?.GetFamilyNames()?)?, None, weight, style, font.GetStretch(), text.size, windows::core::w!("en-us"))?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let layout = write.CreateTextLayout(&what, &format, 0.0, 0.0)?;
         if let Some(frame) = text.frame {
@@ -303,12 +343,7 @@ pub fn fonts() -> Vec<String> {
         unsafe {
             letters()?.write.GetSystemFontCollection(&mut collection, false)?;
             let collection = collection.ok_or_else(Error::empty)?;
-            let name = |n| -> Result<String> {
-                let names = collection.GetFontFamily(n)?.GetFamilyNames()?;
-                let mut buffer = vec![0; names.GetStringLength(0)? as usize + 1];
-                names.GetString(0, &mut buffer)?;
-                Ok(crate::narrow(&buffer))
-            };
+            let name = |n| Ok::<_, Error>(first_name(&collection.GetFontFamily(n)?.GetFamilyNames()?)?.to_string());
             Ok((0..collection.GetFontFamilyCount()).filter_map(|n| name(n).ok()).collect())
         }
     };
@@ -323,6 +358,17 @@ mod tests {
     use crate::compose::{Composer, Fill};
     use rusty_core::geometry::{Rect, Turned};
     use rusty_core::source::{Frame, Gradient, Letters, Outline, Paint};
+
+    #[test]
+    fn a_weight_with_a_name_of_its_own_is_found() {
+        let wide = |font: &str, bold: bool| text_size(&Text { text: "Wide letters".into(), font: font.into(), bold, ..Text::default() }).unwrap().0;
+        let all = [wide("Segoe UI", false), wide("Segoe UI Semibold", false), wide("Segoe UI Black", false)];
+        assert!(all[0] < all[1] && all[1] < all[2], "{all:?}");
+        assert!(wide("Segoe UI", true) > all[0]);
+        // Windows' own tables give 2048 units to a letter of Arial, and 1854 and 434 above and below its line.
+        assert!((letters_of("Arial").unwrap() - 2048.0 / 2288.0).abs() < 0.001 && letters_of("Segoe UI Semibold").is_some());
+        assert_eq!((letters_of("No such font"), wide("No such font", false)), (None, all[0]));
+    }
 
     #[test]
     fn a_text_is_as_large_as_its_letters() {

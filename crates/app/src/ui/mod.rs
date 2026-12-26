@@ -7,6 +7,7 @@ mod dialogs;
 mod docks;
 mod filters;
 mod hotkeys;
+mod import;
 mod menus;
 mod outputs;
 mod pages;
@@ -112,6 +113,8 @@ pub struct Desk {
     changed: Option<Instant>,
     history: History,
     saver: Saver,
+    /// Where OBS keeps its scene collections.
+    obs: PathBuf,
     window: isize,
     chosen: Option<Id>,
     /// Others that are chosen with it.
@@ -200,6 +203,7 @@ impl Desk {
             changed: None,
             history: History::default(),
             saver: Saver::new(home),
+            obs: import::of_obs(),
             window,
             chosen: None,
             also: Vec::new(),
@@ -589,7 +593,8 @@ impl Desk {
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
             Purpose::PageOf(_) => ask::What::File("Web Pages", pages::PAGES),
-            Purpose::Import(_) => ask::What::File(JSON.0, JSON.1),
+            Purpose::Import(Shelf::Scenes) => ask::What::File("Scene Collections and Overlay Packs", "*.json;*.lua"),
+            Purpose::Import(Shelf::Profiles) => ask::What::File(JSON.0, JSON.1),
             Purpose::Export(shelf) => ask::What::Save(JSON.0, "json", self.name_on(*shelf).to_owned()),
         };
         if self.asking.is_none() {

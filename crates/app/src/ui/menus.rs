@@ -205,6 +205,9 @@ impl Desk {
             if ui.button("Import…").clicked() {
                 self.ask(Purpose::Import(shelf));
             }
+            if shelf == Shelf::Scenes {
+                self.obs_menu(ui);
+            }
             if ui.button("Export…").clicked() {
                 self.ask(Purpose::Export(shelf));
             }
@@ -238,7 +241,7 @@ impl Desk {
     }
 
     /// Uses another one, which is saved already.
-    fn switch(&mut self, shelf: Shelf, name: String) {
+    pub(super) fn switch(&mut self, shelf: Shelf, name: String) {
         self.save();
         self.saver.wait();
         let (home, mut trouble) = (self.saver.home().to_owned(), Vec::new());
@@ -304,19 +307,21 @@ impl Desk {
     }
 
     pub(super) fn import(&mut self, shelf: Shelf, file: &Path) {
+        if shelf == Shelf::Scenes {
+            return self.import_scenes(file);
+        }
         let named = file.file_stem().and_then(|n| library::clean(&n.to_string_lossy())).unwrap_or_else(|| library::FIRST.into());
-        let name = shelf.free(self.saver.home(), &named);
+        let name = shelf.free(self.saver.home(), &named, self.name_on(shelf));
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) => return self.notice(format!("{} cannot be read: {e}", file.display())),
         };
-        let known = match shelf {
-            Shelf::Scenes => Project::parse(&bytes).map(|project| self.saver.write(shelf.file(self.saver.home(), &name), &project)),
-            Shelf::Profiles => parse_profile(&bytes).map(|settings| self.saver.write(shelf.file(self.saver.home(), &name), &settings)),
-        };
-        match known {
-            Some(()) => self.switch(shelf, name),
-            None => self.notice(format!("{} is not a {} of RustyObs.", file.display(), shelf.one().to_lowercase())),
+        match parse_profile(&bytes) {
+            Some(settings) => {
+                self.saver.write(shelf.file(self.saver.home(), &name), &settings);
+                self.switch(shelf, name);
+            }
+            None => self.notice(format!("{} is not a profile of RustyObs.", file.display())),
         }
     }
 
