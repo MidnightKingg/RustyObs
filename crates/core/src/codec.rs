@@ -523,7 +523,7 @@ pub const RECORDED: &[Recorded] = &[
     Recorded { codec: Codec::Zmbv, family: Family::Capture, files: &[Container::Avi, Container::Mkv, Container::Mov], tools: &[Tool { name: "zmbv", label: "FFmpeg", pixels: "bgr0", keyed: true, slow: true, ..TOOL }], lossless: true, ..FILE },
     Recorded {
         codec: Codec::Mpeg4, family: Family::Legacy, files: &[Container::Avi, Container::Mp4, Container::Mkv, Container::Mov],
-        tools: &[Tool { name: "libxvid", label: "Xvid", scale: Q, steady: Some(STEADY), keyed: true, ..TOOL }, Tool { name: "mpeg4", label: "FFmpeg", args: "-vtag XVID", scale: Q, steady: Some(STEADY), keyed: true, ..TOOL }], ..FILE
+        tools: &[Tool { name: "libxvid", label: "Xvid", scale: Q, steady: Some(STEADY), keyed: true, ..TOOL }, Tool { name: "mpeg4", label: "FFmpeg", scale: Q, steady: Some(STEADY), keyed: true, ..TOOL }], ..FILE
     },
     Recorded {
         codec: Codec::Mpeg2, family: Family::Legacy, files: &[Container::Mkv, Container::Mp4, Container::Mov],

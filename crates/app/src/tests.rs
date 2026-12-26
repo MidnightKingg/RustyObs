@@ -397,6 +397,9 @@ fn every_encoder_and_profile_is_recorded() {
         if let Ok(entry) = recorded(maker.codec) {
             all.extend([false, true].map(|steady| crate::settings::Settings { steady, ..recorded_as(maker.codec, &maker.name, entry.files[0], "") }));
             all.extend(entry.profiles.iter().map(|p| recorded_as(maker.codec, &maker.name, entry.files[0], p.name)));
+            if maker.name == "mpeg4" {
+                all.push(recorded_as(maker.codec, &maker.name, Container::Mp4, ""));
+            }
         }
     }
     // An old SVT-AV1 with a steady rate does not see that a plain picture changes to another plain one. It sees all others.

@@ -962,6 +962,10 @@ impl Settings {
         if entry.old_colours(self.file, size) && !own && !tool.pixels.contains("rgb") && !tool.pixels.contains("bgr") {
             picture.extend(["-vf", "scale=out_color_matrix=bt601", "-colorspace", "smpte170m"].map(String::from));
         }
+        if (tool.name, self.file) == ("mpeg4", Container::Avi) {
+            // Players know it by that name there. Other files refuse it.
+            picture.extend(["-vtag", "XVID"].map(String::from));
+        }
         // Every picture has its turn: programs for editing want it so.
         if !tool.args.contains("fps=") {
             picture.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps.to_string()]);
