@@ -1351,10 +1351,12 @@ pub mod tests {
         let (project, settings) = (Project::new((1280, 720)), Settings { fps: 30, ..Settings::default() });
         Saver::new(old.clone()).save(&prefs, &project, &settings);
         fs::rename(prefs_file(&old), old.join("rustyobs.json")).unwrap();
-        // It is open.
-        let held = fs::File::open(old.join("rustyobs.json")).unwrap();
-        assert!(take_over(&home).is_err() && !home.exists());
-        drop(held);
+        // It is open. Other systems let it go to another name all the same.
+        #[cfg(windows)]
+        {
+            let _held = fs::File::open(old.join("rustyobs.json")).unwrap();
+            assert!(take_over(&home).is_err() && !home.exists());
+        }
         assert_eq!(take_over(&home), Ok(()));
         assert_eq!(load(&home, &mut Vec::new()).unwrap(), (prefs, project, settings));
         assert!(!old.exists() && !home.join("rustyobs.json").exists());
