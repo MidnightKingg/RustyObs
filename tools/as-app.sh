@@ -21,9 +21,10 @@ quoted() {
 {
     echo '#!/bin/sh'
     export -p
-    echo "cd $(quoted "$PWD")"
-    echo "$(quoted "$@") > $(quoted "$folder/said") 2>&1"
-    echo "echo \$? > $(quoted "$folder/ended.new"); mv $(quoted "$folder/ended.new") $(quoted "$folder/ended")"
+    # Not echo, which makes something else of each \ here.
+    printf 'cd %s\n' "$(quoted "$PWD")"
+    printf '%s > %s 2>&1\n' "$(quoted "$@")" "$(quoted "$folder/said")"
+    printf 'echo $? > %s; mv %s %s\n' "$(quoted "$folder/ended.new")" "$(quoted "$folder/ended.new")" "$(quoted "$folder/ended")"
 } > "$app/Contents/MacOS/run"
 chmod +x "$app/Contents/MacOS/run"
 : > "$folder/said"

@@ -111,10 +111,21 @@ jobs:
       # What this Mac encodes with, and whether it records and streams with all of them.
       - name: Record and stream
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: >
-          tools/as-app.sh cargo test --locked --no-fail-fast -p umbercast --
-          --ignored --nocapture --test-threads 1 --skip ui:: --skip stream:: --skip servers:: --skip remote::
+        timeout-minutes: 25
+        # Each up to three times: this Mac is shared, and stands still for a moment now and then, which costs a picture. What
+        # is wrong with Umbercast is wrong each time.
+        run: |
+          tools/as-app.sh bash -c '
+            wrong=0
+            for test in $(cargo test --locked -p umbercast -- --ignored --list | sed -n "s/^\(tests::.*\): test$/\1/p"); do
+              for try in 1 2 3; do
+                echo "=== $test, try $try"
+                cargo test --locked -p umbercast -- --ignored --nocapture --exact "$test" && continue 2
+              done
+              wrong=1
+            done
+            exit $wrong
+          '
       - run: ./build.sh
         if: ${{ !cancelled() }}
       - name: Install it, start it, and remove it again

@@ -34,6 +34,25 @@ pub fn now() -> i64 {
     counter() - start
 }
 
+/// Waits this long. A Mac bundles usual waits to save energy, and wakes a thread up to 10 ms late: pictures would not come evenly.
+#[cfg(target_os = "macos")]
+pub fn rest(long: Duration) {
+    let wish = libc::kevent64_s { ident: 0, filter: libc::EVFILT_TIMER, flags: libc::EV_ADD | libc::EV_ONESHOT, fflags: libc::NOTE_NSECONDS | libc::NOTE_CRITICAL, data: long.as_nanos() as i64, udata: 0, ext: [0; 2] };
+    let mut said = wish;
+    let count = unsafe {
+        let queue = libc::kqueue();
+        let count = libc::kevent64(queue, &wish, 1, &mut said, 1, 0, std::ptr::null());
+        libc::close(queue);
+        count
+    };
+    if count != 1 || said.flags & libc::EV_ERROR != 0 {
+        std::thread::sleep(long);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub use std::thread::sleep as rest;
+
 pub fn date() -> Date {
     let t = unsafe {
         let (now, mut t) = (libc::time(std::ptr::null_mut()), zeroed::<libc::tm>());
@@ -94,6 +113,18 @@ pub fn sample(time: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_is_as_long_as_it_should_be() {
+        let mut late: Vec<i64> = (0..31).map(|_| {
+            let due = now() + SECOND * 3 / 100;
+            rest(Duration::from_millis(30));
+            now() - due
+        }).collect();
+        late.sort_unstable();
+        // Most of them: any can be late on a busy computer.
+        assert!(late[0] > -SECOND / 1000 && late[15] < SECOND / 400, "{late:?}");
+    }
 
     #[test]
     fn time_goes_on_and_the_program_uses_some() {

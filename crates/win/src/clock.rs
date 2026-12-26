@@ -38,6 +38,9 @@ pub fn now() -> i64 {
     counter() - start
 }
 
+/// Waits this long.
+pub use std::thread::sleep as rest;
+
 pub fn date() -> Date {
     let t = unsafe { GetLocalTime() };
     Date { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }

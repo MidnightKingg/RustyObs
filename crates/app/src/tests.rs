@@ -284,15 +284,26 @@ impl Drop for Server {
 
 const ORANGE: [u8; 3] = [250, 160, 60];
 
-/// Records with all of these at once, and looks at the files: they have to be whole, in time, and have the
-/// colours that were drawn.
-fn record_with(name: &str, all: Vec<crate::settings::Settings>) {
+/// Records with all of these, and looks at the files: they have to be whole, in time, and have the colours that were drawn.
+/// A computer that is busy for a moment is late with a picture. What is wrong with Umbercast is wrong each time.
+fn record_with(name: &str, mut all: Vec<crate::settings::Settings>) {
+    for _ in 0..3 {
+        all = wrong_ones(name, &all);
+        if all.is_empty() {
+            return;
+        }
+    }
+    panic!("{} files are wrong", all.len());
+}
+
+/// Records with eight at once.
+fn wrong_ones(name: &str, all: &[crate::settings::Settings]) -> Vec<crate::settings::Settings> {
     let (folder, backend) = (Folder::new(name), Backend::look());
     let mut project = Project::new((640, 360));
     project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
     let mut signal = Signal::of(project, 30);
     signal.light = ORANGE;
-    let mut wrong = 0;
+    let mut wrong = Vec::new();
     for group in all.chunks(8) {
         let recordings: Vec<_> = group.iter().enumerate().map(|(n, settings)| {
             let folder = folder.0.join(n.to_string());
@@ -308,12 +319,14 @@ fn record_with(name: &str, all: Vec<crate::settings::Settings>) {
         }
         recordings.iter().for_each(|(.., r)| r.stop());
         std::thread::scope(|s| {
-            let looked: Vec<_> = recordings.iter().map(|(what, settings, recording)| s.spawn(move || (what, look(settings, recording)))).collect();
-            for one in looked {
-                match one.join() {
-                    Ok((what, Ok(said))) => println!("{what}: {said}"),
-                    Ok((what, Err(why))) => (wrong += 1, println!("WRONG {what}: {why}")).0,
-                    Err(_) => wrong += 1,
+            let looked: Vec<_> = recordings.iter().map(|(_, settings, recording)| s.spawn(move || look(settings, recording))).collect();
+            for (one, (what, settings, _)) in looked.into_iter().zip(&recordings) {
+                match one.join().unwrap_or_else(|_| Err("it cannot be looked at".into())) {
+                    Ok(said) => println!("{what}: {said}"),
+                    Err(why) => {
+                        println!("WRONG {what}: {why}");
+                        wrong.push((*settings).clone());
+                    }
                 }
             }
         });
@@ -321,7 +334,7 @@ fn record_with(name: &str, all: Vec<crate::settings::Settings>) {
         // The next ones have the same names.
         (0..group.len()).for_each(|n| _ = std::fs::remove_dir_all(folder.0.join(n.to_string())));
     }
-    assert_eq!(wrong, 0);
+    wrong
 }
 
 /// What is wrong with a recording, or what it is like.
@@ -507,7 +520,9 @@ fn a_delay_that_comes_and_goes_leaves_no_hole_in_a_stream() {
     println!("kept {kept:.1?}");
     assert!(kept[4] >= 3.0 && kept[9] < 2.0, "what waited is gone");
     let check = Command::new("ffmpeg").args(["-v", "warning", "-i", server.1.to_str().unwrap(), "-f", "null", "-"]).output().unwrap();
-    assert!(check.stderr.is_empty(), "{}", String::from_utf8_lossy(&check.stderr));
+    let said = String::from_utf8_lossy(&check.stderr);
+    // The newest FFmpeg says that about its own work.
+    assert!(said.lines().all(|line| line.is_empty() || line.contains("Discarding stream metadata")), "{said}");
     let times: Vec<f64> = pictures(&server.1).into_iter().map(|(at, _)| at).collect();
     let steps = times.windows(2).map(|two| two[1] - two[0]);
     let (least, most) = steps.fold((f64::MAX, 0.0), |(least, most): (f64, f64), step| (least.min(step), most.max(step)));

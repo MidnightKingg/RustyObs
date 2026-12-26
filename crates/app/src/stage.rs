@@ -14,7 +14,7 @@ use rusty_core::group::{Inner, Lens, Within};
 use rusty_core::project::{Id, Layer, Project, Scene, Size, Source};
 use rusty_core::transition::{Program, Shot, Way};
 use rusty_win::camera::{self, Camera};
-use rusty_win::clock::{SECOND, now};
+use rusty_win::clock::{SECOND, now, rest};
 use rusty_win::compose::{Composer, Fill, Nv12};
 use rusty_win::encode::Encoder;
 use rusty_win::filter::Slot;
@@ -303,7 +303,7 @@ impl Stage {
             let time = |frame: i64| start + frame * SECOND / i64::from(fps);
             let wait = time(frame) - now();
             if wait > 0 {
-                thread::sleep(Duration::from_nanos(wait as u64 * 100));
+                rest(Duration::from_nanos(wait as u64 * 100));
             }
             // A busy computer can wake it long after that. What is seen now must not get the time of a picture before.
             let late = now() - time(frame);
