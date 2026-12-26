@@ -94,7 +94,7 @@ jobs:
           SwitchAudioSource -t input -s "BlackHole 2ch"
       - run: cargo test --locked --no-fail-fast
       - name: The tests that need a Mac to themselves
-        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web::
+        run: cargo test --locked --no-fail-fast -p rusty-win -- --ignored --test-threads 1 --skip web
       - run: ./build.sh
       - name: Install it, start it, and remove it again
         run: tools/try-app.sh target/release/RustyObs-*-Mac-arm64.dmg

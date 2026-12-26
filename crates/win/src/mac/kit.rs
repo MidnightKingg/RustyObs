@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
@@ -20,6 +20,12 @@ use crate::{Result, wrong};
 
 /// macOS did not answer for so long that it never will.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Lets go of everything that macOS only lent for this. Threads other than that of the windows never do so on their own,
+/// and some of ours run for as long as RustyObs does.
+pub(crate) fn tidy<T>(work: impl FnOnce() -> T) -> T {
+    autoreleasepool(|_| work())
+}
 
 /// Something of Apple's that any thread may use, although Rust cannot know.
 pub(crate) struct Free<T>(pub T);

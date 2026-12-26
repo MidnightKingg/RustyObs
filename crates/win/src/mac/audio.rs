@@ -34,7 +34,7 @@ use rusty_core::RATE;
 use rusty_core::mix::Frame;
 use rusty_core::project::Source;
 
-use super::kit::{self, Stream, said};
+use super::kit::{self, Stream, said, tidy};
 use super::{clock, desk};
 use crate::sound::{Device, FILLED, Kind, Playing};
 
@@ -88,6 +88,10 @@ fn find(kind: Kind, wanted: &str) -> Result<String, String> {
 
 /// The programs whose sound can be heard: those with windows, and others that have an icon in the Dock.
 pub fn programs() -> Vec<desk::Window> {
+    tidy(find_programs)
+}
+
+fn find_programs() -> Vec<desk::Window> {
     let mut all = desk::windows();
     for app in NSWorkspace::sharedWorkspace().runningApplications() {
         let process = app.processIdentifier() as u32;
@@ -130,7 +134,7 @@ fn frames(all: &[f32], channels: usize, apart: bool) -> Vec<Frame> {
 
 /// Returns when it should stop, or when there is another to listen to.
 pub(crate) fn listen(source: &Source, stop: &AtomicBool, hear: &mut impl FnMut(&[Frame], i64), trouble: &Mutex<Option<String>>, using: &Mutex<Option<String>>) -> Result<(), String> {
-    match source {
+    tidy(|| match source {
         // What RustyObs plays itself is left out, so it does not matter on which device that is.
         Source::Desktop { .. } => hear_programs(None, stop, hear, trouble),
         Source::Program { program, .. } if program.is_empty() => Err("No program is chosen yet.".into()),
@@ -140,7 +144,7 @@ pub(crate) fn listen(source: &Source, stop: &AtomicBool, hear: &mut impl FnMut(&
             thread::sleep(Duration::from_secs(1));
             Ok(())
         }
-    }
+    })
 }
 
 /// What the program with this name plays or, without one, all of them on every device.
@@ -181,7 +185,7 @@ fn follow(came: &Receiver<Piece>, stop: &AtomicBool, turn: impl Fn(CMTime) -> Op
     while !stop.load(Ordering::Relaxed) {
         match came.recv_timeout(BEAT) {
             Ok((when, frames)) => {
-                if let Some(when) = turn(when).and_then(kit::counter) {
+                if let Some(when) = tidy(|| turn(when)).and_then(kit::counter) {
                     hear(&frames, clock::sample(clock::from_counter(when)));
                 }
             }
@@ -190,7 +194,7 @@ fn follow(came: &Receiver<Piece>, stop: &AtomicBool, turn: impl Fn(CMTime) -> Op
         }
         if looked.elapsed() > LOOK {
             looked = Instant::now();
-            if !good() {
+            if !tidy(&good) {
                 return;
             }
         }
@@ -356,7 +360,7 @@ pub(crate) fn play(wanted: &str, stop: &AtomicBool, now: &Mutex<Playing>, troubl
         thread::sleep(BEAT / 4);
         if looked.elapsed() > LOOK {
             looked = Instant::now();
-            if find(Kind::Desktop, wanted)? != mine {
+            if tidy(|| find(Kind::Desktop, wanted))? != mine {
                 break;
             }
         }

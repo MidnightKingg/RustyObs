@@ -18,6 +18,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSProcessInfo, NSString};
 use rusty_core::project::Size;
 
+use crate::kit::tidy;
 use crate::open::fills;
 pub use crate::open::{Begin, Display, Window, begin, copy_secret, find_window, only_one};
 
@@ -59,6 +60,10 @@ fn active() -> Vec<u32> {
 
 /// The displays, the primary one first.
 pub fn displays() -> Vec<Display> {
+    tidy(find_displays)
+}
+
+fn find_displays() -> Vec<Display> {
     // Their names are only told to the thread that has the windows, which is the one that shows them.
     let screens = MainThreadMarker::new().map(|here| NSScreen::screens(here).to_vec()).unwrap_or_default();
     let named = |display: u32| screens.iter().find(|s| s.CGDirectDisplayID() == display).map(|s| format!(": {}", s.localizedName())).unwrap_or_default();
@@ -116,7 +121,7 @@ fn list(which: CGWindowListOption, window: u32) -> Vec<Seen> {
 
 fn seen(window: isize) -> Option<Seen> {
     let window = u32::try_from(window).ok()?;
-    list(CGWindowListOption::OptionIncludingWindow, window).into_iter().find(|w| w.number == window)
+    tidy(|| list(CGWindowListOption::OptionIncludingWindow, window)).into_iter().find(|w| w.number == window)
 }
 
 impl Seen {
@@ -127,8 +132,8 @@ impl Seen {
         }
         let title = if may_look { self.title } else { self.owner.clone() };
         // Programs that have no icon in the Dock keep windows that nobody ever sees.
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.process as i32)?;
-        let shown = !title.is_empty() && app.activationPolicy() == NSApplicationActivationPolicy::Regular;
+        let usual = || NSRunningApplication::runningApplicationWithProcessIdentifier(self.process as i32).is_some_and(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
+        let shown = !title.is_empty() && tidy(usual);
         shown.then(|| Window { handle: self.number as isize, program: program(self.process).unwrap_or(self.owner), title })
     }
 
@@ -148,6 +153,10 @@ impl Seen {
 
 /// The windows that are open, the topmost first. Not RustyObs' own.
 pub fn windows() -> Vec<Window> {
+    tidy(find_windows)
+}
+
+fn find_windows() -> Vec<Window> {
     let mut all = list(CGWindowListOption::OptionOnScreenOnly, 0);
     // Those that are minimized, and those that fill a display while the user is at another.
     for other in list(CGWindowListOption::OptionAll, 0) {
@@ -178,7 +187,7 @@ pub fn window_is_there(handle: isize) -> bool {
 }
 
 fn front() -> Option<Seen> {
-    list(CGWindowListOption::OptionOnScreenOnly, 0).into_iter().find(|w| w.layer == 0)
+    tidy(|| list(CGWindowListOption::OptionOnScreenOnly, 0)).into_iter().find(|w| w.layer == 0)
 }
 
 /// The title of the window that the user works with. Nothing if that is RustyObs, or if there is none.

@@ -57,6 +57,10 @@ const FIRST: Duration = Duration::from_secs(2);
 impl Capture {
     /// The first picture is there when it returns, so that nothing blinks where another capture was.
     pub fn start(gpu: &Gpu, target: Target, cursor: bool) -> Result<Self> {
+        kit::tidy(|| Self::open(gpu, target, cursor))
+    }
+
+    fn open(gpu: &Gpu, target: Target, cursor: bool) -> Result<Self> {
         let all = kit::content()?;
         let filter = unsafe {
             match target {
