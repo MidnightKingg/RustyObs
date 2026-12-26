@@ -140,7 +140,7 @@ impl Desk {
         let there = picture.is_some();
         self.pictures.extend(picture.map(|p| (TOUCHED, p)));
         let mut open = true;
-        window(ui, &format!("Interact with \"{name}\""), "interact", wide).fixed_size(size * scale).open(&mut open).show(ui.ctx(), |ui| {
+        window(ui, &format!("Interact with \"{name}\""), "interact", wide).fixed_size(size * scale + ui.style().spacing.window_margin.sum()).open(&mut open).show(ui.ctx(), |ui| {
             let (room, response) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Page {name}")));
             ui.painter().rect_filled(room, 0, egui::Color32::BLACK);

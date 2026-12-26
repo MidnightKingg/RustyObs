@@ -156,7 +156,7 @@ impl Desk {
     pub(super) fn show_sheet(&mut self, ui: &mut Ui) {
         let Some(mut sheet) = self.dialogs.sheet.take() else { return };
         let room = ui.ctx().content_rect();
-        let (wide, high) = ((room.width() - 60.0).min(860.0), (room.height() - 175.0).min(620.0));
+        let (wide, high) = ((room.width() - 60.0).min(860.0), (room.height() - 190.0).min(620.0));
         let before = Sheet::new(self.settings.clone(), self.prefs.clone(), &self.project);
         let mut answer = None;
         let left = modal(ui, "Settings", wide, |ui| {

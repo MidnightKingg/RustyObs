@@ -393,14 +393,21 @@ fn serve(shared: &Arc<Shared>, socket: TcpStream) -> io::Result<()> {
 struct Knocking<'a> {
     socket: TcpStream,
     session: &'a Session,
-    until: Instant,
+    /// None once it was let in: from there on it can be silent for as long as it wants.
+    until: Option<Instant>,
 }
 
 impl Read for Knocking<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if !self.session.known.load(Ordering::Relaxed) {
-            let left = self.until.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?;
-            self.socket.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        if let Some(until) = self.until {
+            // Windows keeps this for each handle: set for a clone of the socket, it would do nothing here.
+            if self.session.known.load(Ordering::Relaxed) {
+                self.until = None;
+                self.socket.set_read_timeout(None)?;
+            } else {
+                let left = until.checked_duration_since(Instant::now()).ok_or(io::ErrorKind::TimedOut)?;
+                self.socket.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+            }
         }
         self.socket.read(bytes)
     }
@@ -409,8 +416,7 @@ impl Read for Knocking<'_> {
 fn talk(shared: &Shared, session: &Session, socket: TcpStream) {
     let riddle = base64(&random());
     session.tell(0, &json!({ "obsStudioVersion": VERSION.0, "obsWebSocketVersion": VERSION.1, "rpcVersion": 1, "authentication": { "challenge": riddle, "salt": shared.salt } }));
-    let waits = socket.try_clone();
-    let mut ear = Ear::new(io::BufReader::new(Knocking { socket, session, until: Instant::now() + PATIENCE }), LARGEST);
+    let mut ear = Ear::new(io::BufReader::new(Knocking { socket, session, until: Some(Instant::now() + PATIENCE) }), LARGEST);
     while let Ok(heard) = ear.hear() {
         let message = match heard {
             Heard::Text(bytes) if !session.packed => serde_json::from_slice::<Value>(&bytes).ok(),
@@ -440,10 +446,6 @@ fn talk(shared: &Shared, session: &Session, socket: TcpStream) {
         if !shared.lets_in(&riddle, data["authentication"].as_str().unwrap_or("")) {
             return session.end(4009, "The password is wrong.");
         }
-        // From here on it can be silent for as long as it wants.
-        if let Ok(socket) = &waits {
-            _ = socket.set_read_timeout(None);
-        }
         session.known.store(true, Ordering::Relaxed);
         session.takes.store(takes(data).unwrap_or(group::USUAL), Ordering::Relaxed);
         session.tell(2, &json!({ "negotiatedRpcVersion": 1 }));
@@ -461,16 +463,24 @@ pub mod tests {
         let mut deck = TcpStream::connect(door.local_addr().unwrap()).unwrap();
         let socket = door.accept().unwrap().0;
         let session = Session { out: sync_channel(1).0, takes: 0.into(), known: false.into(), packed: false, socket: socket.try_clone().unwrap(), count: Default::default() };
-        let mut ear = Knocking { socket, session: &session, until: Instant::now() + Duration::from_millis(300) };
-        let talks = thread::spawn(move || while deck.write_all(&[0]).is_ok() { thread::sleep(Duration::from_millis(20)) });
+        let mut ear = Knocking { socket, session: &session, until: Some(Instant::now() + Duration::from_millis(300)) };
+        let talks = thread::spawn(move || {
+            for _ in 0..30 {
+                deck.write_all(&[0]).unwrap();
+                thread::sleep(Duration::from_millis(20));
+            }
+            thread::sleep(Duration::from_millis(700));
+            deck.write_all(&[1]).unwrap();
+        });
         let begun = Instant::now();
         while ear.read(&mut [0; 9]).is_ok_and(|n| n > 0) {}
         assert!((250..600).contains(&begun.elapsed().as_millis()), "{:?}", begun.elapsed());
-        // Let in, it can take as long as it wants.
+        // Let in, it can be silent for longer than that.
         session.known.store(true, Ordering::Relaxed);
-        ear.socket.set_read_timeout(None).unwrap();
-        assert!((0..20).all(|_| ear.read(&mut [0]).is_ok_and(|n| n > 0)));
-        ear.socket.shutdown(Shutdown::Both).unwrap();
+        let mut one = [0];
+        while one[0] == 0 {
+            assert_eq!(ear.read(&mut one).unwrap(), 1);
+        }
         talks.join().unwrap();
     }
 

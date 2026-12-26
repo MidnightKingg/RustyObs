@@ -179,8 +179,11 @@ impl Desk {
             // Written before a platform was switched on that takes less.
             let over = self.writing.chars().count().saturating_sub(most);
             let can = !self.writing.trim().is_empty() && over == 0;
-            let sent = ui.add_enabled(can, Button::new("Send").min_size(vec2(50.0, 24.0))).clicked();
-            if can && (entered || sent) {
+            let mut send = ui.add_enabled(can, Button::new("Send").min_size(vec2(50.0, 24.0)));
+            if over > 0 {
+                send = send.on_disabled_hover_text(format!("{over} characters too many for one of these platforms."));
+            }
+            if can && (entered || send.clicked()) {
                 self.chat.say(&to, &std::mem::take(&mut self.writing));
             }
             if entered {

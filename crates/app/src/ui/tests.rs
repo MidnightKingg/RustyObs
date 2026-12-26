@@ -1081,7 +1081,8 @@ fn dialogs_can_be_answered_in_a_low_window() {
     s.wait(5);
     let shots = std::env::var_os("RUSTYOBS_SHOTS").map(PathBuf::from);
     let input = s.desk.project.layer(id).unwrap().input;
-    let all: [(&str, fn(&mut Desk, Id), &str); 5] = [
+    type Open = fn(&mut Desk, Id);
+    let all: [(&str, Open, &str); 5] = [
         ("properties", |d, id| d.open_properties(id), "OK"),
         ("settings", |d, _| d.open_settings(), "Cancel"),
         ("filters", |d, id| d.open_filters(id), "Close"),
