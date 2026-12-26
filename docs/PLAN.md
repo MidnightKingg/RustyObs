@@ -8,7 +8,7 @@ icons are RustyObs' own.
 
 ## 1. Layout
 
-- [ ] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
+- [x] Menus: File, Edit, View, Docks, Profile, Scene Collection, Tools, Help
 - [x] Preview above; docks below: Scenes, Sources, Audio Mixer, Scene Transitions, Controls
 - [x] Docks can be moved to the left, right or bottom, resized, hidden, locked and reset
 - [x] Toolbar for the chosen source: Properties, Filters, and play and pause for media
@@ -71,10 +71,15 @@ icons are RustyObs' own.
 
 ## 8. Outputs
 
-- [ ] Virtual camera; projectors, multiview; upright 9:16 canvas beside the main one
-- [ ] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
+- [x] Virtual camera; projectors, multiview
+- [x] Control from a Stream Deck through OBS' WebSocket protocol; output timer, automatic scene switcher
+- [ ] Later: an upright 9:16 canvas beside the main one
 
 ## Left out
 
 OBS' own plugins and scripts (they need OBS itself), and capture that injects into a game: displays and
 windows take games too, and anti-cheat systems have nothing to object to.
+
+Of OBS' WebSocket protocol: everything that reads or changes the settings of the stream, of a source or of a profile,
+as there are keys and addresses among them, and everything that writes a file where another program wants it. The
+server only listens to this computer and always wants a password.

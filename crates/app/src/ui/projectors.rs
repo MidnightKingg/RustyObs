@@ -61,7 +61,8 @@ impl Desk {
         self.follow_camera();
         let camera = self.camera_on().then_some(self.prefs.camera);
         let mut wanted: Vec<Shows> = Vec::new();
-        for shows in self.projectors.iter().map(|p| p.shows).chain(camera) {
+        let shots = self.wanted_shots();
+        for shows in self.projectors.iter().map(|p| p.shows).chain(camera).chain(shots) {
             if !wanted.contains(&shows) {
                 wanted.push(shows);
             }

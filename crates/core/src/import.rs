@@ -104,6 +104,7 @@ pub fn read(file: &Path, bytes: &[u8], canvas: Size, here: &dyn Here) -> Option<
         }
     }
     this.finish();
+    this.tools(&obs["modules"]);
     let on = ["current_scene", "current_program_scene"].iter().find_map(|key| this.scenes.get(word(&obs, key)));
     this.project.current = on.copied().unwrap_or(this.project.scenes[0].id);
     let Import { project, notes, .. } = this;
@@ -603,6 +604,28 @@ impl<'a> Import<'a> {
     }
 
     /// What can only be done when everything is there.
+    /// The scenes that follow the window in front, and the scripts.
+    fn tools(&mut self, of: &Value) {
+        let from = &of["auto-scene-switcher"];
+        for one in from["switches"].as_array().into_iter().flatten() {
+            let (title, name) = (word(one, "window_title"), word(one, "scene"));
+            let Some(scene) = self.scenes.get(name) else { continue };
+            // OBS takes patterns there. The most usual one only means that there may be more on this side.
+            let words = title.trim_matches(['^', '$']).trim_start_matches(".*").trim_end_matches(".*");
+            if words.contains(['\\', '*', '+', '?', '[', ']', '|', '{', '}']) {
+                note(&mut self.notes, About::Other, format!("Automatic Scene Switcher: \"{title}\" is a pattern in OBS. Here it is looked for as it is written."));
+            }
+            self.project.switcher.rules.push((words.to_owned(), *scene));
+        }
+        self.project.switcher.on = yes(from, "active", false);
+        self.project.switcher.otherwise = self.scenes.get(word(from, "non_matching_scene")).copied().filter(|_| yes(from, "switch_if_not_matching", false));
+        for script in of["scripts-tool"].as_array().into_iter().flatten() {
+            let path = word(script, "path");
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            note(&mut self.notes, About::Unknown, format!("the script {name}"));
+        }
+    }
+
     fn finish(&mut self) {
         for (of, filter, name) in std::mem::take(&mut self.beside) {
             let listens = self.inputs.get(name.as_str()).copied().flatten().or_else(|| self.project.inputs.iter().find(|i| i.name == name).map(|i| i.id));
@@ -940,6 +963,22 @@ mod tests {
         // Of the last one, a hotkey with nothing but Ctrl.
         assert_eq!((got.notes[&About::Lost].len(), got.notes[&About::Unknown].len()), (2, 3), "{:?}", got.notes);
         assert!(!format!("{:?}", got.notes).contains("alerts.example"));
+    }
+
+    #[test]
+    fn the_scene_switcher_comes_along_and_scripts_do_not() {
+        let got = import(&json!({ "name": "A", "scene_order": [{ "name": "Game" }, { "name": "Desk" }],
+            "sources": [{ "name": "Game", "id": "scene" }, { "name": "Desk", "id": "scene" }],
+            "modules": {
+                "auto-scene-switcher": { "active": true, "interval": 300, "switch_if_not_matching": true, "non_matching_scene": "Desk", "switches": [
+                    { "scene": "Game", "window_title": ".*Chess.*" }, { "scene": "Gone", "window_title": "x" }, { "scene": "Desk", "window_title": "A|B" }] },
+                "scripts-tool": [{ "path": "C:/Scripts/clock.lua", "settings": {} }] } }));
+        let of = |name: &str| got.project.scenes.iter().find(|s| s.name == name).unwrap().id;
+        let switcher = &got.project.switcher;
+        assert_eq!(switcher.rules, [("Chess".to_owned(), of("Game")), ("A|B".to_owned(), of("Desk"))]);
+        assert_eq!((switcher.on, switcher.scene_for("Lightning chess - Browser"), switcher.scene_for("Mail")), (true, Some(of("Game")), Some(of("Desk"))));
+        assert_eq!(got.notes[&About::Unknown], ["the script clock.lua"]);
+        assert!(matches!(&got.notes[&About::Other][..], [one] if one.contains("\"A|B\"")));
     }
 
     #[test]

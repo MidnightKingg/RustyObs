@@ -17,12 +17,14 @@ pub mod mkv;
 pub mod mp4;
 pub mod naming;
 pub mod obs;
+pub mod pack;
 pub mod project;
 pub mod rtmp;
 pub mod source;
 pub mod transition;
 pub mod video;
 pub mod webm;
+pub mod ws;
 
 pub use codec::{Codec, Container, Effort, Quality};
 pub use video::VideoFormat;

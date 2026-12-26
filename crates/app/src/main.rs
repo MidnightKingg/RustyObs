@@ -13,6 +13,7 @@ mod mixer;
 mod obs;
 mod record;
 mod reel;
+mod remote;
 mod settings;
 mod sources;
 mod stage;
@@ -57,6 +58,8 @@ enum Event {
     Access(Access),
     /// A key that is looked after went down or up, with what is held.
     Key(u16, bool, Held),
+    /// A program asks for something.
+    Asked,
 }
 
 impl From<Access> for Event {
@@ -111,6 +114,8 @@ impl Open {
         let mut desk = Desk::new(studio, saved, home, main.handle, notices, Arc::new(accounts::Internet));
         let pressed = proxy.clone();
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
+        let asked = proxy.clone();
+        desk.listen(Arc::new(move || _ = asked.send_event(Event::Asked)));
         main.window.set_visible(true);
         if begin == Begin::Minimized {
             main.window.set_minimized(true);
@@ -270,6 +275,10 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Key(key, down, held) => {
                 open.desk.key(key, down, held);
+                open.main.window.request_redraw();
+            }
+            Event::Asked => {
+                open.desk.serve();
                 open.main.window.request_redraw();
             }
             Event::Access(Access { window_id, window_event }) => {

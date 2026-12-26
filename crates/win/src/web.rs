@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Networking::WinHttp::*;
-use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash};
+use windows::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
@@ -258,6 +258,14 @@ pub fn random() -> [u8; 32] {
     let code = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     assert!(code.is_ok(), "Windows has no random numbers");
     bytes
+}
+
+/// Only for the beginning of a WebSocket, which wants it: it keeps no secret.
+pub fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut hash = [0; 20];
+    let code = unsafe { BCryptHash(BCRYPT_SHA1_ALG_HANDLE, None, bytes, &mut hash) };
+    assert!(code.is_ok(), "Windows counts no hash");
+    hash
 }
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {

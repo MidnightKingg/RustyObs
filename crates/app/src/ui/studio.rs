@@ -105,6 +105,14 @@ impl Desk {
         }
     }
 
+    /// Shows viewers this scene, whatever is in the preview.
+    pub(super) fn put_on(&mut self, id: Id) {
+        if self.program.on.scene.id != id {
+            let (way, millis) = self.project.way_to(id);
+            self.go(Some(id), way, millis);
+        }
+    }
+
     pub(super) fn quick(&mut self, quick: &Quick) {
         let way = self.project.way(quick.timed.transition).cloned().unwrap_or(Way::Cut);
         self.go((!quick.black).then_some(self.project.current), way, quick.timed.millis);
@@ -249,6 +257,15 @@ impl Desk {
             self.pull();
         }
         if self.bar.arrived && !response.dragged() {
+            self.bar = Bar::default();
+        }
+    }
+
+    /// Puts the T-bar here, as if by hand.
+    pub(super) fn move_bar(&mut self, along: f32, release: bool) {
+        self.bar.along = if release && along < BACK { 0.0 } else { along };
+        self.pull();
+        if self.bar.arrived {
             self.bar = Bar::default();
         }
     }

@@ -56,7 +56,7 @@ impl Desk {
     }
 
     /// Whether there is anything to do.
-    fn can(&self, act: Act) -> bool {
+    pub(super) fn can(&self, act: Act) -> bool {
         let recording = self.recording.as_ref().map(|r| (r.phase(), r.paused()));
         let seen = |id| self.project.all_layers().find(|l| l.id == id).map(|l| l.visible);
         let muted = |id| self.project.input(id).map(|i| i.muted);
@@ -87,7 +87,7 @@ impl Desk {
         }
     }
 
-    fn act(&mut self, act: Act) {
+    pub(super) fn act(&mut self, act: Act) {
         match act {
             Act::StartStream => self.go_live(),
             Act::StopStream => self.leave_stream(),
@@ -156,7 +156,11 @@ impl Desk {
     /// Hears from the replay buffer.
     pub(super) fn watch_replay(&mut self) {
         let Some(replay) = &self.replay else { return };
-        let (new, status) = (replay.saved().into_iter().map(said).collect(), replay.status.lock().unwrap().clone());
+        let (new, status) = (replay.saved(), replay.status.lock().unwrap().clone());
+        if let Some(Ok(file)) = new.last() {
+            self.remote.replay = Some(file.clone());
+        }
+        let new = new.into_iter().map(said).collect();
         self.heard(new);
         if status.phase == Phase::Off {
             status.trouble.into_iter().for_each(|why| self.notice(why));

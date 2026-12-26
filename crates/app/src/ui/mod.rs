@@ -16,11 +16,13 @@ mod pages;
 mod played;
 mod projectors;
 mod properties;
+mod remote;
 mod scenes;
 mod settings;
 mod sound;
 mod sources;
 mod studio;
+mod tools;
 #[cfg(test)]
 mod tests;
 
@@ -170,6 +172,14 @@ pub struct Desk {
     /// Asks which keys are pressed, when hotkeys are chosen.
     any_key: fn() -> Option<Combo>,
     open_camera: camera::OpenCamera,
+    /// For the programs that control RustyObs.
+    remote: remote::Remote,
+    wake: Option<crate::remote::Wake>,
+    /// The timers of the stream and of the recording.
+    countdowns: [tools::Countdown; 2],
+    /// When it was looked at last which window is in front, and what says so: its title, if it is another program's.
+    switched: Option<Instant>,
+    front: fn() -> Option<String>,
     naming: Option<Naming>,
     devices: Devices,
     asking: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
@@ -247,6 +257,11 @@ impl Desk {
             holding: Vec::new(),
             any_key: keys::any,
             open_camera: rusty_win::camera::Camera::start,
+            remote: Default::default(),
+            wake: None,
+            countdowns: Default::default(),
+            switched: None,
+            front: desk::in_front,
             naming: None,
             devices,
             asking: None,
@@ -290,7 +305,9 @@ impl Desk {
         self.answered();
         self.watch_outputs();
         self.watch_chat();
+        self.follow_front();
         self.direct();
+        self.serve();
         if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.save();
         }
@@ -311,6 +328,8 @@ impl Desk {
         self.answered();
         self.watch_outputs();
         self.watch_chat();
+        self.follow_front();
+        self.serve();
         self.choose_keys(ui.ctx());
         if let Some(why) = self.saver.trouble() {
             self.notice(why);
@@ -604,6 +623,7 @@ impl Desk {
     /// Ends everything that runs, and waits for it.
     pub fn finish(&mut self) {
         self.save();
+        self.leave_programs();
         if let Some(recording) = &self.recording {
             recording.stop();
         }

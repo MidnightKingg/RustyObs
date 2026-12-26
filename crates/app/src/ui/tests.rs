@@ -13,6 +13,8 @@ use super::dialogs::Sure;
 use super::settings::Page;
 use super::*;
 use crate::accounts::tests::Pretend;
+use crate::remote::tests::Deck;
+use serde_json::{Value, json};
 use crate::reel::Phase;
 use crate::settings::{Decay, Destination, Platform, Way, When};
 use crate::stage::Shows;
@@ -21,6 +23,8 @@ use crate::window::Textures;
 thread_local! {
     /// What is held on the keyboard, as far as these tests know. The real one is the user's.
     static HELD: std::cell::Cell<Option<Combo>> = const { std::cell::Cell::new(None) };
+    /// The title of the window in front, which is not that of the user's.
+    static FRONT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 const CTRL: Held = Held { ctrl: true, alt: false, shift: false, win: false };
@@ -85,6 +89,7 @@ impl Stand {
             begun: Instant::now(),
         };
         this.desk.any_key = || HELD.get();
+        this.desk.front = || FRONT.with_borrow(Clone::clone);
         this.desk.open_camera = |gpu| Ok((rusty_win::camera::Camera::open(gpu, &camera_place())?, true));
         this.desk.obs = this.home.join("OBS");
         this.wait(4);
@@ -241,6 +246,10 @@ impl Stand {
 
     fn records(&mut self) {
         self.click("Start Recording");
+        self.recorded();
+    }
+
+    fn recorded(&mut self) {
         self.until("it records", |d| d.recording.as_ref().is_some_and(|r| r.status.lock().unwrap().phase == Phase::On));
     }
 
@@ -332,6 +341,230 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     s.until("the end", |desk| !desk.camera_on());
     assert_eq!(seen(), None);
     assert!(s.desk.notices.iter().any(|n| n.contains("turned off")) && s.desk.prefs.camera == Shows::Program);
+}
+
+/// A program that asks from another thread, as they do, while the window goes on.
+fn asked(s: &mut Stand, deck: &mut Deck, kind: &str, data: Value) -> Result<Value, u64> {
+    let id = deck.ask(kind, data);
+    let answer = std::thread::scope(|t| {
+        let waits = t.spawn(|| deck.answer(&id));
+        while !waits.is_finished() {
+            s.wait(1);
+        }
+        waits.join().unwrap()
+    });
+    let status = &answer["requestStatus"];
+    if status["result"] == true { Ok(answer["responseData"].clone()) } else { Err(status["code"].as_u64().unwrap()) }
+}
+
+/// Turned on in its dialog, with a port that nobody has.
+fn with_a_deck(s: &mut Stand, packed: bool) -> Deck {
+    s.desk.listen(Arc::new(|| ()));
+    s.click("Tools");
+    s.click("WebSocket Server Settings");
+    s.wait(4);
+    s.click("Enable WebSocket server");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let serving = s.desk.dialogs.remote.as_mut().unwrap();
+    let password = serving.password.clone();
+    assert_eq!((password.len(), serving.port), (20, 4455));
+    serving.port = port;
+    s.click("OK");
+    assert!(s.desk.dialogs.remote.is_none() && s.desk.prefs.remote.on);
+    // The password is nowhere as it is.
+    assert!(!serde_json::to_string(&s.desk.prefs).unwrap().contains(&password));
+    let deck = Deck::enter(port, &password, packed, None).ok().unwrap();
+    s.wait(3);
+    deck
+}
+
+#[test]
+fn a_stream_deck_sees_and_changes_the_scenes() {
+    let mut project = quiet_project();
+    let first = project.current;
+    let red = project.add_input(Source::Color { rgb: [255, 0, 0], seen: 1.0 }, project.whole());
+    let mic = project.add_input(Source::Microphone { device: None }, project.whole());
+    let mic = project.layer(mic).unwrap().input;
+    let input = project.layer(red).unwrap().input;
+    project.add_filter(input, "Look", Kind::Invert);
+    let second = project.add_scene();
+    project.rename_scene(second, "Chat");
+    project.current = first;
+    project.transition.transition = project.transitions.iter().find(|t| t.name == "Cut").unwrap().id;
+    let (red_name, mic_name) = (project.input(input).unwrap().name.clone(), project.input(mic).unwrap().name.clone());
+    let mut s = Stand::new(project, folder());
+    let mut deck = with_a_deck(&mut s, true);
+
+    let version = asked(&mut s, &mut deck, "GetVersion", Value::Null).unwrap();
+    // Everything that is said to be there is there, and what holds keys or writes files is not.
+    let all: Vec<String> = version["availableRequests"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_owned()).collect();
+    assert!(all.len() > 80);
+    for kind in all.iter().filter(|k| !k.starts_with("Start") && !k.starts_with("Toggle") && !k.starts_with("Trigger") && *k != "Sleep") {
+        assert_ne!(asked(&mut s, &mut deck, kind, json!({})), Err(204), "{kind}");
+    }
+    for kind in ["GetStreamServiceSettings", "SetStreamServiceSettings", "GetInputSettings", "SetInputSettings", "SetRecordDirectory", "SaveSourceScreenshot", "GetProfileParameter", "SetProfileParameter", "CreateInput", "CallVendorRequest", "Nonsense", "OpenInputNonsense", "GetSceneNonsense"] {
+        assert_eq!(asked(&mut s, &mut deck, kind, json!({ "inputName": red_name, "sceneName": "Chat" })), Err(204), "{kind}");
+    }
+    deck.events.clear();
+
+    let list = asked(&mut s, &mut deck, "GetSceneList", Value::Null).unwrap();
+    assert_eq!((&list["currentProgramSceneName"], &list["currentPreviewSceneName"]), (&json!("Scene"), &Value::Null));
+    // The lowest first.
+    assert_eq!(list["scenes"].as_array().unwrap().iter().map(|s| s["sceneName"].as_str().unwrap()).collect::<Vec<_>>(), ["Chat", "Scene"]);
+    asked(&mut s, &mut deck, "SetCurrentProgramScene", json!({ "sceneName": "Chat" })).unwrap();
+    assert_eq!((s.desk.project.current, s.desk.program.on.scene.id), (second, second));
+    assert_eq!(asked(&mut s, &mut deck, "SetCurrentProgramScene", json!({ "sceneName": "Gone" })), Err(600));
+    assert_eq!(asked(&mut s, &mut deck, "SetCurrentProgramScene", json!({})), Err(300));
+    asked(&mut s, &mut deck, "SetCurrentProgramScene", json!({ "sceneUuid": list["currentProgramSceneUuid"] })).unwrap();
+    assert_eq!(s.desk.project.current, first);
+
+    let items = asked(&mut s, &mut deck, "GetSceneItemList", json!({ "sceneName": "Scene" })).unwrap();
+    assert_eq!((&items["sceneItems"][0]["sourceName"], &items["sceneItems"][0]["inputKind"]), (&json!(red_name), &json!("color_source_v3")));
+    let item = asked(&mut s, &mut deck, "GetSceneItemId", json!({ "sceneName": "Scene", "sourceName": red_name })).unwrap()["sceneItemId"].clone();
+    assert_eq!(item, red);
+    asked(&mut s, &mut deck, "SetSceneItemEnabled", json!({ "sceneName": "Scene", "sceneItemId": item, "sceneItemEnabled": false })).unwrap();
+    assert!(!s.desk.project.layer(red).unwrap().visible);
+    // Not by the name of a scene it is not in, and not with something else in place of a yes or no.
+    assert_eq!(asked(&mut s, &mut deck, "SetSceneItemEnabled", json!({ "sceneName": "Chat", "sceneItemId": item, "sceneItemEnabled": true })), Err(600));
+    assert_eq!(asked(&mut s, &mut deck, "SetSceneItemEnabled", json!({ "sceneName": "Scene", "sceneItemId": item, "sceneItemEnabled": 1 })), Err(401));
+    asked(&mut s, &mut deck, "SetSceneItemEnabled", json!({ "sceneName": "Scene", "sceneItemId": item, "sceneItemEnabled": true })).unwrap();
+
+    assert_eq!(asked(&mut s, &mut deck, "ToggleInputMute", json!({ "inputName": mic_name })).unwrap(), json!({ "inputMuted": true }));
+    assert_eq!(asked(&mut s, &mut deck, "ToggleInputMute", json!({ "inputName": red_name })), Err(602));
+    asked(&mut s, &mut deck, "SetInputVolume", json!({ "inputName": mic_name, "inputVolumeDb": -20.0 })).unwrap();
+    let input_now = s.desk.project.input(mic).unwrap();
+    assert!(input_now.muted && (input_now.volume - 0.1).abs() < 1e-6);
+    assert_eq!(asked(&mut s, &mut deck, "SetInputVolume", json!({ "inputName": mic_name, "inputVolumeDb": 27 })), Err(402));
+    asked(&mut s, &mut deck, "SetSourceFilterEnabled", json!({ "sourceName": red_name, "filterName": "Look", "filterEnabled": false })).unwrap();
+    assert!(!s.desk.project.filters(input)[0].on);
+    s.wait(2);
+    asked(&mut s, &mut deck, "GetStats", Value::Null).unwrap();
+    let events: Vec<&str> = deck.events.iter().map(|e| e["eventType"].as_str().unwrap()).collect();
+    assert_eq!(events, [
+        "CurrentProgramSceneChanged", "CurrentProgramSceneChanged", "SceneItemEnableStateChanged", "SceneItemEnableStateChanged",
+        "InputMuteStateChanged", "InputVolumeChanged", "SourceFilterEnableStateChanged",
+    ], "{:?}", deck.events);
+    assert_eq!(deck.events[5]["eventData"]["inputVolumeDb"].as_f64().unwrap().round(), -20.0);
+    deck.events.clear();
+
+    // What the user does is told too.
+    s.click("Studio Mode");
+    s.desk.project.rename_scene(second, "Talk");
+    asked(&mut s, &mut deck, "SetCurrentPreviewScene", json!({ "sceneName": "Talk" })).unwrap();
+    assert_eq!((s.desk.project.current, s.desk.program.on.scene.id), (second, first));
+    asked(&mut s, &mut deck, "TriggerStudioModeTransition", Value::Null).unwrap();
+    s.until("the other scene is on", |desk| desk.program.on.scene.id == second && desk.program.passing.is_none());
+    s.wait(3);
+    asked(&mut s, &mut deck, "GetStats", Value::Null).unwrap();
+    let events: Vec<&str> = deck.events.iter().map(|e| e["eventType"].as_str().unwrap()).collect();
+    for event in ["StudioModeStateChanged", "SceneNameChanged", "SceneListChanged", "CurrentPreviewSceneChanged", "CurrentProgramSceneChanged"] {
+        assert!(events.contains(&event), "{event} in {events:?}");
+    }
+
+    // Pictures for the keys, also of a scene that is not on.
+    s.desk.project.input_mut(input).unwrap().filters.clear();
+    for (name, format, begins) in [("Scene", "png", "data:image/png;base64,iVBORw0KGgo"), (red_name.as_str(), "jpg", "data:image/jpeg;base64,/9j/")] {
+        let shot = asked(&mut s, &mut deck, "GetSourceScreenshot", json!({ "sourceName": name, "imageFormat": format, "imageWidth": 72 })).unwrap();
+        assert!(shot["imageData"].as_str().unwrap().starts_with(begins), "{name}");
+    }
+    assert_eq!(asked(&mut s, &mut deck, "GetSourceScreenshot", json!({ "sourceName": mic_name, "imageFormat": "png" })), Err(602));
+    assert_eq!(asked(&mut s, &mut deck, "GetSourceScreenshot", json!({ "sourceName": "Scene", "imageFormat": "exe" })), Err(400));
+
+    // Turned off, nobody is there any more.
+    s.click("Tools");
+    s.click("WebSocket Server Settings");
+    s.wait(4);
+    let file = s.shots().join("remote.ppm");
+    s.frame(Some(&file));
+    assert!(s.find("It is on. One program is connected.").is_some());
+    s.click("Enable WebSocket server");
+    s.click("OK");
+    s.wait(3);
+    assert!(s.desk.remote.is_off() && !s.desk.prefs.remote.on);
+}
+
+#[test]
+fn a_stream_deck_records() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let mut deck = with_a_deck(&mut s, false);
+    assert_eq!(asked(&mut s, &mut deck, "StopRecord", Value::Null), Err(501));
+    assert_eq!(asked(&mut s, &mut deck, "PauseRecord", Value::Null), Err(501));
+    assert_eq!(asked(&mut s, &mut deck, "StartReplayBuffer", Value::Null), Err(604));
+    // Nowhere to stream to: it says so instead of doing as if.
+    assert_eq!(asked(&mut s, &mut deck, "StartStream", Value::Null), Err(702));
+    assert_eq!(asked(&mut s, &mut deck, "ToggleRecord", Value::Null).unwrap(), json!({ "outputActive": true }));
+    s.recorded();
+    assert_eq!(asked(&mut s, &mut deck, "StartRecord", Value::Null), Err(500));
+    asked(&mut s, &mut deck, "PauseRecord", Value::Null).unwrap();
+    assert_eq!(asked(&mut s, &mut deck, "PauseRecord", Value::Null), Err(502));
+    assert_eq!(asked(&mut s, &mut deck, "GetRecordStatus", Value::Null).unwrap()["outputPaused"], true);
+    // Not while something is recorded.
+    assert_eq!(asked(&mut s, &mut deck, "SetCurrentProfile", json!({ "profileName": "../x" })), Err(600));
+    asked(&mut s, &mut deck, "ResumeRecord", Value::Null).unwrap();
+    s.wait(10);
+    let file = asked(&mut s, &mut deck, "StopRecord", Value::Null).unwrap()["outputPath"].as_str().unwrap().to_owned();
+    s.until("the end", |desk| desk.recording.is_none());
+    s.wait(2);
+    asked(&mut s, &mut deck, "GetStats", Value::Null).unwrap();
+    assert!(std::fs::metadata(&file).unwrap().len() > 1000);
+    let mut states: Vec<&str> = deck.events.iter().filter(|e| e["eventType"] == "RecordStateChanged").map(|e| e["eventData"]["outputState"].as_str().unwrap().trim_start_matches("OBS_WEBSOCKET_OUTPUT_")).collect();
+    assert_eq!(deck.events.iter().rfind(|e| e["eventType"] == "RecordStateChanged").unwrap()["eventData"]["outputPath"], file);
+    // Those in between can be too short to be seen.
+    states.retain(|s| !["STARTING", "STOPPING"].contains(s));
+    assert_eq!(states, ["STARTED", "PAUSED", "RESUMED", "STOPPED"]);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn scenes_follow_the_window_in_front_and_a_timer_ends_a_recording() {
+    let mut project = quiet_project();
+    let first = project.current;
+    let second = project.add_scene();
+    project.rename_scene(second, "Game");
+    project.current = first;
+    let mut s = Stand::new(project, folder());
+    s.click("Tools");
+    s.click("Automatic Scene Switcher");
+    s.wait(4);
+    s.click("Switch scenes by the window that is in front");
+    s.click("Add Line");
+    s.wait(3);
+    s.press(s.at("Window title 1"));
+    s.write("chess");
+    s.press(s.at("Scene 1"));
+    s.wait(10);
+    s.press(s.near("Game", s.at("Scene 1")));
+    s.wait(3);
+    let file = s.shots().join("switcher.ppm");
+    s.frame(Some(&file));
+    s.click("Close");
+    assert_eq!(s.desk.project.switcher.rules, [("chess".to_owned(), second)]);
+    FRONT.set(Some("Letters - Mail".into()));
+    s.wait(40);
+    assert_eq!(s.desk.project.current, first, "nothing is chosen for other windows");
+    FRONT.set(Some("Chess Masters".into()));
+    s.until("the scene of the game", |desk| desk.program.on.scene.id == second);
+    // RustyObs itself is in front.
+    FRONT.set(None);
+    s.desk.show_scene(first);
+    s.wait(40);
+    assert_eq!(s.desk.project.current, first);
+
+    s.records();
+    s.click("Tools");
+    s.click("Output Timer");
+    s.wait(4);
+    s.desk.prefs.timers.record.seconds = 1;
+    s.click("Stop recording after: Start Timer");
+    s.wait(2);
+    let file = s.shots().join("timer.ppm");
+    s.frame(Some(&file));
+    assert!(s.find("Stop recording after: Stop Timer").is_some());
+    let saved = s.desk.recording.as_ref().unwrap().file();
+    s.until("the timer", |desk| desk.recording.is_none());
+    s.click("Close");
+    assert!(saved.exists());
+    std::fs::remove_file(saved).unwrap();
 }
 
 #[test]

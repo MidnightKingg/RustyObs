@@ -35,9 +35,9 @@ pub(super) struct Pace {
 pub(super) struct Numbers {
     last: Option<(Instant, Duration, u64)>,
     /// In percent of all processors.
-    cpu: f32,
-    fps: f32,
-    memory: u64,
+    pub(super) cpu: f32,
+    pub(super) fps: f32,
+    pub(super) memory: u64,
 }
 
 pub(super) fn time(passed: Duration) -> String {
@@ -458,6 +458,7 @@ impl Desk {
             self.heard(one.join().unwrap_or_default());
         }
         self.watch_replay();
+        self.watch_timers();
         if let Some(recording) = &self.recording {
             let status = recording.status.lock().unwrap().clone();
             if status.phase == Phase::Off {

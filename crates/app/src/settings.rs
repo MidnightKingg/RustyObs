@@ -407,6 +407,54 @@ pub struct Prefs {
     pub projectors: Projectors,
     /// What the virtual camera shows.
     pub camera: Shows,
+    pub remote: Remote,
+    pub timers: Timers,
+}
+
+/// After how long the stream and the recording end by themselves.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timers {
+    pub stream: Timer,
+    pub record: Timer,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timer {
+    pub seconds: u32,
+    /// It starts by itself with each stream or recording.
+    pub always: bool,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self { seconds: 3600, always: false }
+    }
+}
+
+impl Timer {
+    pub fn long(&self) -> Duration {
+        // One of nothing, from a file edited by hand, would end each stream at once.
+        Duration::from_secs(self.seconds.max(1).into())
+    }
+}
+
+/// The server for programs that control RustyObs, such as those for a Stream Deck.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remote {
+    pub on: bool,
+    pub port: u16,
+    /// The password, encrypted by Windows.
+    pub sealed: String,
+}
+
+impl Default for Remote {
+    fn default() -> Self {
+        // As in OBS: programs try this port first.
+        Self { on: false, port: 4455, sealed: String::new() }
+    }
 }
 
 /// How projectors are, and those that are opened with the program: what they show, and on which display.
@@ -551,6 +599,8 @@ impl Default for Prefs {
             chat_not_to: Vec::new(),
             projectors: Projectors::default(),
             camera: Shows::Program,
+            remote: Remote::default(),
+            timers: Timers::default(),
         }
     }
 }

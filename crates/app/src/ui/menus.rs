@@ -70,6 +70,7 @@ impl Desk {
             for shelf in [Shelf::Profiles, Shelf::Scenes] {
                 ui.menu_button(shelf.one(), |ui| self.shelf_menu(ui, shelf));
             }
+            ui.menu_button("Tools", |ui| self.tools_menu(ui));
             ui.menu_button("Help", |ui| {
                 if ui.button("Open the Settings Folder").clicked() {
                     _ = std::fs::create_dir_all(home());

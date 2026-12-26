@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use rusty_core::project::{Align, Size, Text};
-use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE, HGLOBAL};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE};
@@ -14,12 +14,12 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{DEFAULT_CHARSET, LOGFONTW};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
     WICBitmapTransformFlipHorizontal, WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0, WICBitmapTransformRotate90, WICBitmapTransformRotate180,
     WICBitmapEncoderNoCache, WICBitmapTransformRotate270, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPVARIANT};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STREAM_SEEK_END, STREAM_SEEK_SET};
 use windows::core::{BOOL, Error, HSTRING, IUnknown, Interface, Ref, Result, implement};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -88,22 +88,54 @@ pub(crate) fn decode(file: &Path, only_size: bool) -> Result<(Size, Vec<u8>)> {
 /// Writes a picture as a PNG.
 pub fn save(gpu: &Gpu, picture: &Picture, file: &Path) -> Result<()> {
     com();
-    let (pixels, wide, high) = gpu.read_texture(&picture.texture, |data, pitch, desc| (data.chunks(pitch).flat_map(|row| &row[..desc.Width as usize * 4]).copied().collect::<Vec<u8>>(), desc.Width, desc.Height))?;
-    let (is, becomes) = if picture.opaque { (GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat24bppBGR) } else { (GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppBGRA) };
-    unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let stream = factory.CreateStream()?;
+    let stream = unsafe {
+        let stream = factory()?.CreateStream()?;
         stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
-        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        stream
+    };
+    write(gpu, picture, &stream, picture.size, false)
+}
+
+/// A picture of this size as the bytes of a file: a JPEG or a PNG.
+pub fn bytes(gpu: &Gpu, picture: &Picture, size: Size, jpeg: bool) -> Result<Vec<u8>> {
+    com();
+    unsafe {
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        write(gpu, picture, &stream, size, jpeg)?;
+        let mut long = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut long))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let (mut bytes, mut read) = (vec![0; long as usize], 0);
+        stream.Read(bytes.as_mut_ptr().cast(), long as u32, Some(&mut read)).ok()?;
+        bytes.truncate(read as usize);
+        Ok(bytes)
+    }
+}
+
+fn factory() -> Result<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
+fn write(gpu: &Gpu, picture: &Picture, stream: &IStream, size: Size, jpeg: bool) -> Result<()> {
+    let (pixels, wide, high) = gpu.read_texture(&picture.texture, |data, pitch, desc| (data.chunks(pitch).flat_map(|row| &row[..desc.Width as usize * 4]).copied().collect::<Vec<u8>>(), desc.Width, desc.Height))?;
+    let (is, becomes) = if picture.opaque || jpeg { (GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat24bppBGR) } else { (GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppBGRA) };
+    unsafe {
+        let factory = factory()?;
+        let encoder = factory.CreateEncoder(if jpeg { &GUID_ContainerFormatJpeg } else { &GUID_ContainerFormatPng }, std::ptr::null())?;
+        encoder.Initialize(stream, WICBitmapEncoderNoCache)?;
         let (mut frame, mut options) = (None, None);
         encoder.CreateNewFrame(&mut frame, &mut options)?;
         let frame = frame.ok_or_else(Error::empty)?;
         frame.Initialize(options.as_ref())?;
-        frame.SetSize(wide, high)?;
+        frame.SetSize(size.0, size.1)?;
         let mut format = becomes;
         frame.SetPixelFormat(&mut format)?;
-        let source = factory.CreateBitmapFromMemory(wide, high, &is, wide * 4, &pixels)?;
+        let mut source: IWICBitmapSource = factory.CreateBitmapFromMemory(wide, high, &is, wide * 4, &pixels)?.cast()?;
+        if size != (wide, high) {
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&source, size.0, size.1, WICBitmapInterpolationModeFant)?;
+            source = scaler.cast()?;
+        }
         frame.WriteSource(&WICConvertBitmapSource(&format, &source)?, std::ptr::null())?;
         frame.Commit()?;
         encoder.Commit()
@@ -436,6 +468,16 @@ mod tests {
         for (opaque, read) in [(false, pixels), (true, [0, 0, 255, 255, 0, 128, 0, 255])] {
             save(&gpu, &Picture::from_pixels(&gpu, (2, 1), &pixels, opaque).unwrap(), &file).unwrap();
             assert_eq!(decode(&file, false).unwrap(), ((2, 1), read.to_vec()), "{opaque}");
+        }
+        // In memory: larger, and as the other kind of file.
+        let whole = Picture::from_pixels(&gpu, (2, 2), &[0, 0, 255, 255].repeat(4), true).unwrap();
+        for (jpeg, begins) in [(false, &b"\x89PNG"[..]), (true, b"\xFF\xD8\xFF")] {
+            let bytes = bytes(&gpu, &whole, (16, 8), jpeg).unwrap();
+            assert!(bytes.starts_with(begins));
+            std::fs::write(&file, bytes).unwrap();
+            let (size, pixels) = decode(&file, false).unwrap();
+            assert_eq!(size, (16, 8));
+            assert!(pixels.chunks(4).all(|p| p[0] < 5 && p[1] < 5 && p[2] > 250), "{:?}", &pixels[..4]);
         }
         std::fs::remove_file(file).unwrap();
     }

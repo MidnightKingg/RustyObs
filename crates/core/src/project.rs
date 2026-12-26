@@ -313,6 +313,25 @@ impl Scene {
     }
 }
 
+/// Goes to a scene when a window is in front.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Switcher {
+    pub on: bool,
+    /// Words that are in the title of the window, and its scene.
+    pub rules: Vec<(String, Id)>,
+    /// For all other windows. Without one the scene stays.
+    pub otherwise: Option<Id>,
+}
+
+impl Switcher {
+    pub fn scene_for(&self, title: &str) -> Option<Id> {
+        let title = title.to_lowercase();
+        let fits = |words: &str| !words.trim().is_empty() && title.contains(&words.trim().to_lowercase());
+        self.rules.iter().find(|(words, _)| fits(words)).map(|(_, scene)| *scene).or(self.otherwise)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub canvas: Size,
@@ -328,6 +347,8 @@ pub struct Project {
     /// The buttons of the Studio Mode.
     #[serde(default)]
     pub quick: Vec<Quick>,
+    #[serde(default)]
+    pub switcher: Switcher,
     /// Those for something in here. They stay when it is removed: that can be undone.
     #[serde(default)]
     pub hotkeys: Vec<Hotkey>,
@@ -338,7 +359,7 @@ pub struct Project {
 
 impl Project {
     pub fn new(canvas: Size) -> Self {
-        let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), hotkeys: Vec::new(), last: 1 };
+        let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), switcher: Switcher::default(), hotkeys: Vec::new(), last: 1 };
         new.usual_transitions();
         new
     }
@@ -735,6 +756,9 @@ impl Project {
             timed.millis = timed.millis.clamp(SHORTEST, LONGEST);
         }
         project.hotkeys.retain(|h| h.act.of().is_some_and(|id| seen.contains(&id)));
+        let there = |id: &Id| project.scenes.iter().any(|s| s.id == *id);
+        project.switcher.rules.retain(|(_, scene)| there(scene));
+        project.switcher.otherwise = project.switcher.otherwise.filter(there);
         project.last = seen.iter().copied().max().unwrap_or(1).max(project.last);
         // 0 is none, and there have to be numbers left for what is new.
         if seen.contains(&0) || project.last > Id::MAX / 2 {
