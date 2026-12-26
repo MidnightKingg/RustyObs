@@ -38,6 +38,8 @@ pub(super) struct Dialogs {
     pub interact: Option<Id>,
     /// The address in the properties of a web page, while they are open.
     pub typed: Typed,
+    /// The ID of an app at a platform, in the settings.
+    pub setup: Option<super::chat::Setup>,
     /// What of an OBS is imported.
     pub moving: Option<Moving>,
     /// About what was imported.

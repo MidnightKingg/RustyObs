@@ -1,19 +1,23 @@
 //! Streaming, recording and replays: the buttons, the platforms, and how it all is doing.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{CornerRadius, Popup, Rect, RichText, Sense, Ui, pos2, vec2};
+use rusty_core::project::Size;
 use rusty_win::clock;
+use rusty_win::encode::Backend;
 
 use super::dialogs::Sure;
 use super::docks::{Dock, hint, with_tools};
 use super::settings::Page;
 use super::{Desk, quiet};
+use crate::accounts::Accounts;
 use crate::look::{self, Icon, tone};
 use crate::record::Recording;
 use crate::reel::{Phase, Status};
-use crate::settings::Platform;
-use crate::stream::Broadcast;
+use crate::settings::{Destination, Platform, Settings};
+use crate::stream::{Broadcast, Goal};
 
 /// The second click of a double click would do the opposite of the first.
 const TWICE: Duration = Duration::from_millis(700);
@@ -48,6 +52,14 @@ pub(super) fn bytes(count: u64) -> String {
 
 fn share(part: u64, whole: u64) -> String {
     format!("{part} ({:.1}%)", if whole == 0 { 0.0 } else { part as f64 * 100.0 / whole as f64 })
+}
+
+/// Where a stream goes and how, or what is missing for it.
+fn goal(settings: &Settings, accounts: &Arc<Accounts>, to: &Destination, canvas: Size, backend: &Backend) -> Result<Goal, String> {
+    if to.account && accounts.user(to.platform).is_none() {
+        return Err(format!("{}: connect your account first, or enter a stream key: Settings, Stream.", to.title()));
+    }
+    Ok(Goal { door: accounts.door(to), ..settings.goal(to, canvas, backend)? })
 }
 
 impl Desk {
@@ -224,7 +236,8 @@ impl Desk {
         let right = rect.right() - 8.0 - galley.size().x;
         painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
         let ink = if destination.on { tone().text } else { tone().dim };
-        look::short_text(painter, pos2(rect.left() + 46.0, rect.center().y), right - rect.left() - 52.0, &title, egui::FontId::proportional(13.0), ink);
+        look::platform_mark(painter, Rect::from_center_size(pos2(rect.left() + 52.0, rect.center().y), vec2(16.0, 16.0)), destination.platform, if destination.on { 1.0 } else { 0.5 });
+        look::short_text(painter, pos2(rect.left() + 65.0, rect.center().y), right - rect.left() - 71.0, &title, egui::FontId::proportional(13.0), ink);
         if let Some(why) = why {
             response.on_hover_text(why);
         }
@@ -251,7 +264,7 @@ impl Desk {
             if !destination.on || there.contains(&destination.id) {
                 continue;
             }
-            match self.settings.goal(destination, self.project.canvas, &backend) {
+            match goal(&self.settings, &self.accounts, destination, self.project.canvas, &backend) {
                 Ok(goal) => broadcast.add(goal),
                 Err(why) => {
                     self.settings.destinations[at].on = false;
@@ -374,9 +387,9 @@ impl Desk {
 
     pub(super) fn go_live(&mut self) {
         let backend = self.devices.backend_now();
-        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| self.settings.goal(d, self.project.canvas, &backend)).collect();
+        let on: Vec<_> = self.settings.destinations.iter().filter(|d| d.on).map(|d| goal(&self.settings, &self.accounts, d, self.project.canvas, &backend)).collect();
         if on.is_empty() {
-            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform and your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
+            self.notice(if self.settings.destinations.is_empty() { "Add where you stream to first: a platform, with your account or your stream key." } else { "Switch on where to stream to first, in the dock Platforms." });
             if self.settings.destinations.is_empty() {
                 self.stream_settings();
             }

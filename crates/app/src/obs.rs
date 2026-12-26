@@ -259,6 +259,9 @@ pub fn profile(folder: &Path, keys: bool, notes: &mut Notes) -> Result<Profile, 
     settings.hotkeys.sort_by_key(|h| (h.act.name(), h.combo.key));
     settings.hotkeys.dedup();
     destination(&mut settings, &json("service.json"), keys, &mut told);
+    if let login @ ("Twitch" | "YouTube") = ini.word("Auth", "Type").split(' ').next().unwrap_or_default() {
+        told(About::Other, format!("Stream: OBS was logged in to {login}. Connect your account here too: Settings, Stream."));
+    }
 
     let speed = ini.number("Audio", "MeterDecayRate", 23.53) as f32;
     let decay = [Decay::Fast, Decay::Medium, Decay::Slow].into_iter().min_by(|a, b| (a.speed() - speed).abs().total_cmp(&(b.speed() - speed).abs())).unwrap_or_default();
@@ -494,6 +497,9 @@ mod tests {
         assert_eq!((got.settings.record_stream, got.settings.fps, got.settings.file, got.canvas, notes.len()), (true, 30, Container::Mp4, (1920, 1080), 0));
         let (got, _) = read("lossless", "[SimpleOutput]\nRecQuality=Lossless\n", &[]);
         assert!(recorded(got.settings.record.codec).unwrap().lossless && !got.settings.record_stream);
+        // A login is only good for OBS itself.
+        let (_, notes) = read("login", "[Auth]\nType=YouTube - RTMPS\n[YouTube]\nToken=secret\n", &[]);
+        assert!(matches!(&notes[&About::Other][..], [one] if one.contains("logged in to YouTube.") && !one.contains("secret")), "{notes:?}");
     }
 
     #[test]

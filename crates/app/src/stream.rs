@@ -25,6 +25,16 @@ const BEHIND: u32 = 3000;
 const TURN: Duration = Duration::from_millis(500);
 /// The longest between two tries.
 const LONGEST: Duration = Duration::from_secs(30);
+/// After so long without a stream a platform may have ended it, and has to be asked again.
+const FORGOTTEN: Duration = Duration::from_secs(60);
+
+/// Finds out where a stream goes, if the platform has to be asked for that first.
+pub trait Door: Send + Sync {
+    /// The server, and the key.
+    fn open(&self) -> Result<(Address, String), String>;
+    /// The stream is over, or came to nothing.
+    fn close(&self) {}
+}
 
 /// Where a stream goes, and how it is encoded for there. The key is in memory only while it is needed.
 #[derive(Clone)]
@@ -33,6 +43,8 @@ pub struct Goal {
     pub encoding: Settings,
     pub address: Address,
     pub key: String,
+    /// What it says is taken instead of these two.
+    pub door: Option<Arc<dyn Door>>,
     /// The track of sound that is heard there.
     pub track: usize,
     /// By how much viewers see everything later.
@@ -65,15 +77,23 @@ impl Broadcast {
     }
 
     /// Goes to one more, or tries again one that had ended.
-    pub fn add(&mut self, goal: Goal) {
+    pub fn add(&mut self, mut goal: Goal) {
         self.remove(goal.id);
         let (status, stop, leave): (Told, Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
         tell(&status, |s| s.phase = Phase::Starting);
         self.channels.push(Channel { id: goal.id, status: status.clone(), stop: stop.clone(), leave: leave.clone() });
         let kit = self.kit.clone();
-        thread::spawn(move || match kit.reel(&goal.encoding, 1 << goal.track) {
-            Ok((_reel, items)) => Sender { items, goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
-            Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why))),
+        thread::spawn(move || {
+            let door = goal.door.clone();
+            let ready = door.as_ref().map_or(Ok(None), |door| door.open().map(Some)).and_then(|way| {
+                way.into_iter().for_each(|way| (goal.address, goal.key) = way);
+                if stop.load(Ordering::Relaxed) { Err(String::new()) } else { kit.reel(&goal.encoding, 1 << goal.track) }
+            });
+            match ready {
+                Ok((_reel, items)) => Sender { items, goal, status, stop, leave, cue: Cue::default(), late: VecDeque::new() }.run(),
+                Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why).filter(|why| !why.is_empty()))),
+            }
+            door.iter().for_each(|door| door.close());
         });
     }
 
@@ -219,12 +239,15 @@ struct Tag {
 impl Sender {
     fn run(mut self) {
         let (mut pause, mut was_live) = (Duration::from_secs(1), false);
+        let mut asked = Instant::now();
         self.gather();
         let trouble = loop {
             let end = match self.connect() {
                 Ok(publisher) => {
                     (pause, was_live) = (Duration::from_secs(1), true);
-                    self.publish(publisher)
+                    let end = self.publish(publisher);
+                    asked = Instant::now();
+                    end
                 }
                 Err(e) => End::Lost(e),
             };
@@ -241,6 +264,13 @@ impl Sender {
                 Ok(()) => pause = (pause * 2).min(LONGEST),
                 Err(End::Failed(why)) => break Some(why),
                 Err(_) => break None,
+            }
+            if asked.elapsed() > FORGOTTEN
+                && let Some(door) = &self.goal.door
+            {
+                asked = Instant::now();
+                // If it does not say, it goes on trying as before.
+                door.open().into_iter().for_each(|way| (self.goal.address, self.goal.key) = way);
             }
         };
         tell(&self.status, |s| (s.phase, s.since, s.trouble) = (Phase::Off, None, trouble));
@@ -446,7 +476,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(1), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
+        Sender { items: feed.listen(1), goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), cue: Cue::default(), late: VecDeque::new() }
     }
 
     fn greet(client: &mut TcpStream) {

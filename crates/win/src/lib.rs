@@ -20,6 +20,7 @@ pub mod secret;
 pub mod show;
 pub mod sound;
 mod video;
+pub mod web;
 pub mod webcam;
 
 pub use windows::core::{Error, Result};

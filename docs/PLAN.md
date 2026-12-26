@@ -63,10 +63,11 @@ icons are RustyObs' own.
 - [x] Import of a whole OBS, the installed one or one in any folder: profiles with stream keys (encrypted at once),
   scene collections, hotkeys, browser docks and the settings of the program. Each part can be left out, and what is
   different here is listed
-- [ ] Log in to Twitch, YouTube and Kick instead of entering a key; the best server is found by itself
-- [ ] One chat for all platforms with the mark of each, and a choice of where to write
-- [ ] One list of follows, subscriptions, gifts and raids
-- [ ] What is kept is encrypted by Windows on this computer; nothing goes through a server of ours
+- [x] Log in to Twitch, YouTube and Kick instead of entering a key; the best server is found by itself
+- [x] One chat for all platforms with the mark of each, and a choice of where to write. Kick lets no program read
+  its chat: there it is only written to, and its own page fits in a dock
+- [x] One list of follows, subscriptions, gifts and raids
+- [x] What is kept is encrypted by Windows on this computer; nothing goes through a server of ours
 
 ## 8. Outputs
 

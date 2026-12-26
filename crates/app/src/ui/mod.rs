@@ -3,6 +3,7 @@
 mod acts;
 mod audio;
 mod canvas;
+mod chat;
 mod dialogs;
 mod docks;
 mod filters;
@@ -37,6 +38,8 @@ use rusty_win::gpu::Picture;
 use rusty_win::encode::Backend;
 use rusty_win::{ask, desk, draw, ffmpeg, keys, sound as devices, webcam};
 
+use crate::accounts::{Accounts, Web};
+use crate::chat::Room;
 use crate::library::Shelf;
 use crate::look::{self, Icon, tone};
 use crate::mixer::Tuning;
@@ -117,6 +120,10 @@ pub struct Desk {
     saver: Saver,
     /// Where OBS keeps its scene collections.
     obs: PathBuf,
+    accounts: Arc<Accounts>,
+    chat: Room,
+    /// What is written for the chat, and not sent yet.
+    writing: String,
     window: isize,
     chosen: Option<Id>,
     /// Others that are chosen with it.
@@ -181,12 +188,13 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(studio: Studio, (prefs, project, settings): (Prefs, Project, Settings), home: PathBuf, window: isize, notices: Vec<String>) -> Self {
+    pub fn new(studio: Studio, (prefs, project, settings): (Prefs, Project, Settings), home: PathBuf, window: isize, mut notices: Vec<String>, web: Arc<dyn Web>) -> Self {
         desk::hide_from_capture(window, prefs.hidden);
         ffmpeg::choose(&prefs.ffmpeg);
         let mut devices = Devices::default();
         // It has to be known when the first stream begins.
         devices.backend();
+        let accounts = Accounts::open(home.join("accounts.dat"), web, &mut notices);
         Self {
             studio,
             pictures: HashMap::new(),
@@ -204,6 +212,9 @@ impl Desk {
             pasting: false,
             changed: None,
             history: History::default(),
+            chat: Room::new(accounts.clone()),
+            writing: String::new(),
+            accounts,
             saver: Saver::new(home),
             obs: crate::obs::installed(),
             window,
@@ -265,6 +276,7 @@ impl Desk {
     pub fn unseen(&mut self) {
         self.answered();
         self.watch_outputs();
+        self.watch_chat();
         self.direct();
         if self.changed.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.save();
@@ -290,6 +302,7 @@ impl Desk {
         }
         self.answered();
         self.watch_outputs();
+        self.watch_chat();
         self.choose_keys(ui.ctx());
         if let Some(why) = self.saver.trouble() {
             self.notice(why);

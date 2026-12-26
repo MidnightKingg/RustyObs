@@ -20,7 +20,7 @@ use crate::film::Take;
 use crate::record::{Recording, Replay};
 use crate::reel::Phase;
 use crate::stage::{Studio, whole};
-use crate::stream::{Broadcast, Goal};
+use crate::stream::{Broadcast, Door, Goal};
 
 /// A folder that goes away with the test.
 struct Folder(PathBuf);
@@ -265,7 +265,7 @@ impl Server {
     }
 
     fn goal(id: u64, port: u16, encoding: Settings) -> Goal {
-        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into(), track: 0, delay: Duration::ZERO }
+        Goal { id, encoding, address: Address::parse(&format!("rtmp://127.0.0.1:{port}/live")).unwrap(), key: "key".into(), door: None, track: 0, delay: Duration::ZERO }
     }
 }
 
@@ -460,6 +460,44 @@ fn a_stream_with_a_delay_ends_when_all_was_seen() {
     let (white, loud) = onsets(&server.1);
     println!("white {white:.0?} loud {loud:.0?}");
     assert!(white.len() >= 6 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
+}
+
+/// Stands for a platform that says where the stream goes, and counts what it is asked.
+struct Porter(Result<u16, String>, Mutex<[u32; 2]>);
+
+impl Door for Porter {
+    fn open(&self) -> Result<(Address, String), String> {
+        self.1.lock().unwrap()[0] += 1;
+        self.0.clone().map(|port| (Server::goal(1, port, Settings::default()).address, "key".into()))
+    }
+
+    fn close(&self) {
+        self.1.lock().unwrap()[1] += 1;
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_platform_is_asked_where_the_stream_goes() {
+    let folder = Folder::new("door");
+    let mut server = Server::start(19_373, folder.0.join("door.mkv"));
+    let mut project = Project::new((640, 360));
+    project.add_input(Source::Color { rgb: [0; 3], seen: 1.0 }, project.whole());
+    let mut signal = Signal::of(project, 30);
+    sleep(Duration::from_millis(700));
+    let encoding = Settings { fps: 30, ..signal.settings(Quality::Steady(2_000_000)) };
+    let doors = [Porter(Ok(19_373), Mutex::default()), Porter(Err("log in again".into()), Mutex::default())].map(Arc::new);
+    // Where it would go without being asked, nobody is.
+    let goals = doors.iter().zip(1..).map(|(door, id)| Goal { key: String::new(), door: Some(door.clone()), ..Server::goal(id, 9, encoding.clone()) }).collect();
+    let broadcast = Broadcast::start(signal.studio.kit(), goals);
+    for _ in 0..3 {
+        signal.flash(Duration::from_millis(700));
+    }
+    let status = |n: usize| broadcast.channels[n].status.lock().unwrap().clone();
+    assert_eq!((status(0).phase, status(1).phase, status(1).trouble.as_deref()), (Phase::On, Phase::Off, Some("log in again")));
+    drop(broadcast);
+    assert!(server.0.wait().unwrap().success());
+    wait_for("both are told that it is over", || doors.iter().all(|door| *door.1.lock().unwrap() == [1, 1]));
 }
 
 #[test]

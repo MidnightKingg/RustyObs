@@ -145,7 +145,10 @@ impl Sheet {
     }
 
     pub fn add(&mut self, platform: Platform) {
+        // An account has one stream: a second destination of the same platform is another channel.
+        let account = platform != Platform::Other && !self.settings.destinations.iter().any(|d| d.platform == platform && d.account);
         self.settings.add_destination(platform);
+        self.settings.destinations.iter_mut().rev().take(1).for_each(|d| d.account = account);
     }
 }
 
@@ -209,6 +212,9 @@ impl Desk {
             None if left && self.asking.is_none() => {}
             None => self.dialogs.sheet = Some(sheet),
         }
+        if self.dialogs.sheet.is_none() {
+            self.dialogs.setup = None;
+        }
     }
 
     fn take_over(&mut self, mut sheet: Sheet) {
@@ -262,7 +268,7 @@ impl Desk {
                 });
             });
         });
-        ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts the keys so that only you can read them, on this computer."));
+        ui.label(quiet("All that are switched on get the stream at the same time. Windows encrypts your keys and your logins so that only you can use them, on this computer."));
         let backend = self.devices.backend();
         let mut gone = None;
         // To look sizes up in while they are changed.
@@ -292,20 +298,26 @@ impl Desk {
     }
 
     /// Returns whether it should be removed.
-    fn edit_destination(&self, ui: &mut Ui, destination: &mut Destination, key: &mut String, choices: &Choices) -> bool {
+    fn edit_destination(&mut self, ui: &mut Ui, destination: &mut Destination, key: &mut String, choices: &Choices) -> bool {
         // One that has ended can be put right while the others go on.
         let live = self.broadcast.as_ref().is_some_and(|b| b.channels.iter().any(|c| c.id == destination.id && c.status.lock().unwrap().phase != Phase::Off));
         let title = destination.title().to_owned();
         let gone = ui
             .horizontal(|ui| {
                 look::switch(ui, &mut destination.on, &format!("Use {title}"));
+                let (mark, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                look::platform_mark(ui.painter(), mark, destination.platform, 1.0);
                 ui.label(RichText::new(&title).font(look::strong(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add_enabled_ui(!live, |ui| look::icon_button(ui, Icon::Remove, &format!("Remove {title}"))).inner.clicked()).inner
             })
             .inner;
         ui.add_enabled_ui(!live, |ui| {
             field(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut destination.name).hint_text(destination.platform.name()).desired_width(ui.available_width()).char_limit(40)));
-            field(ui, "Stream Key", |ui| {
+            if destination.platform != Platform::Other {
+                self.edit_connection(ui, destination);
+            }
+            let by_key = !destination.account;
+            by_key.then(|| field(ui, "Stream Key", |ui| {
                 let saved = !destination.sealed.is_empty();
                 let hint = if saved { "Saved. Paste another one to replace it" } else { "Paste it here" };
                 let wide = ui.available_width() - if saved { 90.0 } else { 0.0 };
@@ -318,8 +330,8 @@ impl Desk {
                     ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(typed.id));
                 }
                 typed
-            });
-            field(ui, "Server", |ui| ui.add(TextEdit::singleline(&mut destination.server).hint_text(destination.platform.server()).desired_width(ui.available_width()).char_limit(300)));
+            }));
+            self.edit_server(ui, destination);
             let (platform, now) = (destination.platform, destination.way.clone());
             let best = format!("Best for {}", platform.name());
             let ways = [(Way::Best, best.as_str()), (Way::Shared, "As set on the page Output"), (Way::Own(Coding::default()), "Its own")];
@@ -345,7 +357,9 @@ impl Desk {
             }
         });
         field(ui, "", |ui| ui.add(egui::Label::new(quiet(choices.said(destination))).wrap()));
-        field(ui, "", |ui| ui.add(egui::Label::new(quiet(destination.platform.where_is_the_key())).wrap()));
+        if !destination.account {
+            field(ui, "", |ui| ui.add(egui::Label::new(quiet(destination.platform.where_is_the_key())).wrap()));
+        }
         match destination.address() {
             None if destination.platform == Platform::Other && destination.server.trim().is_empty() => {}
             None => _ = ui.colored_label(tone().warn, "The server has to look like rtmps://live.example.com/app"),

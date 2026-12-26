@@ -25,7 +25,7 @@ use crate::library::{self, FIRST, Shelf};
 use crate::stream::Goal;
 use crate::ui::Layout;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     #[default]
@@ -180,24 +180,35 @@ fn mend_height(height: &mut u32) {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+/// Who can see a broadcast at YouTube, in its own words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    #[default]
+    Public,
+    /// All who know the address.
+    Unlisted,
+    Private,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Destination {
     pub id: u64,
     pub platform: Platform,
-    #[serde(default)]
+    /// The platform gives the key to who is logged in there: see `accounts`.
+    pub account: bool,
+    /// What a broadcast at YouTube is called, and who can see it.
+    pub title: String,
+    pub privacy: Privacy,
     pub name: String,
     /// Empty: that of the platform.
-    #[serde(default)]
     pub server: String,
     /// The key, sealed by Windows for this user of this computer.
-    #[serde(default)]
     pub sealed: String,
-    #[serde(default)]
     pub on: bool,
-    #[serde(default)]
     pub way: Way,
     /// The user wants to stream there although nothing on the way is encrypted.
-    #[serde(default)]
     pub unencrypted: bool,
 }
 
@@ -217,11 +228,12 @@ impl Destination {
         if !address.encrypted && !address.is_here() && !self.unencrypted {
             return Err(format!("{title}: this server is not encrypted, so others on the way could read your key and your stream. Use rtmps:// if there is one, or allow it: Settings, Stream."));
         }
-        if self.sealed.is_empty() {
-            return Err(format!("{title}: the stream key is missing."));
-        }
-        let key = secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?;
-        Ok(Goal { id: self.id, encoding, address, key, track: 0, delay: Duration::ZERO })
+        let key = match () {
+            () if self.account => String::new(),
+            () if self.sealed.is_empty() => return Err(format!("{title}: the stream key is missing.")),
+            () => secret::open(&self.sealed).ok_or_else(|| format!("{title}: the stream key was saved by another user or on another computer. Enter it again."))?,
+        };
+        Ok(Goal { id: self.id, encoding, address, key, door: None, track: 0, delay: Duration::ZERO })
     }
 }
 
@@ -387,6 +399,10 @@ pub struct Prefs {
     pub hotkeys: When,
     pub decay: Decay,
     pub colors: Colors,
+    /// An account was connected once, and the docks of the chat were shown.
+    pub met_chat: bool,
+    /// Where the user does not want to write to, of the chats that are connected.
+    pub chat_not_to: Vec<Platform>,
 }
 
 /// When hotkeys do something.
@@ -517,6 +533,8 @@ impl Default for Prefs {
             hotkeys: When::default(),
             decay: Decay::default(),
             colors: Colors::default(),
+            met_chat: false,
+            chat_not_to: Vec::new(),
         }
     }
 }
@@ -593,12 +611,13 @@ impl Settings {
         self.record_as(if recorded(self.record.codec).is_ok() { self.record.codec } else { Codec::H264 });
         let mut seen = std::collections::HashSet::new();
         self.destinations.retain(|d| seen.insert(d.id));
+        self.destinations.iter_mut().for_each(|d| d.account &= d.platform != Platform::Other);
         self
     }
 
     pub fn add_destination(&mut self, platform: Platform) {
         let id = self.destinations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
-        self.destinations.push(Destination { id, platform, name: String::new(), server: String::new(), sealed: String::new(), on: true, way: Way::Best, unencrypted: false });
+        self.destinations.push(Destination { id, platform, on: true, ..Destination::default() });
     }
 
     /// Records in this codec, in a file that takes it.

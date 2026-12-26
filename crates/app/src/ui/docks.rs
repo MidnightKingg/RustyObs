@@ -21,13 +21,15 @@ pub enum Dock {
     Platforms,
     Transitions,
     Controls,
+    Chat,
+    Activity,
     Stats,
     /// A web page of the user's, by its number.
     Page(u32),
 }
 
 impl Dock {
-    pub const ALL: [Self; 7] = [Self::Scenes, Self::Sources, Self::Mixer, Self::Platforms, Self::Transitions, Self::Controls, Self::Stats];
+    pub const ALL: [Self; 9] = [Self::Scenes, Self::Sources, Self::Mixer, Self::Platforms, Self::Transitions, Self::Controls, Self::Chat, Self::Activity, Self::Stats];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +39,8 @@ impl Dock {
             Self::Platforms => "Platforms",
             Self::Transitions => "Scene Transitions",
             Self::Controls => "Controls",
+            Self::Chat => "Chat",
+            Self::Activity => "Activity Feed",
             Self::Stats => "Stats",
             Self::Page(_) => "Browser",
         }
@@ -51,7 +55,8 @@ impl Dock {
             Self::Platforms => (Area::Bottom, 1.05, true),
             Self::Transitions => (Area::Bottom, 0.95, true),
             Self::Controls => (Area::Bottom, 0.95, true),
-            Self::Stats => (Area::Right, 1.0, false),
+            Self::Chat => (Area::Right, 2.0, false),
+            Self::Activity | Self::Stats => (Area::Right, 1.0, false),
             Self::Page(_) => (Area::Right, 1.0, true),
         };
         Place { dock: self, area, share, shown }
@@ -369,6 +374,8 @@ impl Desk {
                 Dock::Platforms => self.platforms(ui),
                 Dock::Transitions => self.transitions(ui),
                 Dock::Controls => self.controls(ui),
+                Dock::Chat => self.chat_dock(ui),
+                Dock::Activity => self.activity_dock(ui),
                 Dock::Stats => self.stats(ui),
                 Dock::Page(id) => self.page_dock(ui, id),
             }

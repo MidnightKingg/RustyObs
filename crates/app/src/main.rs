@@ -3,6 +3,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
+mod chat;
 mod feed;
 mod film;
 mod library;
@@ -131,7 +133,7 @@ impl Open {
             }
         };
         let studio = Studio::start(&gpu, &saved.1, saved.2.fps, home.join("Browser"), drawn).map_err(graphics)?;
-        let mut desk = Desk::new(studio, saved, home, handle, notices);
+        let mut desk = Desk::new(studio, saved, home, handle, notices, Arc::new(accounts::Internet));
         let pressed = proxy.clone();
         desk.watch = Some(keys::Watch::start(move |key, down, held| _ = pressed.send_event(Event::Key(key, down, held))));
         window.set_visible(true);
