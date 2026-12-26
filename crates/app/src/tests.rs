@@ -613,12 +613,18 @@ fn a_click_is_where_it_was() {
     let mut aac = rusty_win::aac::Aac::new(160_000).unwrap();
     let file = folder.0.join("click.mp4");
     let mut mp4 = Mp4::new(std::fs::File::create(&file).unwrap(), vec![Track::Audio(aac.format())]).unwrap();
+    let mut packets = Vec::new();
     for block in 0..100 {
         let sound: Vec<_> = (0..480).map(|n| if block * 480 + n >= 10_000 { [if n % 48 < 24 { 0.8f32 } else { -0.8 }; 2] } else { [0.0; 2] }).collect();
-        for packet in aac.encode(&sound).unwrap() {
-            mp4.push(0, packet).unwrap();
-        }
+        packets.extend(aac.encode(&sound).unwrap());
     }
+    // FFmpeg gives them in its own time.
+    let end = Instant::now() + Duration::from_secs(10);
+    while packets.len() < 20 && Instant::now() < end {
+        sleep(Duration::from_millis(5));
+        packets.extend(aac.encode(&[]).unwrap());
+    }
+    packets.into_iter().for_each(|packet| mp4.push(0, packet).unwrap());
     mp4.finish().unwrap();
     let pcm = run("ffmpeg", &["-v", "error", "-i", file.to_str().unwrap(), "-f", "s16le", "-ac", "1", "-ar", "48000", "-"]);
     let at = pcm.as_chunks().0.iter().position(|b| i16::from_le_bytes(*b).unsigned_abs() > 8000).unwrap();

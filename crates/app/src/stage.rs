@@ -304,9 +304,12 @@ impl Stage {
             let wait = time(frame) - now();
             if wait > 0 {
                 thread::sleep(Duration::from_nanos(wait as u64 * 100));
-            } else if -wait > long {
+            }
+            // A busy computer can wake it long after that. What is seen now must not get the time of a picture before.
+            let late = now() - time(frame);
+            if late > long {
                 // Too late for this one: goes on with the one that is due.
-                let missed = -wait / long;
+                let missed = late / long;
                 frame += missed;
                 shared.missed.fetch_add(missed as u64, Ordering::Relaxed);
                 shared.outputs.lock().unwrap().iter().for_each(|o| _ = o.lost.fetch_add((missed / o.every) as u64, Ordering::Relaxed));
