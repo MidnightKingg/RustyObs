@@ -221,48 +221,24 @@ func retina() -> CGDirectDisplayID? {
         } else { await k.begin() }
     }
     await measure(kinds, "on the desktop")
-    let other = Process(); other.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]); other.arguments = ["big"]
-    try? other.run()
-    await wait(5)
-    say("   in front: \(NSWorkspace.shared.frontmostApplication?.processIdentifier == other.processIdentifier)")
-    await measure(kinds, "while another program fills the display")
+    let big = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 500, height: 400), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+    big.isReleasedWhenClosed = false; big.collectionBehavior = .fullScreenPrimary; big.backgroundColor = .purple
+    big.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    await wait(0.5); big.toggleFullScreen(nil); await wait(3)
+    await measure(kinds, "while a window of ours fills the display: \(big.styleMask.contains(.fullScreen)) \(big.frame)")
     let late = Kind("K as A, opened now", level: under, behavior: all.union(.stationary)); await late.begin(); kinds.append(late)
-    let again = Kind("L as A, stream begun again", level: under, behavior: all.union(.stationary)); await again.begin(); await wait(0.5); try? await again.stream?.stopCapture(); await again.begin(); kinds.append(again)
-    let polled = kinds[0]
-    if let c = await content(own: true), let one = c.windows.first(where: { $0.windowID == CGWindowID(polled.window.windowNumber) }) {
-        let how = SCStreamConfiguration(); how.width = 320; how.height = 180; how.pixelFormat = kCVPixelFormatType_32BGRA; how.colorSpaceName = CGColorSpace.sRGB
-        let since = Date(); var different = Set<String>(); var n = 0
-        while Date().timeIntervalSince(since) < 2 {
-            if let b = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: SCContentFilter(desktopIndependentWindow: one), configuration: how), let p = b.imageBuffer {
-                let r = Raw(); r.last = p; different.insert(r.at([(80, 90), (240, 90)])); n += 1
-            } else { say("   no single picture"); break }
-        }
-        say("   single pictures of A: \(n) in 2 s, \(different.count) different, such as \(different.first ?? "")")
-    }
-    // The one that is raised only while something fills the display.
-    kinds[7].window.level = NSWindow.Level(Int(CGWindowLevelForKey(.statusWindow))); kinds[7].window.alphaValue = 0
-    await measure(kinds, "the same, H is raised with alpha 0 now")
-    other.terminate(); other.waitUntilExit()
-    await wait(3)
+    try? await kinds[0].stream?.stopCapture(); await kinds[0].begin()
+    kinds[1].window.orderOut(nil); kinds[1].window.orderFrontRegardless()
+    await measure(kinds, "the same, A's stream begun again, B's window shown again")
+    big.toggleFullScreen(nil); await wait(3)
     await measure(kinds, "on the desktop again")
+    // As a projector does it: a window without a frame, as large as the display, above the menu bar.
+    let over = NSWindow(contentRect: screen, styleMask: .borderless, backing: .buffered, defer: false)
+    over.isReleasedWhenClosed = false; over.backgroundColor = .orange; over.level = .screenSaver
+    over.orderFrontRegardless(); NSApp.presentationOptions = [.hideDock, .hideMenuBar]; await wait(1)
+    await measure(kinds, "while a window without a frame of ours covers the display")
+    over.close(); big.close()
     for k in kinds { try? await k.stream?.stopCapture(); k.window.close() }
-    say("== a Retina display")
-    if retina() != nil {
-        await wait(2)
-        if let s = NSScreen.screens.first(where: { $0.backingScaleFactor == 2 }) {
-            let stripes = "<!doctype html><style>html{height:100%}body{margin:0;height:100%;background:repeating-linear-gradient(90deg,#000 0 1px,#fff 1px 2px)}</style>"
-            for (w, h) in [(640.0, 360.0), (641.0, 361.0), (1920.0, 1080.0)] {
-                let (wide, high) = ((w / 2).rounded(.up), (h / 2).rounded(.up))
-                let (window, web) = open((wide, high), at: s.frame.origin, level: under, stripes, zoom: 0.5)
-                if let (st, out) = await raw(window, Int(wide * 2), Int(high * 2)) {
-                    await wait(1.2)
-                    say("   stripes \(out.at((100..<104).map { ($0, 100) })) frame \(window.frame) \(await js(web, "return innerWidth + ' ' + innerHeight + ' ' + devicePixelRatio"))")
-                    try? await st.stopCapture()
-                }
-                window.close()
-            }
-        }
-    }
     say("done")
     exit(0)
 }
