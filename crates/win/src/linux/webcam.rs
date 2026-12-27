@@ -299,11 +299,11 @@ mod tests {
         for (n, (colorspace, pattern, bgr)) in [("colorspace=2", 7, [0, 0, 255]), ("colorspace=1", 7, [0, 0, 255]), ("colorspace=1", 8, [0, 255, 0])].into_iter().enumerate() {
             set(colorspace);
             set(&format!("test_pattern={pattern}"));
-            let webcam = Webcam::start(&gpu, if n == 0 { String::new() } else { one.id.clone() });
+            let webcam = Webcam::start(&gpu, if n == 0 { String::new() } else { one.id.clone() }, None);
             until(&format!("{colorspace} {pattern}"), &|| near(&webcam, bgr));
             assert_eq!(webcam.trouble(), None);
             if n == 0 {
-                let second = Webcam::start(&gpu, one.id.clone());
+                let second = Webcam::start(&gpu, one.id.clone(), None);
                 until("a camera has one user", &|| second.trouble().is_some());
                 assert_eq!(second.trouble().as_deref(), Some("another program uses this camera"));
                 drop(second);
@@ -313,12 +313,12 @@ mod tests {
             }
         }
         // Pulled out. It is not back before its driver is loaded again.
-        let webcam = Webcam::start(&gpu, one.id.clone());
+        let webcam = Webcam::start(&gpu, one.id.clone(), None);
         until("it is there", &|| webcam.picture().is_some());
         set("disconnect=1");
         until("it is gone", &|| webcam.trouble().is_some());
         println!("pulled out: {:?}", webcam.trouble());
-        let away = Webcam::start(&gpu, "/dev/v4l/by-id/none".into());
+        let away = Webcam::start(&gpu, "/dev/v4l/by-id/none".into(), None);
         until("why", &|| away.trouble().is_some());
         assert_eq!(away.trouble().as_deref(), Some("this camera is not connected"));
     }
