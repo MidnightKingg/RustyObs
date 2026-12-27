@@ -26,11 +26,11 @@ Everything is on the page of the [newest release](https://github.com/MidnightKin
 
 | System | File | How well it was tried |
 |---|---|---|
-| [Windows](#on-windows) | `Umbercast-1.0.0-Setup.exe` | On a real computer, and by automatic tests |
-| [Linux](#on-linux) | `Umbercast-1.0.0-Linux-x86_64.deb` or `.tar.gz` | By automatic tests, not yet on a real desktop |
-| [Mac](#on-a-mac) | `Umbercast-1.0.0-Mac-arm64.dmg` | By automatic tests on the Macs of GitHub. Nobody has sat in front of it yet |
+| [Windows](#on-windows) | `Umbercast-1.0.1-Setup.exe` | On a real computer, and by automatic tests |
+| [Linux](#on-linux) | `Umbercast-1.0.1-Linux-x86_64.deb` or `.tar.gz` | By automatic tests, not yet on a real desktop |
+| [Mac](#on-a-mac) | `Umbercast-1.0.1-Mac-arm64.dmg` | By automatic tests on the Macs of GitHub. Nobody has sat in front of it yet |
 
-This is the first version, so make a test recording before something that matters, and please
+Umbercast is still new, so make a test recording before something that matters, and please
 [tell what does not work](https://github.com/MidnightKingg/Umbercast/issues/new/choose).
 
 All of them are built by GitHub from the source you see here, not on somebody's computer. GitHub's own program can prove it:
@@ -64,7 +64,7 @@ You need:
 It does nearly all that it does on Windows, with the same window. On Debian 13, Ubuntu 24.04, their relatives and newer ones:
 
 ```sh
-sudo apt install ./Umbercast-1.0.0-Linux-x86_64.deb
+sudo apt install ./Umbercast-1.0.1-Linux-x86_64.deb
 ```
 
 That brings along what it needs, and `sudo apt remove umbercast` removes it again. On other systems, unpack the archive and start

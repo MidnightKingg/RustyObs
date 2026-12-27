@@ -4027,7 +4027,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4044,7 +4044,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast-camera"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -4052,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "nnnoiseless",
  "serde",
@@ -4061,7 +4061,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast-look"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast-setup"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "egui",
  "egui-winit",
@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "umbercast-win"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm",
  "arboard",

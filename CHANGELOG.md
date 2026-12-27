@@ -1,30 +1,33 @@
 # What is new
 
-## Not released yet
+## 1.0.1 (27 December 2026)
 
+- **If you update from 1.0.0 on Windows:** your scenes and settings stay, but log in to your platforms once more, and enter your
+  stream keys and the addresses of web pages again, before you go live. The password for a Stream Deck is a new one.
 - Hide Everything: one hotkey, and streams, recordings and the virtual camera have a black picture and no sound until you take it
   back. You still see your scenes. If your stream has a delay, viewers never see what waited there either, and the delay is
-  back before anything is shown again. Choose the keys in **Settings, Hotkeys**; it is also in the menu Tools, beside the clock
-  and for a Stream Deck.
+  back before anything is shown again. Choose the keys in **Settings, Hotkeys**; it is also in the menu Tools and for a
+  Stream Deck.
 - Check for Missing Files, in the menu Scene Collection: choose a folder, and Umbercast finds your moved pictures, videos, masks
   and stingers in it by their names. It also tells you when you open scenes whose files are gone.
-- Windows: a heavy game takes fewer frames from your stream and recording. Umbercast goes before the game while it streams or
-  records, and half a second of frames can wait while the graphics card is busy. If a game stutters from that, turn it off in
-  **Settings, Advanced, Process Priority**.
-- Windows: a stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
-  once it is well. A platform with a good connection and a recording keep their quality. It works with the encoders of the
-  graphics card and of Windows, not with those of FFmpeg, and you can turn it off in **Settings, Advanced, Network**.
-- Windows: minimize to the system tray. Umbercast is then an icon beside the clock and not in the taskbar: click it to get the
-  window back, right-click it to stream, record or exit, and hold the pointer on it to see what is going on. Turn it on in
-  **Settings, General, Window**.
-- Windows: a maximized window stays maximized when you start Umbercast a second time.
-- Windows: choose the size and frame rate of a webcam in its properties. If it shows nothing, it says why and what helps:
-  no camera is there, another program uses it, or Windows does not allow it.
 - Graphite is the theme that a new Umbercast begins with, and the status bar is shown. If you have Umbercast already, yours
   stays as you set it. They are in **Settings, Appearance** and **Settings, Layout**.
 - The menus begin at the left edge: the logo beside them is gone.
-- Nothing of the program's first name is left in it. On Windows this means once: log in again, and enter your stream keys
-  and the addresses of web pages again. The password for a Stream Deck is a new one.
+
+### Windows
+
+- A stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
+  once it is well. A platform with a good connection and a recording keep their quality. It works with the encoders of the
+  graphics card and of Windows, not with those of FFmpeg, and you can turn it off in **Settings, Advanced, Network**.
+- A heavy game takes fewer frames from your stream and recording. Umbercast goes before the game while it streams or
+  records, and half a second of frames can wait while the graphics card is busy. If a game stutters from that, turn it off in
+  **Settings, Advanced, Process Priority**.
+- Minimize to the system tray. Umbercast is then an icon beside the clock and not in the taskbar: click it to get the
+  window back, right-click it to stream, record, hide everything or exit, and hold the pointer on it to see what is going on.
+  Turn it on in **Settings, General, Window**.
+- Choose the size and frame rate of a webcam in its properties. If it shows nothing, it says why and what helps:
+  no camera is there, another program uses it, or Windows does not allow it.
+- A maximized window stays maximized when you start Umbercast a second time.
 
 ## 1.0.0 (26 December 2026)
 
