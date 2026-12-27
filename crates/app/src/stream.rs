@@ -156,7 +156,9 @@ impl Broadcast {
 
     /// The longest delay that can be added now. One that has kept less would send nothing until it has enough.
     pub fn kept(&self) -> Duration {
-        self.channels.iter().filter(|c| c.status.lock().unwrap().phase != Phase::Off).map(|c| long(&c.kept)).min().unwrap_or_default()
+        // Those who send may not know yet what was given up a moment ago.
+        let since = Duration::from_millis((now() - self.later.given_up.load(Ordering::Relaxed)).max(0) as u64 / 10_000);
+        self.channels.iter().filter(|c| c.status.lock().unwrap().phase != Phase::Off).map(|c| long(&c.kept).min(since)).min().unwrap_or_default()
     }
 
     /// Ends when viewers have seen everything up to now. Dropped, it ends at once.
@@ -478,7 +480,9 @@ impl Sender {
             self.late.pop_front();
             self.at -= 1;
         }
-        let first = self.late.iter().find(|(_, item)| matches!(item, Item::Picture(p) if p.key));
+        // What is given up and still there is nothing to go back to.
+        let counts = self.given_up == self.later.given_up.load(Ordering::Relaxed);
+        let first = self.late.iter().find(|(_, item)| counts && matches!(item, Item::Picture(p) if p.key));
         self.kept.store(first.map_or(0, |(came, _)| came.elapsed().as_millis() as u64), Ordering::Relaxed);
     }
 
@@ -1028,6 +1032,7 @@ pub mod tests {
         feed.send(picture(99_990, true));
         feed.send(picture(100_010, false));
         assert!(next(&mut sender).is_empty() && !sender.moved, "one was filmed before, and the other needs it");
+        assert_eq!(sender.kept.load(Ordering::Relaxed), 0, "nobody can go back to what is given up");
         feed.send(picture(100_020, true));
         feed.send(picture(100_030, false));
         assert_eq!(next(&mut sender), [-20, -30]);

@@ -1247,8 +1247,11 @@ fn everything_is_hidden_with_a_key_and_a_stream_gets_its_delay_back_before_it_is
     s.until("it is on air", |d| d.broadcast.as_ref().is_some_and(|b| b.channels[0].status.lock().unwrap().sent > 0));
     let delay = |s: &Stand| s.desk.broadcast.as_ref().unwrap().delay().as_secs();
     assert_eq!(delay(&s), 2);
-    s.hot(combo);
+    let kept = |d: &Desk| d.broadcast.as_ref().unwrap().kept();
+    s.until("much of it waits", |d| kept(d) > Duration::from_millis(1500));
     let since = Instant::now();
+    s.hot(combo);
+    assert!(kept(&s.desk) <= since.elapsed(), "what was given up is nothing to go back to");
     assert!(hidden(&s) && delay(&s) == 0, "what waited is given up");
     let file = s.shots().join("hidden.ppm");
     s.frame(Some(&file));
