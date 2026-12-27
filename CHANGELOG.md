@@ -2,6 +2,9 @@
 
 ## Not released yet
 
+- Windows: a heavy game takes fewer frames from your stream and recording. Umbercast goes before the game while it streams or
+  records, and half a second of frames can wait while the graphics card is busy. If a game stutters from that, turn it off in
+  **Settings, Advanced, Process Priority**.
 - Windows: a stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
   once it is well. A platform with a good connection and a recording keep their quality. It works with the encoders of the
   graphics card and of Windows, not with those of FFmpeg, and you can turn it off in **Settings, Advanced, Network**.

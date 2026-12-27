@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
 use windows::core::{BOOL, Error, Interface, PCSTR, Result};
 
 struct Parts {
@@ -181,7 +181,14 @@ impl Gpu {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             self.context().CopyResource(&copy, texture);
-            self.context().Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            self.context().Flush();
+            // Asked again and again instead of waiting in there: that would hold the device, and the stage would wait too.
+            while let Err(e) = self.context().Map(&copy, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped)) {
+                if e.code() != DXGI_ERROR_WAS_STILL_DRAWING {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         // The colours of NV12 are below its brightness, half as high.
         let rows = if desc.Format == DXGI_FORMAT_NV12 { desc.Height * 3 / 2 } else { desc.Height };
@@ -354,5 +361,41 @@ mod tests {
         let canvas = gpu.canvas((64, 36)).unwrap();
         crate::compose::Composer::new(&gpu).unwrap().paint(&canvas, (64, 36), std::iter::empty::<(crate::compose::Fill, umbercast_core::geometry::Turned, f32)>()).unwrap();
         assert_eq!(gpu.read(&canvas).unwrap().len(), 64 * 36 * 4);
+    }
+
+    /// Whoever reads a picture waits for the graphics card, which a game can keep busy. Nobody else may have to.
+    #[test]
+    fn others_draw_while_a_picture_is_read() {
+        use crate::compose::{Composer, Fill};
+        use std::time::{Duration, Instant};
+        let gpu = Gpu::new().unwrap();
+        let (composer, large) = (Composer::new(&gpu).unwrap(), gpu.canvas((2048, 2048)).unwrap());
+        let stone = Picture::from_pixels(&gpu, (512, 512), &vec![90; 512 * 512 * 4], true).unwrap();
+        let (all, whole) = (umbercast_core::geometry::Rect::new(0.0, 0.0, 1.0, 1.0), [(0.0, 0.0), (2048.0, 0.0), (0.0, 2048.0), (2048.0, 2048.0)]);
+        // As many as keep this card busy for a while.
+        let mut layers = 50;
+        loop {
+            composer.paint(&large, (2048, 2048), (0..layers).map(|_| (Fill::Picture(&stone, all), whole, 0.5))).unwrap();
+            let (longest, reading) = std::thread::scope(|s| {
+                let reads = s.spawn(|| {
+                    let begun = Instant::now();
+                    gpu.read(&large).unwrap();
+                    begun.elapsed()
+                });
+                let mut longest = Duration::ZERO;
+                while !reads.is_finished() {
+                    let begun = Instant::now();
+                    drop(gpu.turn());
+                    longest = longest.max(begun.elapsed());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (longest, reads.join().unwrap())
+            });
+            if reading > Duration::from_millis(80) {
+                assert!(longest < reading / 3, "somebody else waited {longest:?}, while a picture was read for {reading:?}");
+                return;
+            }
+            layers *= 2;
+        }
     }
 }

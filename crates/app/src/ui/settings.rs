@@ -662,6 +662,11 @@ impl Desk {
     }
 
     fn advanced_page(&mut self, ui: &mut Ui, sheet: &mut Sheet) {
+        if cfg!(windows) {
+            heading(ui, "General");
+            field(ui, "Process Priority", |ui| ui.checkbox(&mut sheet.settings.first, "Go before games while streaming or recording"));
+            ui.label(quiet("An encoder that works on the processor needs it, or a heavy game takes its frames. Turn it off if the game stutters."));
+        }
         heading(ui, "Recording");
         let naming = &mut sheet.settings.naming;
         field(ui, "Filename Formatting", |ui| ui.add(TextEdit::singleline(&mut naming.pattern).hint_text(USUAL).desired_width(ui.available_width()).char_limit(150))).on_hover_ui(|ui| {
@@ -1053,6 +1058,8 @@ const FIND: &[(Page, Option<Tab>, &str)] = &[
     (Page::Hotkeys, None, "Hotkeys"),
     (Page::Accessibility, None, "Colors of the Preview"),
     (Page::Accessibility, None, "Colors of the Meters"),
+    #[cfg(windows)]
+    (Page::Advanced, None, "Process Priority"),
     (Page::Advanced, None, "Filename Formatting"),
     (Page::Advanced, None, "Replay Prefix"),
     (Page::Advanced, None, "Stream Delay"),

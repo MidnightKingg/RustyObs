@@ -735,3 +735,95 @@ fn what_it_costs() {
         }
     }
 }
+
+/// A game that wants all of the processor, or all of the graphics card. A program of its own, as it is programs that Windows prefers.
+#[cfg(windows)]
+#[test]
+#[ignore = "only for the one below, which starts it"]
+fn the_heavy_game() {
+    use umbercast_core::geometry::Rect;
+    use umbercast_win::compose::{Composer, Fill};
+    let Ok(wants) = std::env::var("UMBERCAST_GAME") else { return };
+    // Also if nobody ends it.
+    let until = Instant::now() + Duration::from_secs(15);
+    std::thread::scope(|s| {
+        if wants == "processor" {
+            for _ in 0..std::thread::available_parallelism().unwrap().get() * 3 {
+                s.spawn(|| while Instant::now() < until { std::hint::black_box(0); });
+            }
+            return;
+        }
+        // Two, so that there is always something left to draw.
+        for _ in 0..2 {
+            s.spawn(|| {
+                let gpu = Gpu::new().unwrap();
+                let (composer, large, small) = (Composer::new(&gpu).unwrap(), gpu.canvas((3840, 2160)).unwrap(), gpu.canvas((16, 16)).unwrap());
+                let stone = umbercast_win::gpu::Picture::from_pixels(&gpu, (2048, 2048), &vec![90; 2048 * 2048 * 4], true).unwrap();
+                let whole = [(0.0, 0.0), (3840.0, 0.0), (0.0, 2160.0), (3840.0, 2160.0)];
+                // As much as takes a slow game's time for one picture, and then always the same. But each second it loads something.
+                let (mut layers, mut long, mut loaded) = (20, 0.0, Instant::now());
+                while Instant::now() < until {
+                    let begun = Instant::now();
+                    let loads = long >= 0.025 && loaded.elapsed() > Duration::from_secs(1);
+                    if loads {
+                        loaded = begun;
+                    }
+                    composer.paint(&large, (3840, 2160), (0..if loads { layers * 8 } else { layers }).map(|_| (Fill::Picture(&stone, Rect::new(0.0, 0.0, 1.0, 1.0)), whole, 0.5))).unwrap();
+                    composer.scale(&large.picture, &small).unwrap();
+                    // Only then is all of it drawn.
+                    gpu.read(&small).unwrap();
+                    if long < 0.025 && layers < 1500 {
+                        long = begun.elapsed().as_secs_f64();
+                        layers += layers / 4;
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "takes the whole computer for some seconds, and needs ffmpeg"]
+fn a_heavy_game_takes_no_pictures() {
+    use std::os::windows::process::CommandExt;
+    use umbercast_core::filter::{Filter, Kind};
+    let folder = Folder::new("game");
+    // Something that moves everywhere, as a game does.
+    let noise = folder.0.join("noise.bmp");
+    run("ffmpeg", &["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=480x270,geq=random(1)*255:128:128", "-frames:v", "1", "-vf", "scale=1920:1080", noise.to_str().unwrap()]);
+    let mut project = Project::new((1920, 1080));
+    let layer = project.add_input(Source::Picture { file: noise }, project.whole());
+    let input = project.layer(layer).unwrap().input;
+    project.input_mut(input).unwrap().filters.push(Filter { id: 1, name: String::new(), on: true, kind: Kind::Scroll { across: 700.0, down: 300.0, repeat: true } });
+    let mut signal = Signal::of(project, 60);
+    // Somebody reads pictures back all the time, as the virtual camera does.
+    let (gpu, over) = (signal.studio.gpu.clone(), std::sync::atomic::AtomicBool::new(false));
+    let small = gpu.canvas((16, 16)).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| while !over.load(std::sync::atomic::Ordering::Relaxed) { gpu.read(&small).unwrap(); });
+        let found: Vec<(&str, f64)> = [("card", ""), ("card", "libx264"), ("processor", "libx264")].map(|(wants, by)| {
+            let mut game = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "tests::the_heavy_game"])
+                .env("UMBERCAST_GAME", wants).creation_flags(0x20).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            sleep(Duration::from_secs(2));
+            signal.heard = sample(now());
+            let encoding = Settings { by: by.into(), first: true, ..signal.settings(Quality::Picture(60)) };
+            let recording = Recording::start(signal.studio.kit(), Take { encoding, file: Container::Mp4, ..Take::default() }, &folder.0);
+            signal.flash(Duration::from_secs(6));
+            drop(recording);
+            _ = game.kill();
+            game.wait().unwrap();
+            let file = std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "mp4")).unwrap();
+            let said = run("ffprobe", &["-v", "error", "-count_packets", "-select_streams", "v", "-show_entries", "stream=duration,nb_read_packets", "-of", "csv=p=0", file.to_str().unwrap()]);
+            std::fs::remove_file(file).unwrap();
+            let said = String::from_utf8_lossy(&said);
+            // From its first picture on: an encoder needs longer to begin beside a game.
+            let (long, count) = said.trim().split_once(',').map(|(long, count)| (long.parse::<f64>().unwrap(), count.parse::<f64>().unwrap())).unwrap();
+            let there = if long > 4.0 { count / (long * 60.0) } else { 0.0 };
+            println!("beside a game that wants the {wants}, {by:<7}: {:.1} % of {long:.1} s", there * 100.0);
+            (wants, there)
+        }).into();
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(found.iter().all(|(_, there)| *there > 0.95), "{found:?}");
+    });
+}

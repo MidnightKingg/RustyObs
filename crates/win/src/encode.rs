@@ -21,9 +21,9 @@ use crate::ffmpeg::{self, Ffmpeg, Run};
 use crate::gpu::Gpu;
 use crate::{Error, Result, say, wrong};
 
-/// How many pictures may wait for the encoder before one is left out.
+/// How many pictures may always wait for the encoder before one is left out.
 const WAITING: usize = 6;
-/// How much memory they may take while FFmpeg starts, which takes a moment and begins with the first picture.
+/// How much memory they may take, also while FFmpeg starts, which takes a moment and begins with the first picture.
 const STARTING: usize = MEMORY / 4;
 /// How long it may say nothing at the end.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
@@ -43,6 +43,8 @@ pub struct Settings {
     /// Seconds from one key picture to the next. Platforms cut the stream there, and want 2.
     pub key: u32,
     pub effort: Effort,
+    /// Goes before games while it works. Only on Windows.
+    pub first: bool,
 }
 
 pub enum Out {
@@ -176,6 +178,8 @@ pub struct Encoder {
     pub name: String,
     /// Whether it follows another rate while it works.
     pub follows: bool,
+    #[cfg(windows)]
+    _first: Option<crate::power::First>,
 }
 
 impl Encoder {
@@ -188,6 +192,9 @@ impl Encoder {
 
     /// With the first of `ways` that takes the job.
     fn with(gpu: &Gpu, settings: Settings, ways: Vec<One>, mut out: impl FnMut(Out) + Send + 'static) -> Result<Self> {
+        // Before FFmpeg is started.
+        #[cfg(windows)]
+        let first = settings.first.then(crate::power::First::hold);
         let (jobs, mut todo) = channel();
         let more = if tools(settings.codec).is_empty() || ffmpeg::get().is_some() { "" } else { ". FFmpeg has one: see Settings, Advanced" };
         let mut last = wrong(format!("this computer has no encoder for {}{more}", settings.codec.name()));
@@ -203,7 +210,7 @@ impl Encoder {
                     let follows = matches!(&one, One::System(found) if found.hardware() || settings.codec != Codec::Hevc);
                     let waiting = Arc::new(AtomicUsize::new(0));
                     let left = waiting.clone();
-                    let room = Arc::new(AtomicUsize::new(if let One::Program(..) = &one { (settings.fps as usize).min(STARTING / long(settings.size).max(1)).max(WAITING) } else { WAITING }));
+                    let room = Arc::new(AtomicUsize::new(if let One::Program(..) = &one { (settings.fps as usize).min(STARTING / long(settings.size).max(1)).max(WAITING) } else { reserve(settings.size, settings.fps) }));
                     let less = room.clone();
                     let worker = thread::spawn(move || {
                         engine::enter();
@@ -219,7 +226,7 @@ impl Encoder {
                             out(Out::Failed(why));
                         }
                     });
-                    return Ok(Self { jobs, waiting, room, worker: Some(worker), name, follows });
+                    return Ok(Self { jobs, waiting, room, worker: Some(worker), name, follows, #[cfg(windows)] _first: first });
                 }
                 Err(e) => last = e,
             }
@@ -320,6 +327,12 @@ fn most(size: Size, fps: u32) -> usize {
     (fps as usize * 5 / 4).min(MEMORY / long(size).max(1)).max(12)
 }
 
+/// How many pictures may wait before one is left out: those of half a second. A game that loads something keeps the graphics
+/// card busy for longer than usual, and then it has to be made up for.
+fn reserve(size: Size, fps: u32) -> usize {
+    (fps as usize / 2).min(STARTING / long(size).max(1)).max(WAITING)
+}
+
 /// Hands the pictures on as they are. There are never more than so many: one that is too slow for them
 /// loses some, and does not fill the memory.
 fn in_memory<F: FnMut(Out)>(gpu: &Gpu, todo: &Receiver<Job>, waiting: &AtomicUsize, telling: &mut Telling<F>) -> Result<()> {
@@ -377,6 +390,7 @@ impl Program {
         // Since when it has something to do and gives no sign of life.
         let busy = Mutex::new(None);
         let (gpu, given, size, since) = (&self.gpu, &times, telling.settings.size, &busy);
+        let usual = reserve(size, telling.settings.fps);
         let (done, over) = channel::<()>();
         let writes = done.clone();
         let (read_back, hangs) = thread::scope(|s| {
@@ -404,7 +418,7 @@ impl Program {
                     let mut times = given.lock().unwrap();
                     if none && times.len() < count {
                         // Some came back, and no others wait: it has started.
-                        room.store(WAITING, Ordering::Release);
+                        room.store(usual, Ordering::Release);
                     }
                     times.push_back(time);
                     drop(times);
@@ -456,7 +470,7 @@ pub(crate) mod tests {
 
     /// Encodes three seconds of noise, another every fifth picture, and returns the packets.
     pub fn noise(codec: Codec, ways: Vec<One>, quality: Quality) -> Result<Vec<Packet>> {
-        noise_and(codec, ways, quality, |encoder, n| if n == 74 { encoder.key() })
+        noise_and(codec, ways, quality, |encoder, n| if n == 84 { encoder.key() })
     }
 
     /// The same, and does something with the encoder after each picture.
@@ -577,6 +591,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_card_that_is_busy_for_a_moment_costs_no_picture() {
+        assert_eq!([((1920, 1080), 60), ((1280, 720), 30), ((640, 360), 10)].map(|(size, fps)| reserve(size, fps)), [30, 15, WAITING]);
+        assert!((WAITING..=21).contains(&reserve((3840, 2160), 120)), "but they do not take all of its memory");
+    }
+
+    #[test]
     fn pictures_in_memory_are_never_many() {
         let gpu = Gpu::new().unwrap();
         let picture = Arc::new(Nv12::new(&gpu, (64, 36)).unwrap());
@@ -589,7 +609,7 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         let most = most((64, 36), 30);
-        assert!((most..=most + WAITING + 1).contains(&taken), "nobody reads them, and {taken} were taken");
+        assert!((most..=most + reserve((64, 36), 30) + 1).contains(&taken), "nobody reads them, and {taken} were taken");
         let first: Vec<Out> = told.iter().take(3).collect();
         assert!(matches!(&first[..], [Out::Format(_), Out::Packet(a), Out::Packet(_)] if a.data.len() == 64 * 36 * 3 / 2 && a.key));
         drop(first);

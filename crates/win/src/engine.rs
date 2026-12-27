@@ -470,7 +470,7 @@ mod tests {
         for (codec, one) in [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().flat_map(|c| find(c).into_iter().map(move |one| (c, one))) {
             // Each is there for both of the ways to a graphics card, and only one of them is right.
             let (hardware, name) = (one.hardware(), one.name());
-            // Another key picture is asked for in the middle.
+            // Another key picture is asked for near the end.
             let packets = match noise(codec, vec![One::System(one)], Quality::Steady(2_000_000)) {
                 Ok(packets) => packets,
                 Err(e) if hardware => {
@@ -482,8 +482,8 @@ mod tests {
             assert_eq!(packets.len(), 90);
             let keys: Vec<i64> = packets.iter().filter(|p| p.key).map(|p| p.time / 3000).collect();
             assert!(keys.starts_with(&[0, 60]), "one every two seconds: {keys:?}");
-            // Pictures that wait are still before it.
-            assert!(keys.get(2).is_some_and(|k| (66..=76).contains(k)), "and one when it is asked for: {keys:?}");
+            // It is one of those that wait, or the one after them.
+            assert!(keys.get(2).is_some_and(|k| (66..=86).contains(k)), "and one when it is asked for: {keys:?}");
             let bits = packets.iter().map(|p| p.data.len() * 8).sum::<usize>() / 3;
             println!("hardware: {hardware}, {bits} bits a second");
             assert!((1_200_000..2_900_000).contains(&bits), "{bits}");

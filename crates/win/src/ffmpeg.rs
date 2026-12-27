@@ -130,7 +130,10 @@ impl Ffmpeg {
 
     /// Starts it with these arguments.
     pub fn run(&self, args: &[String], answers: bool) -> io::Result<Run> {
-        let mut child = program(&self.file)
+        let mut program = program(&self.file);
+        #[cfg(windows)]
+        program.creation_flags((windows::Win32::System::Threading::CREATE_NO_WINDOW | crate::power::First::flags()).0);
+        let mut child = program
             .args(["-hide_banner", "-v", "error", "-y"])
             .args(args)
             .stdin(Stdio::piped())

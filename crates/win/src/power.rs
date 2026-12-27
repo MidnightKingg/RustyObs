@@ -1,12 +1,15 @@
 //! When the computer goes to sleep, and when Windows ends.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Power::{PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest};
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
-use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
+use windows::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS, POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_CREATION_FLAGS, REASON_CONTEXT, REASON_CONTEXT_0, SetPriorityClass,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SW_SHOWMINNOACTIVE, ShowWindow, TranslateMessage, WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION};
 use windows::core::{PWSTR, w};
@@ -34,6 +37,40 @@ impl Awake {
 impl Drop for Awake {
     fn drop(&mut self) {
         self.0.into_iter().for_each(|request| _ = unsafe { CloseHandle(request) });
+    }
+}
+
+/// Goes before games and other programs for as long as somebody has it. Without that, a game that wants all of the processor
+/// leaves too little for an encoder that works there, and most pictures are lost.
+pub struct First(());
+
+/// How many there are, and whether that has changed anything.
+static FIRST: Mutex<(usize, bool)> = Mutex::new((0, false));
+
+impl First {
+    pub fn hold() -> Self {
+        let mut first = FIRST.lock().unwrap();
+        first.0 += 1;
+        // If the user chose another one for this program, it stays.
+        if first.0 == 1 && unsafe { GetPriorityClass(GetCurrentProcess()) } == NORMAL_PRIORITY_CLASS.0 {
+            first.1 = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) }.is_ok();
+        }
+        Self(())
+    }
+
+    /// What a program is started with that belongs to it now: programs do not hand on that they go first.
+    pub(crate) fn flags() -> PROCESS_CREATION_FLAGS {
+        if FIRST.lock().unwrap().1 { ABOVE_NORMAL_PRIORITY_CLASS } else { PROCESS_CREATION_FLAGS(0) }
+    }
+}
+
+impl Drop for First {
+    fn drop(&mut self) {
+        let mut first = FIRST.lock().unwrap();
+        first.0 -= 1;
+        if first.0 == 0 && std::mem::take(&mut first.1) {
+            _ = unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) };
+        }
     }
 }
 
@@ -87,6 +124,8 @@ pub fn go_on(long: Duration, done: impl Fn() -> bool) {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+
     use super::*;
 
     /// On a desktop of its own, so that nothing is seen.
@@ -109,6 +148,23 @@ mod tests {
             assert!(finished.get());
             DestroyWindow(window).unwrap();
         }).join().unwrap();
+    }
+
+    #[test]
+    fn it_goes_first_until_the_last_one_is_done() {
+        let now = || PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(GetCurrentProcess()) });
+        unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) }.unwrap();
+        let (stream, recording) = (First::hold(), First::hold());
+        assert_eq!((now(), First::flags()), (ABOVE_NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS));
+        drop(stream);
+        assert_eq!(now(), ABOVE_NORMAL_PRIORITY_CLASS);
+        drop(recording);
+        assert_eq!((now(), First::flags()), (NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS(0)));
+        // The user wants this one to wait for others, whatever it does.
+        unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) }.unwrap();
+        drop(First::hold());
+        assert_eq!((now(), First::flags()), (BELOW_NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS(0)));
+        unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) }.unwrap();
     }
 
     #[test]

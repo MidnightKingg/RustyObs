@@ -381,6 +381,8 @@ pub struct Settings {
     pub delay: u32,
     /// A stream gets fewer bits while the connection is too slow for all of them.
     pub adapt: bool,
+    /// Whether streams and recordings go before games. Only on Windows.
+    pub first: bool,
     /// The id of the device on which the user hears what is monitored; empty for the one Windows uses.
     pub monitor: String,
     pub hotkeys: Vec<Hotkey>,
@@ -791,6 +793,7 @@ impl Default for Settings {
             replay: Replays::default(),
             delay: 0,
             adapt: true,
+            first: true,
             monitor: String::new(),
             hotkeys: Vec::new(),
         }
@@ -908,7 +911,7 @@ impl Settings {
 
     fn encoding(&self, coding: &Coding, canvas: Size, fps: u32) -> Encoding {
         let Coding { codec, by, height, rate, key, effort, .. } = coding.clone();
-        Encoding { codec, by, size: self.size(height, canvas), fps, quality: Quality::Steady(rate * 1000), key, effort }
+        Encoding { codec, by, size: self.size(height, canvas), fps, quality: Quality::Steady(rate * 1000), key, effort, first: self.first }
     }
 
     /// Where a stream goes and how, or what is wrong.
@@ -957,7 +960,7 @@ impl Settings {
             picture.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps.to_string()]);
         }
         // As they are, and the same whatever is chosen: FFmpeg does the rest.
-        let plain = Encoding { codec: Codec::Raw, size, fps, ..Encoding::default() };
+        let plain = Encoding { codec: Codec::Raw, size, fps, first: self.first, ..Encoding::default() };
         Ok(self.take(plain, Some((ffmpeg.clone(), picture))))
     }
 
