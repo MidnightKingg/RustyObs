@@ -5,7 +5,7 @@ use egui::accesskit::NodeId;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use umbercast_core::geometry::Rect as Room;
 use umbercast_core::keys::{Held, Hotkey};
-use umbercast_core::project::{Game, Media, Mode, Monitor, Pick, Project, Source, Text};
+use umbercast_core::project::{Game, Media, Monitor, Pick, Project, Source, Text};
 use umbercast_win::gpu::Gpu;
 use umbercast_win::show::Brush;
 
@@ -2900,7 +2900,7 @@ fn a_game_is_captured_in_one_of_three_ways() {
 #[test]
 fn the_size_of_a_camera_is_chosen_in_its_properties() {
     let mut project = quiet_project();
-    let hd = Mode { size: (1280, 720), fps: 30 };
+    let hd = umbercast_core::project::Mode { size: (1280, 720), fps: 30 };
     let camera = project.add_input(Source::Webcam { device: "none".into(), off: true, mode: Some(hd) }, Room::new(100.0, 100.0, 320.0, 180.0));
     let mut s = Stand::new(project, folder());
     s.desk.choose(Some(camera));
