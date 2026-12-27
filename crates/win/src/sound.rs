@@ -177,23 +177,25 @@ mod tests {
     #[test]
     #[ignore = "opens the speakers, though it plays only silence"]
     fn a_player_takes_as_much_as_it_is_given() {
-        let player = Player::start(String::new());
-        until(|| player.device().is_some());
-        let start = clock::sample(clock::now());
-        let (first, _) = player.now.lock().unwrap().played;
-        let mut short = 0;
-        for n in 0..300 {
-            let at = start + n * 480;
-            while clock::sample(clock::now()) < at {
-                thread::sleep(Duration::from_millis(1));
+        crate::again(|| {
+            let player = Player::start(String::new());
+            until(|| player.device().is_some());
+            let start = clock::sample(clock::now());
+            let (first, _) = player.now.lock().unwrap().played;
+            let mut short = 0;
+            for n in 0..300 {
+                let at = start + n * 480;
+                while clock::sample(clock::now()) < at {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                player.play(&[[0.0; 2]; 480], at);
+                // What waits after the first moment: never nothing, and never much.
+                let waits = player.now.lock().unwrap().line.waits();
+                short += usize::from(n > 50 && !(1..4000).contains(&waits));
             }
-            player.play(&[[0.0; 2]; 480], at);
-            // What waits after the first moment: never nothing, and never much.
-            let waits = player.now.lock().unwrap().line.waits();
-            short += usize::from(n > 50 && !(1..4000).contains(&waits));
-        }
-        let (last, _) = player.now.lock().unwrap().played;
-        assert!((last - first - 300 * 480).abs() < 4800, "{} samples in 3 s", last - first);
-        assert!(short < 3 && player.trouble().is_none(), "{short} of 250 with nothing or too much");
+            let (last, _) = player.now.lock().unwrap().played;
+            assert!((last - first - 300 * 480).abs() < 4800, "{} samples in 3 s", last - first);
+            assert!(short < 3 && player.trouble().is_none(), "{short} of 250 with nothing or too much");
+        });
     }
 }

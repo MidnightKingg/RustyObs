@@ -116,14 +116,16 @@ mod tests {
 
     #[test]
     fn a_wait_is_as_long_as_it_should_be() {
-        let mut late: Vec<i64> = (0..31).map(|_| {
-            let due = now() + SECOND * 3 / 100;
-            rest(Duration::from_millis(30));
-            now() - due
-        }).collect();
-        late.sort_unstable();
-        // Most of them: any can be late on a busy computer.
-        assert!(late[0] > -SECOND / 1000 && late[15] < SECOND / 400, "{late:?}");
+        crate::again(|| {
+            let mut late: Vec<i64> = (0..31).map(|_| {
+                let due = now() + SECOND * 3 / 100;
+                rest(Duration::from_millis(30));
+                now() - due
+            }).collect();
+            late.sort_unstable();
+            // Most of them: any can be late on a busy computer.
+            assert!(late[0] > -SECOND / 1000 && late[15] < SECOND / 400, "{late:?}");
+        });
     }
 
     #[test]

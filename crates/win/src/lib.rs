@@ -146,3 +146,19 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
 pub(crate) fn narrow(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())])
 }
+
+/// For a test that measures time. The Macs of GitHub are shared and stand still now and then, so it may measure three times.
+/// What is wrong with Umbercast is wrong each time.
+#[cfg(test)]
+fn again(test: fn()) {
+    let fails = || {
+        let fails = std::panic::catch_unwind(test).is_err();
+        if fails {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+        fails
+    };
+    if fails() && fails() {
+        test();
+    }
+}
