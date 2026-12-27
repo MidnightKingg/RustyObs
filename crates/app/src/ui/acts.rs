@@ -13,9 +13,19 @@ use super::Desk;
 use crate::record::{Replay, free_file};
 use crate::reel::Phase;
 use crate::settings::When;
+use crate::stream::Broadcast;
 
 /// What a thread did for the user: the file it wrote, or why there is none.
 pub(super) type Said = Vec<Result<String, String>>;
+
+/// Everything is hidden.
+#[derive(Clone, Copy)]
+pub(super) struct Cover {
+    /// What the stream had, and gets back.
+    pub(super) delay: Duration,
+    /// It is to be shown again.
+    ends: bool,
+}
 
 impl Desk {
     /// One of the keys that are looked after went down or up.
@@ -70,6 +80,8 @@ impl Desk {
             Act::StopStream => self.broadcast.is_some(),
             Act::AddDelay => self.delayed() == Some(false) && self.broadcast.as_ref().is_some_and(|b| b.kept() >= self.prefs.live_delay.long()),
             Act::DropDelay => self.delayed() == Some(true),
+            Act::HideAll => self.cover.is_none_or(|c| c.ends),
+            Act::ShowAll => self.cover.is_some_and(|c| !c.ends),
             Act::StartRecording => recording.is_none(),
             Act::StopRecording => recording.is_some_and(|(phase, _)| phase != Phase::Stopping),
             Act::Pause => recording == Some((Phase::On, false)),
@@ -106,6 +118,11 @@ impl Desk {
             Act::StopStream => self.leave_stream(),
             Act::AddDelay => self.broadcast.iter().for_each(|b| b.set_delay(self.prefs.live_delay.long())),
             Act::DropDelay => self.broadcast.iter().for_each(|b| b.set_delay(Duration::ZERO)),
+            Act::HideAll => self.hide_all(),
+            Act::ShowAll => {
+                self.cover.iter_mut().for_each(|c| c.ends = true);
+                self.uncover();
+            }
             Act::StartRecording => self.record(),
             Act::StopRecording => self.recording.iter().for_each(|r| r.stop()),
             Act::Pause | Act::Unpause => self.recording.iter().for_each(|r| r.pause(act == Act::Pause)),
@@ -145,6 +162,51 @@ impl Desk {
             Act::LetGo(id) => self.studio.sources.let_go(id),
             Act::PushToMute(_) | Act::PushToTalk(_) => {}
         }
+    }
+
+    /// Nobody sees or hears anything from now on, nor what a delay still holds back.
+    fn hide_all(&mut self) {
+        self.studio.hide(true);
+        // Hidden anew before the stream had its delay back, that is still to come.
+        let mut delay = self.cover.map_or(Duration::ZERO, |c| c.delay);
+        if let Some(broadcast) = self.broadcast.as_ref().filter(|b| !b.delay().is_zero()) {
+            delay = broadcast.delay();
+            broadcast.keep(delay);
+            broadcast.give_up();
+        }
+        self.cover = Some(Cover { delay, ends: false });
+        self.log.say("Everything is hidden");
+    }
+
+    /// How long it takes until the stream can have the delay back that it had. Shown before that, viewers would see at once
+    /// what the delay is there to hold back.
+    fn owed(&self) -> Option<(&Broadcast, Duration)> {
+        let (cover, broadcast) = (self.cover?, self.broadcast.as_ref()?);
+        let runs = broadcast.leaving.is_none() && broadcast.channels.iter().any(|c| c.status.lock().unwrap().phase != Phase::Off);
+        (runs && broadcast.delay().is_zero() && !cover.delay.is_zero()).then(|| (broadcast, cover.delay.saturating_sub(broadcast.kept())))
+    }
+
+    /// Shows everything again if that is wanted, as soon as it can be.
+    pub(super) fn uncover(&mut self) {
+        let Some(Cover { delay, ends: true }) = self.cover else { return };
+        if let Some((broadcast, wait)) = self.owed() {
+            if !wait.is_zero() {
+                return;
+            }
+            broadcast.set_delay(delay);
+        }
+        self.studio.hide(false);
+        self.cover = None;
+        self.log.say("Everything is shown again");
+    }
+
+    /// What there is to say while everything is hidden, and what can be done about it.
+    pub(super) fn covered(&self) -> Option<(String, Act)> {
+        let cover = self.cover?;
+        Some(match self.owed() {
+            Some((_, wait)) if cover.ends => (format!("Everything is shown again in {} s: the stream needs its delay back first.", wait.as_secs() + 1), Act::HideAll),
+            _ => ("Everything is hidden: streams, recordings and the virtual camera have a black picture and no sound.".into(), Act::ShowAll),
+        })
     }
 
     /// The keys that have to be looked after now.

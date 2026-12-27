@@ -90,7 +90,7 @@ impl Desk {
         ui.painter().rect_filled(room, CornerRadius::ZERO, egui::Color32::BLACK);
         if shows == Shows::Multiview {
             self.multiview(ui, room);
-        } else if let Some(size) = self.pictures.get(&(FULL + id)).map(|p| p.size) {
+        } else if let Some(size) = self.pictures.get(&(FULL + id)).map(|p| p.size).filter(|_| shows != Shows::Program || self.cover.is_none()) {
             show_picture(ui, fitting(room, vec2(size.0 as f32, size.1 as f32)), FULL + id, true);
         }
         let response = ui.interact(room, ui.scope_id().with("projector"), Sense::click());

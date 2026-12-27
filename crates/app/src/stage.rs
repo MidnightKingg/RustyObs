@@ -120,6 +120,8 @@ pub struct Shared {
     /// The virtual camera, while it is on, and what it shows.
     pub camera: Mutex<Option<(Shows, Camera)>>,
     view: Mutex<View>,
+    /// Others get a black picture and silence.
+    pub hidden: AtomicBool,
     /// Somebody looks: the window is not minimized.
     pub watched: AtomicBool,
     /// Frames that were drawn, and those that were due and were not.
@@ -156,6 +158,7 @@ impl Studio {
             wanted: Mutex::default(),
             camera: Mutex::default(),
             view: Mutex::default(),
+            hidden: false.into(),
             watched: true.into(),
             frames: 0.into(),
             missed: 0.into(),
@@ -182,6 +185,13 @@ impl Studio {
         let project = program.with(project);
         self.sources.follow(Arc::new(project.clone()));
         *self.shared.shown.lock().unwrap() = Arc::new(Shown { project, program: program.clone(), studio });
+    }
+
+    /// Streams, recordings and the virtual camera get a black picture and silence, until it is taken back. The window
+    /// shows what there is.
+    pub fn hide(&self, hide: bool) {
+        self.shared.hidden.store(hide, Ordering::Relaxed);
+        self.mixer.hide(hide);
     }
 
     /// Not while something is recorded or streamed: that has the old rate.
@@ -233,6 +243,8 @@ enum For {
     Input(Id),
     /// By itself, as large as it is.
     Full(Id),
+    /// Black, in place of what is hidden.
+    Cover,
 }
 
 /// Something in it that has layers of its own; 0 for all of it.
@@ -426,7 +438,9 @@ impl Stage {
         self.canvases.retain(|_, (used, _)| time - *used < SECOND);
         self.slots.retain(|_, (used, _)| time - *used < SECOND);
         self.inner.retain(|_, (made, _)| *made == time);
-        self.give(&picture, time, frame)?;
+        let hidden = self.shared.hidden.load(Ordering::Relaxed);
+        let given = if hidden { self.cover(0, time, picture.picture.size)? } else { picture.clone() };
+        self.give(&given, time, frame)?;
         let mut view = self.shared.view.lock().unwrap();
         view.trouble = trouble;
         (view.program, view.preview, view.full) = (Some(picture.picture), preview, full);
@@ -435,11 +449,15 @@ impl Stage {
         if small {
             view.thumbs = thumbs;
         }
-        let (on, fps) = (self.shared.camera.lock().unwrap(), self.shared.fps());
+        let shared = self.shared.clone();
+        let (on, fps) = (shared.camera.lock().unwrap(), shared.fps());
         // Other programs take no more than 60 a second.
         let Some((shows, on)) = on.as_ref().filter(|_| frame % i64::from(fps.div_ceil(60)) == 0) else { return Ok(()) };
-        let Some(from) = view.of(*shows).cloned() else { return Ok(()) };
+        let Some(mut from) = view.of(*shows).cloned() else { return Ok(()) };
         drop(view);
+        if hidden {
+            from = self.cover(1, time, from.size)?.picture;
+        }
         let size = camera::fitted(from.size);
         if self.camera.0 != size {
             self.camera = (size, Pool::default());
@@ -591,6 +609,13 @@ impl Stage {
         let (used, slot) = self.canvases.entry(what).or_default();
         *used = time;
         fitted(&self.gpu, slot, size, opaque)
+    }
+
+    /// The sizes of those with another number can differ.
+    fn cover(&mut self, number: Id, time: i64, size: Size) -> Result<Canvas> {
+        let canvas = self.canvas(((For::Cover, number), false), time, size, true)?;
+        self.composer.paint(&canvas, size, std::iter::empty::<(Fill, [Point; 4], f32)>())?;
+        Ok(canvas)
     }
 
     /// Gives the picture to the encoders, each in its size; those of the same size share one.

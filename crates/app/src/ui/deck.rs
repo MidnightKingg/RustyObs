@@ -392,10 +392,11 @@ impl Desk {
 
     /// What the icon beside the clock says, and what its menu can do.
     #[cfg(windows)]
-    pub fn tray(&self) -> (String, [(Act, bool); 2]) {
+    pub fn tray(&self) -> (String, [(Act, bool); 3]) {
         let stream = if self.broadcast.is_some() { Act::StopStream } else { Act::StartStream };
         let record = if self.recording.is_some() { Act::StopRecording } else { Act::StartRecording };
-        (format!("Umbercast: {}", self.state().0), [stream, record].map(|act| (act, self.can(act))))
+        let hide = if self.can(Act::HideAll) { Act::HideAll } else { Act::ShowAll };
+        (format!("Umbercast: {}", self.state().0), [stream, record, hide].map(|act| (act, self.can(act))))
     }
 
     /// Something was chosen in that menu. Returns whether the user has to see the window: it asks something, or something is wrong.
@@ -404,7 +405,11 @@ impl Desk {
         let known = self.notices.len();
         // By now it can have ended by itself, and the button would begin anew.
         if self.can(act) {
-            self.press(if matches!(act, Act::StartStream | Act::StopStream) { Press::Live } else { Press::Record });
+            match act {
+                Act::StartStream | Act::StopStream => self.press(Press::Live),
+                Act::StartRecording | Act::StopRecording => self.press(Press::Record),
+                _ => self.act(act),
+            }
         }
         self.dialogs.sure.is_some() || self.notices.len() > known
     }
@@ -415,13 +420,15 @@ impl Desk {
         let live = self.broadcast.as_ref().map(|b| b.channels.iter().filter(|c| on(c.status.lock().unwrap().phase)).count());
         // What viewers see is not what is said just now.
         let behind = self.broadcast.as_ref().map(|b| b.delay()).filter(|d| !d.is_zero()).map_or(String::new(), |d| format!(", {} s behind", d.as_secs()));
-        let also = format!("{behind}{}", if self.recording.is_some() { ", recording" } else { "" });
+        let hidden = if self.cover.is_some() { ", hidden" } else { "" };
+        let also = format!("{behind}{}{hidden}", if self.recording.is_some() { ", recording" } else { "" });
         match live {
             Some(0) => (format!("Connecting{also}"), tone().warn),
             Some(1) => (format!("On air{also}"), tone().live),
             Some(count) => (format!("On air on {count} platforms{also}"), tone().live),
             None if self.recording.as_ref().is_some_and(|r| r.paused()) => ("Recording is paused".into(), tone().warn),
-            None if self.recording.is_some() => ("Recording".into(), tone().live),
+            None if self.recording.is_some() => (format!("Recording{hidden}"), tone().live),
+            None if self.cover.is_some() => ("Hidden".into(), tone().warn),
             None => ("Ready".into(), tone().good),
         }
     }

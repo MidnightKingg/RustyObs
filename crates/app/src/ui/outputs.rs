@@ -532,9 +532,15 @@ impl Desk {
                 }
             }
         }
-        let Some(broadcast) = &self.broadcast else { return };
+        self.uncover();
+        let Some(broadcast) = &self.broadcast else {
+            // The next one begins with its own.
+            self.cover.iter_mut().for_each(|c| c.delay = Duration::ZERO);
+            return;
+        };
         let plugin = &self.prefs.live_delay;
-        broadcast.keep(if plugin.on { plugin.long() } else { Duration::ZERO });
+        let hidden = self.cover.map_or(Duration::ZERO, |c| c.delay);
+        broadcast.keep(hidden.max(if plugin.on { plugin.long() } else { Duration::ZERO }));
         let mut ended = Vec::new();
         let all: Vec<(u64, Status)> = broadcast.channels.iter().map(|c| (c.id, c.status.lock().unwrap().clone())).collect();
         self.paces.retain(|id, _| all.iter().any(|(one, _)| one == id));

@@ -13,6 +13,7 @@ mod filters;
 mod hotkeys;
 mod import;
 mod menus;
+mod missing;
 mod logs;
 mod looks;
 mod news;
@@ -88,6 +89,8 @@ enum Purpose {
     FilmOf(Id),
     /// Of what the filter is, and which one.
     FilterFile(Id, Id),
+    /// In place of one that is not there, or a folder to look through for all of them.
+    Lost(Option<usize>),
     Folder,
     Ffmpeg,
     Import(Shelf),
@@ -199,9 +202,12 @@ pub struct Desk {
     naming: Option<Naming>,
     devices: Devices,
     asking: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
+    checking: Option<missing::Check>,
     recording: Option<Recording>,
     broadcast: Option<Broadcast>,
     replay: Option<Replay>,
+    /// While everything is hidden from viewers.
+    cover: Option<acts::Cover>,
     /// What the mixer was told last about all sounds.
     tuned: Tuning,
     log: Log,
@@ -226,6 +232,20 @@ pub struct Desk {
     slide: docks::Slide,
     /// Beside the name of the panel that is drawn: the room for its buttons.
     head: egui::Rect,
+}
+
+/// A strip that says something. Returns which of its buttons was clicked; the first is at the right end.
+fn said(ui: &mut Ui, text: &str, buttons: &[&str]) -> Option<usize> {
+    let mut clicked = None;
+    strip(ui, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (n, name) in buttons.iter().enumerate() {
+                clicked = clicked.or(ui.button(*name).clicked().then_some(n));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(text).wrap()));
+        });
+    });
+    clicked
 }
 
 impl Desk {
@@ -297,9 +317,11 @@ impl Desk {
             naming: None,
             devices,
             asking: None,
+            checking: None,
             recording: None,
             broadcast: None,
             replay: None,
+            cover: None,
             tuned: Tuning::default(),
             log,
             written: Default::default(),
@@ -319,6 +341,7 @@ impl Desk {
             head: egui::Rect::NOTHING,
         };
         this.open_projectors();
+        this.look_for_missing(false);
         this
     }
 
@@ -341,6 +364,7 @@ impl Desk {
         self.look();
         self.watch_troubles();
         self.answered();
+        self.watch_missing();
         self.watch_outputs();
         self.watch_chat();
         self.follow_front();
@@ -362,6 +386,7 @@ impl Desk {
         self.dress(ui.ctx());
         self.watch_troubles();
         self.answered();
+        self.watch_missing();
         self.watch_outputs();
         self.watch_chat();
         self.follow_front();
@@ -421,22 +446,30 @@ impl Desk {
     fn notices(&mut self, ui: &mut Ui) {
         let known = self.notices.len();
         let texts: Vec<String> = self.notices.iter().chain(&self.view.trouble).cloned().collect();
-        if texts.is_empty() {
+        let cover = self.covered();
+        let lost = self.dialogs.missing.as_ref().filter(|m| !m.open).map(|m| m.files.len());
+        if texts.is_empty() && cover.is_none() && lost.is_none() {
             return;
         }
         let frame = Frame::new().fill(tone().window).inner_margin(Margin::symmetric(4, 3));
         Panel::bottom("notices").frame(frame).show_separator_line(false).show(ui, |ui| {
+            if let Some((text, act)) = &cover
+                && said(ui, text, &[act.name()]).is_some()
+            {
+                self.act(*act);
+            }
+            if let Some(count) = lost {
+                let text = if count == 1 { "1 file of these scenes is not there.".into() } else { format!("{count} files of these scenes are not there.") };
+                match said(ui, &text, &["Got it", "Find Them…"]) {
+                    Some(0) => self.dialogs.missing = None,
+                    Some(_) => self.dialogs.missing.iter_mut().for_each(|m| m.open = true),
+                    None => {}
+                }
+            }
             for (n, text) in texts.iter().enumerate() {
-                strip(ui, |ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if n < known && ui.button("Got it").clicked() {
-                            self.notices.remove(n);
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(text).wrap());
-                        });
-                    });
-                });
+                if said(ui, text, if n < known { &["Got it"] } else { &[] }).is_some() {
+                    self.notices.remove(n);
+                }
             }
         });
     }
@@ -679,13 +712,14 @@ impl Desk {
     fn ask(&mut self, purpose: Purpose) {
         const JSON: (&str, &str) = ("Umbercast", "*.json");
         let what = match &purpose {
-            Purpose::Folder | Purpose::FolderOf(_) | Purpose::Obs => ask::What::Folder,
+            Purpose::Folder | Purpose::FolderOf(_) | Purpose::Obs | Purpose::Lost(None) => ask::What::Folder,
             Purpose::FilesOf(id) if matches!(self.project.input(*id).map(|i| &i.source), Some(Source::Slides(_))) => ask::What::Files("Images", played::IMAGES),
             Purpose::FilesOf(_) => ask::What::Files("Media Files", played::FILMS),
             Purpose::FilmOf(_) => ask::What::File("Video Files", played::FILMS),
             Purpose::Ffmpeg => ask::What::File("FFmpeg", umbercast_win::ffmpeg::NAME),
             Purpose::FilterFile(of, id) if matches!(self.project.filters(*of).iter().find(|f| f.id == *id).map(|f| &f.kind), Some(Kind::Lut { .. })) => ask::What::File("Color Tables", "*.cube;*.png"),
             Purpose::PictureOf(_) | Purpose::FilterFile(..) => ask::What::File("Images", played::IMAGES),
+            Purpose::Lost(Some(_)) => ask::What::File("All Files", "*.*"),
             Purpose::TextOf(_) => ask::What::File("Texts", "*.txt"),
             Purpose::PageOf(_) => ask::What::File("Web Pages", pages::PAGES),
             Purpose::Import(Shelf::Scenes) => ask::What::File("Scene Collections and Overlay Packs", "*.json;*.lua"),
@@ -712,6 +746,7 @@ impl Desk {
         let path = paths.pop();
         match (purpose, path) {
             (Some(Purpose::Folder), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.settings.folder.clone_from(&path)),
+            (Some(Purpose::Lost(one)), Some(path)) => self.found_missing(one, path),
             (Some(Purpose::Ffmpeg), Some(path)) => self.dialogs.sheet.iter_mut().for_each(|s| s.prefs.ffmpeg.clone_from(&path)),
             (Some(Purpose::PictureOf(id)), Some(path)) => self.change_picture(id, path),
             (Some(Purpose::FilmOf(id)), Some(path)) => self.project.transitions.iter_mut().filter(|t| t.id == id).for_each(|t| {

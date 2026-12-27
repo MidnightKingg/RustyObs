@@ -580,6 +580,33 @@ fn a_delay_that_comes_and_goes_leaves_no_hole_in_a_stream() {
     assert!(white.len() >= 8 && white.iter().all(|at| landed(at) || loud.iter().any(|l| (-10.0..60.0).contains(&(at - l)))));
 }
 
+#[test]
+#[ignore = "needs ffmpeg"]
+fn what_is_hidden_is_black_and_silent_and_nothing_else_is() {
+    let folder = Folder::new("hidden");
+    let mut signal = Signal::new();
+    let recording = Recording::start(signal.studio.kit(), Take { encoding: signal.settings(Quality::Picture(60)), file: Container::Mp4, ..Take::default() }, &folder.0);
+    // Six flashes with their tone, and nobody sees or hears the third and the fourth.
+    for n in 0..6 {
+        match n {
+            2 => signal.studio.hide(true),
+            4 => signal.studio.hide(false),
+            _ => {}
+        }
+        signal.flash(Duration::from_millis(1000));
+    }
+    let file = recording.file();
+    drop(recording);
+    let (white, loud) = onsets(&file);
+    println!("white {white:.0?} loud {loud:.0?}");
+    assert!((3..=4).contains(&white.len()) && loud.len() >= white.len());
+    // Two seconds and one more are missing between the two before and the two after it.
+    for onsets in [&white, &loud] {
+        let holes: Vec<f64> = onsets.windows(2).map(|two| two[1] - two[0]).filter(|step| *step > 1500.0).collect();
+        assert!(holes.len() == 1 && (2900.0..3100.0).contains(&holes[0]), "{holes:?}");
+    }
+}
+
 /// Stands for a platform that says where the stream goes, and counts what it is asked.
 struct Porter(Result<u16, String>, Mutex<[u32; 2]>);
 

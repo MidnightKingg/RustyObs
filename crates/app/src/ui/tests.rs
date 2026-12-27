@@ -421,6 +421,11 @@ fn the_virtual_camera_shows_what_is_chosen_and_nothing_else() {
     assert!(s.desk.notices.iter().any(|n| n.contains("Umbercast Virtual Camera")));
     s.desk.notices.clear();
     s.until("the program", |_| near(seen(), 188));
+    // Hidden, it is as large as before, so that the other program notices nothing.
+    s.desk.act(Act::HideAll);
+    s.until("nothing to see", |_| near(seen(), 16));
+    s.desk.act(Act::ShowAll);
+    s.until("the program again", |_| near(seen(), 188));
     // It also goes on while nobody looks at the window.
     s.desk.studio.shared.watched.store(false, std::sync::atomic::Ordering::Relaxed);
     let frames = || s.desk.studio.shared.frames.load(std::sync::atomic::Ordering::Relaxed);
@@ -754,6 +759,17 @@ fn projectors_show_what_they_are_told_until_it_is_gone() {
         let is = seen(&mut s, egui::pos2(x, y + if y < 600.0 { top } else { 0.0 }));
         assert!(near(is, rgb), "{x}, {y}: {is:?}");
     }
+    // What viewers do not see is not on a projector for them either.
+    s.desk.project_on(Shows::Program, None);
+    s.projector = s.desk.projectors.last().map(|p| p.id);
+    for (act, rgb) in [(Act::HideAll, [0; 3]), (Act::ShowAll, [200, 0, 0])] {
+        s.desk.act(act);
+        s.wait(10);
+        assert!(near(seen(&mut s, egui::pos2(640.0, 400.0)), rgb));
+    }
+    s.desk.projectors.pop();
+    s.projector = Some(1);
+    s.wait(10);
     // A click on a scene shows it.
     s.press(egui::pos2(400.0, 440.0 + top));
     assert_eq!(s.desk.project.current, second);
@@ -1206,6 +1222,110 @@ fn a_delay_is_added_and_dropped_while_it_streams() {
     s.wait(5);
     assert!(delay(&s) == 2 && !s.desk.can(Act::DropDelay) && s.find("Back to Live").is_none());
     s.desk.end_stream();
+}
+
+#[test]
+fn everything_is_hidden_with_a_key_and_a_stream_gets_its_delay_back_before_it_is_shown() {
+    let combo = Combo { key: 0x7B, held: Default::default() };
+    let mut settings = folder();
+    settings.add_destination(Platform::Other);
+    let one = &mut settings.destinations[0];
+    (one.server, one.sealed) = (format!("rtmp://{}/live", crate::stream::tests::taker()), umbercast_win::secret::seal("test").unwrap());
+    settings.delay = 2;
+    // One key for both.
+    settings.hotkeys = [Act::HideAll, Act::ShowAll].map(|act| Hotkey { act, combo }).into();
+    let mut s = Stand::new(quiet_project(), settings);
+    let hidden = |s: &Stand| s.desk.studio.shared.hidden.load(std::sync::atomic::Ordering::Relaxed);
+    let says = |s: &Stand, what: &str| s.there.values().any(|(name, _)| name.contains(what));
+    // Without a stream there is nothing to wait for.
+    s.hot(combo);
+    assert!(hidden(&s) && says(&s, "Everything is hidden") && says(&s, "Hidden"));
+    s.click("Show Everything");
+    assert!(!hidden(&s) && !says(&s, "Everything is hidden"));
+
+    s.click("Go Live");
+    s.until("it is on air", |d| d.broadcast.as_ref().is_some_and(|b| b.channels[0].status.lock().unwrap().sent > 0));
+    let delay = |s: &Stand| s.desk.broadcast.as_ref().unwrap().delay().as_secs();
+    assert_eq!(delay(&s), 2);
+    s.hot(combo);
+    let since = Instant::now();
+    assert!(hidden(&s) && delay(&s) == 0, "what waited is given up");
+    let file = s.shots().join("hidden.ppm");
+    s.frame(Some(&file));
+    s.wait(20);
+    s.hot(combo);
+    assert!(hidden(&s) && says(&s, "Everything is shown again in"), "the delay comes first");
+    // Not yet after all.
+    s.click("Hide Everything");
+    assert!(hidden(&s) && says(&s, "Everything is hidden"));
+    s.hot(combo);
+    s.until("the delay is back", |d| d.can(Act::HideAll) && !d.can(Act::ShowAll) && d.cover.is_none());
+    assert!(!hidden(&s) && delay(&s) == 2 && since.elapsed() >= Duration::from_secs(2));
+    // The stream ends while everything is hidden: nothing is left to wait for.
+    s.hot(combo);
+    s.desk.end_stream();
+    s.wait(2);
+    s.hot(combo);
+    assert!(!hidden(&s) && s.desk.cover.is_none());
+}
+
+#[test]
+fn files_that_were_moved_are_found_again_wherever_they_are_needed() {
+    use umbercast_core::filter::Kind;
+    let old = std::env::temp_dir().join(format!("umbercast-moved-{}", std::process::id()));
+    let new = old.with_extension("new");
+    let mut project = quiet_project();
+    // Two need the same one, and one will not be found.
+    let frame = old.join("cam").join("frame.png");
+    let wants = |project: &mut Project, file: &std::path::Path| {
+        let layer = project.add_input(Source::Picture { file: file.to_owned() }, project.whole());
+        project.layer(layer).unwrap().input
+    };
+    let (first, second, gone) = (wants(&mut project, &frame), wants(&mut project, &frame), wants(&mut project, &old.join("gone.png")));
+    let kind = Kind::Mask { file: old.join("mask.png"), how: umbercast_core::filter::Mask::Alpha, rgb: [255; 3], opacity: 1.0, stretch: false };
+    project.input_mut(first).unwrap().filters.push(Filter { id: 1, name: "Mask".into(), on: true, kind });
+    let mut s = Stand::new(project, folder());
+    s.until("it was looked for", |d| d.dialogs.missing.is_some());
+    s.wait(3);
+    assert!(s.find("3 files of these scenes are not there.").is_some() && !s.desk.dialogs.in_front());
+    s.click("Find Them…");
+    s.wait(4);
+    assert!(s.find("Choose frame.png").is_some() && s.find("Choose gone.png").is_some());
+
+    std::fs::create_dir_all(new.join("deep").join("cam")).unwrap();
+    for file in ["frame.png", "deep/cam/frame.png", "deep/MASK.png"] {
+        std::fs::write(new.join(file), "not a picture").unwrap();
+    }
+    s.click("Use These");
+    assert!(s.desk.dialogs.missing.is_some(), "there is nothing to use yet");
+    s.desk.found_missing(None, new.clone());
+    s.until("the search is done", |d| d.dialogs.missing.as_ref().is_some_and(|m| m.files.iter().filter(|f| f.new.is_some()).count() == 2));
+    s.wait(3);
+    assert!(s.find("2 files were found.").is_some());
+    let file = s.shots().join("missing.ppm");
+    s.frame(Some(&file));
+    let before = s.desk.project.clone();
+    s.click("Use These");
+    let is = |s: &Stand, id: Id| if let Source::Picture { file } = &s.desk.project.input(id).unwrap().source { file.clone() } else { unreachable!() };
+    assert_eq!([first, second, gone].map(|id| is(&s, id)), [new.join("deep/cam/frame.png"), new.join("deep/cam/frame.png"), old.join("gone.png")]);
+    assert_eq!(s.desk.project.input(first).unwrap().filters[0].kind.file(), Some(&new.join("deep/MASK.png")));
+    s.until("one is left", |d| d.dialogs.missing.as_ref().is_some_and(|m| m.files.len() == 1 && !m.open));
+    s.wait(3);
+    // One step takes all of it back.
+    s.key(Key::Z, Modifiers::CTRL);
+    assert!(s.desk.project == before);
+
+    s.click("Got it");
+    assert!(s.desk.dialogs.missing.is_none());
+    // Asked for, it also says that all is well.
+    s.desk.project = quiet_project();
+    s.desk.look_for_missing(true);
+    s.until("it was looked for", |d| d.dialogs.missing.is_some());
+    s.wait(3);
+    assert!(s.find("All files of these scenes are where they should be.").is_some());
+    s.click("Close");
+    assert!(s.desk.dialogs.missing.is_none());
+    std::fs::remove_dir_all(new).unwrap();
 }
 
 #[test]
@@ -1758,7 +1878,7 @@ fn stopping_asks_when_that_is_wanted() {
 fn the_menu_beside_the_clock_records_and_asks_like_the_buttons() {
     let mut s = Stand::new(quiet_project(), folder());
     let (says, acts) = s.desk.tray();
-    assert_eq!((says.as_str(), acts), ("Umbercast: Ready", [(Act::StartStream, true), (Act::StartRecording, true)]));
+    assert_eq!((says.as_str(), acts), ("Umbercast: Ready", [(Act::StartStream, true), (Act::StartRecording, true), (Act::HideAll, true)]));
     // Nothing is left of what it showed.
     assert!(!s.desk.chosen_in_tray(Act::StopRecording) && !s.desk.busy());
     assert!(!s.desk.chosen_in_tray(Act::StartRecording) && s.desk.busy());
@@ -1775,6 +1895,9 @@ fn the_menu_beside_the_clock_records_and_asks_like_the_buttons() {
     s.over();
     // No platform is chosen: that has to be seen as well.
     assert!(s.desk.chosen_in_tray(Act::StartStream) && !s.desk.busy());
+    assert!(!s.desk.chosen_in_tray(Act::HideAll));
+    let (says, acts) = s.desk.tray();
+    assert_eq!((says.as_str(), acts[2]), ("Umbercast: Hidden", (Act::ShowAll, true)));
 }
 
 #[test]

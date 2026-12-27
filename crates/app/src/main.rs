@@ -123,7 +123,7 @@ const SHOW: u16 = 1;
 #[cfg(windows)]
 const EXIT: u16 = 2;
 #[cfg(windows)]
-const ACTS: [Act; 4] = [Act::StartStream, Act::StopStream, Act::StartRecording, Act::StopRecording];
+const ACTS: [Act; 6] = [Act::StartStream, Act::StopStream, Act::StartRecording, Act::StopRecording, Act::HideAll, Act::ShowAll];
 
 impl Open {
     fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>, log: Log) -> Result<Self, String> {

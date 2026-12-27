@@ -240,6 +240,9 @@ impl Desk {
             if ui.button("Import from OBS…").clicked() {
                 self.look_for_obs(self.obs.clone());
             }
+            if shelf == Shelf::Scenes && ui.button("Check for Missing Files").clicked() {
+                self.look_for_missing(true);
+            }
             if ui.button("Export…").clicked() {
                 self.ask(Purpose::Export(shelf));
             }
@@ -313,6 +316,7 @@ impl Desk {
         // Its numbers mean something else now: there is no way from the old scene to the new one.
         (self.program, self.left, self.bar) = (crate::stage::whole(&self.project), None, Default::default());
         self.dialogs.leave_scenes();
+        self.look_for_missing(false);
         self.projectors.retain(|p| !matches!(p.shows, Shows::Scene(_) | Shows::Source(_)));
         if matches!(self.prefs.camera, Shows::Scene(_) | Shows::Source(_)) {
             self.camera_lost();

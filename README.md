@@ -133,6 +133,7 @@ Turn it on in **Tools, WebSocket Server Settings**, and enter the port and the p
 for those of OBS. Programs that instead need a plugin inside OBS cannot work.
 
 With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackToLive` add the delay and drop it.
+`Umbercast.HideEverything` and `Umbercast.ShowEverything` hide all that viewers see and hear, and take it back.
 
 ## What it does
 
@@ -144,6 +145,8 @@ With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackTo
 - If your connection gets too slow, the bitrate goes down until it is well again, instead of frames being lost. A platform
   with a good connection and your recording keep their quality. This needs an encoder of Windows or of the graphics card,
   not one of FFmpeg, so it is not there on Linux and the Mac yet.
+- Hide Everything: one hotkey, and viewers see a black picture and hear nothing until you take it back. If your stream has a
+  delay, they never see what waited there either.
 - On Windows, streams and recordings go before a heavy game, so that it does not take their frames.
 - One chat and one list of follows, subscriptions, gifts and raids, each line with the mark of its
   platform. You choose where your message goes.
@@ -156,6 +159,7 @@ With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackTo
 - A bar below the preview has what you need most of the chosen source: its game, window, display or camera, its volume, its
   text, its colour, play and pause. If nothing is seen, it says why.
 - Filters for pictures and for sound, Studio Mode, transitions with stingers, undo for everything.
+- Files that you moved are found again: choose a folder, and Umbercast looks for all of them in it.
 
 **Outputs**
 - Recording to MKV, MP4, MOV, WebM and others, in 42 codecs from H.264, H.265 and AV1 to ProRes and FFV1. Streams have 9

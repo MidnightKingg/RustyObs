@@ -2,6 +2,12 @@
 
 ## Not released yet
 
+- Hide Everything: one hotkey, and streams, recordings and the virtual camera have a black picture and no sound until you take it
+  back. You still see your scenes. If your stream has a delay, viewers never see what waited there either, and the delay is
+  back before anything is shown again. Choose the keys in **Settings, Hotkeys**; it is also in the menu Tools, beside the clock
+  and for a Stream Deck.
+- Check for Missing Files, in the menu Scene Collection: choose a folder, and Umbercast finds your moved pictures, videos, masks
+  and stingers in it by their names. It also tells you when you open scenes whose files are gone.
 - Windows: a heavy game takes fewer frames from your stream and recording. Umbercast goes before the game while it streams or
   records, and half a second of frames can wait while the graphics card is busy. If a game stutters from that, turn it off in
   **Settings, Advanced, Process Priority**.

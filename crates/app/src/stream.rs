@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use native_tls::{HandshakeError, TlsConnector};
 use umbercast_core::rtmp::{Address, Kind, Publisher};
 use umbercast_core::{Codec, flv};
+use umbercast_win::clock::now;
 use umbercast_win::encode::Settings;
 use umbercast_win::secret;
 
-use crate::feed::{Cue, Feed, Item, millis, since};
+use crate::feed::{Cue, Feed, Item, millis, moment, since};
 use crate::reel::{Kit, Phase, Reel, Told, tell};
 
 /// How long a platform may take to answer or to take what it is sent.
@@ -73,10 +74,12 @@ struct Later {
     delay: AtomicU64,
     /// For how long what was sent is kept, so that a delay can be added.
     keep: AtomicU64,
+    /// When what was filmed until then and still waited was given up, on the one clock. 0 for never.
+    given_up: AtomicI64,
 }
 
 fn long(millis: &AtomicU64) -> Duration {
-    Duration::from_millis(millis.load(Ordering::Relaxed))
+    Duration::from_millis(millis.load(Ordering::Acquire))
 }
 
 pub struct Channel {
@@ -122,7 +125,7 @@ impl Broadcast {
                 if stop.load(Ordering::Relaxed) { Err(String::new()) } else { kit.reel(&goal.encoding, 1 << goal.track) }
             });
             match ready {
-                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), pace: reel.full().filter(|_| goal.adapt).map(|full| Pace::new(full, goal.delay)), reel: Some(reel), delay: goal.delay, goal, status, stop, leave, later, kept, cue: Cue::default(), late: VecDeque::new(), at: 0, moved: false }.run(),
+                Ok((reel, items)) => Sender { items, feed: reel.feed.clone(), pace: reel.full().filter(|_| goal.adapt).map(|full| Pace::new(full, goal.delay)), reel: Some(reel), delay: goal.delay, goal, status, stop, leave, given_up: later.given_up.load(Ordering::Relaxed), later, kept, cue: Cue::default(), late: VecDeque::new(), at: 0, moved: false }.run(),
                 Err(why) => tell(&status, |s| (s.phase, s.trouble) = (Phase::Off, Some(why).filter(|why| !why.is_empty()))),
             }
             door.iter().for_each(|door| door.close());
@@ -136,7 +139,14 @@ impl Broadcast {
 
     /// Changes that. The stream goes back to what viewers have seen already, or on to what is new.
     pub fn set_delay(&self, delay: Duration) {
-        self.later.delay.store(delay.as_millis() as u64, Ordering::Relaxed);
+        // Whoever sees it also sees what was given up before.
+        self.later.delay.store(delay.as_millis() as u64, Ordering::Release);
+    }
+
+    /// What viewers have not seen yet, they never will: it goes on with what is filmed from now on, without a delay.
+    pub fn give_up(&self) {
+        self.later.given_up.store(now(), Ordering::Relaxed);
+        self.set_delay(Duration::ZERO);
     }
 
     /// Keeps what was sent for so long, so that such a delay can be added.
@@ -278,6 +288,8 @@ struct Sender {
     delay: Duration,
     /// It went back, or on to what is new, and has not sent anything since.
     moved: bool,
+    /// What it has given up already.
+    given_up: i64,
 }
 
 enum End {
@@ -379,7 +391,9 @@ impl Sender {
         loop {
             let ended = self.take_in(idle);
             let now = Instant::now();
-            idle = match self.late.get(self.at).map(|(came, _)| (*came + self.delay).saturating_duration_since(now)) {
+            // Until there is a picture to go on with, nothing is sent.
+            let waits = self.late.get(self.at).filter(|_| self.given_up == self.later.given_up.load(Ordering::Relaxed));
+            idle = match waits.map(|(came, _)| (*came + self.delay).saturating_duration_since(now)) {
                 Some(Duration::ZERO) => {
                     self.at += 1;
                     return Ok(self.late[self.at - 1].1.clone());
@@ -415,11 +429,20 @@ impl Sender {
 
     /// Goes back, or on to what is new, if another delay is wanted now. What came before `known` is not new.
     fn follow(&mut self, known: usize) {
+        let key = |(_, item): &(Instant, Item)| matches!(item, Item::Picture(p) if p.key);
+        let given_up = self.later.given_up.load(Ordering::Relaxed);
+        if given_up != self.given_up {
+            // An encoder is a little behind: what comes now can be older than that.
+            let new = |(_, item): &(Instant, Item)| matches!(item, Item::Picture(p) if p.key && moment(0, p.time) >= given_up);
+            let Some(to) = self.late.range(self.at..).position(new) else { return };
+            self.go_to(self.at + to);
+            self.late.drain(..self.at);
+            (self.at, self.delay, self.goal.delay, self.given_up) = (0, Duration::ZERO, Duration::ZERO, given_up);
+        }
         let wanted = long(&self.later.delay);
         if wanted == self.goal.delay {
             return;
         }
-        let key = |(_, item): &(Instant, Item)| matches!(item, Item::Picture(p) if p.key);
         if wanted.is_zero() {
             // The last key picture is old already: the stream would stay behind by that much.
             let Some(to) = self.late.range(known..).rposition(key) else { return };
@@ -701,7 +724,7 @@ pub mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { encrypted: false, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), app: "live".into() };
         thread::spawn(move || server(listener.accept().unwrap().0));
-        Sender { items: feed.listen(1), feed: feed.clone(), reel: None, pace: None, goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO, adapt: false }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), later: Arc::default(), kept: Arc::default(), cue: Cue::default(), late: VecDeque::new(), at: 0, delay: Duration::ZERO, moved: false }
+        Sender { items: feed.listen(1), feed: feed.clone(), reel: None, pace: None, goal: Goal { id: 1, encoding: Settings::default(), address, key: key.into(), door: None, track: 0, delay: Duration::ZERO, adapt: false }, status: Told::default(), stop: Arc::default(), leave: Arc::default(), later: Arc::default(), kept: Arc::default(), cue: Cue::default(), late: VecDeque::new(), at: 0, delay: Duration::ZERO, moved: false, given_up: 0 }
     }
 
     /// Takes streams and does nothing with them. Returns where it is.
@@ -987,6 +1010,44 @@ pub mod tests {
         assert!(sender.moved && sender.delay.is_zero());
         // What waited is gone, also for one that goes back again.
         assert_eq!(sender.late.len(), 2);
+    }
+
+    #[test]
+    fn what_is_given_up_is_never_sent_not_even_what_the_encoder_still_had() {
+        let feed = Arc::new(Feed::default());
+        let mut sender = sender(&feed, "key", |_| {});
+        set(&sender.later.keep, 5000);
+        set(&sender.later.delay, 5000);
+        (sender.goal.delay, sender.delay) = (Duration::from_secs(5), Duration::from_secs(5));
+        came(&mut sender, &[(5010, KEY), (4000, KEY), (100, KEY), (90, NOT)]);
+        assert_eq!(next(&mut sender), [5010]);
+        // Filmed until now, which is what `came` counts back from.
+        sender.later.given_up.store(moment(0, 90 * 100_000), Ordering::Relaxed);
+        set(&sender.later.delay, 0);
+        let picture = |time: i64, key| Item::Picture(umbercast_core::Packet { data: [].into(), time: 90 * time, key });
+        feed.send(picture(99_990, true));
+        feed.send(picture(100_010, false));
+        assert!(next(&mut sender).is_empty() && !sender.moved, "one was filmed before, and the other needs it");
+        feed.send(picture(100_020, true));
+        feed.send(picture(100_030, false));
+        assert_eq!(next(&mut sender), [-20, -30]);
+        assert!(sender.moved && sender.delay.is_zero());
+        // The delay comes back, and goes back to nothing older.
+        thread::sleep(Duration::from_millis(60));
+        set(&sender.later.delay, 50);
+        assert_eq!(next(&mut sender), [-20, -30]);
+    }
+
+    #[test]
+    fn a_stream_that_should_end_ends_at_once_when_what_waits_is_given_up() {
+        let mut sender = sender(&Arc::default(), "key", |_| {});
+        set(&sender.later.delay, 5000);
+        (sender.goal.delay, sender.delay) = (Duration::from_secs(5), Duration::from_secs(5));
+        came(&mut sender, &[(4000, KEY), (100, NOT)]);
+        sender.leave.store(true, Ordering::Relaxed);
+        sender.later.given_up.store(i64::MAX, Ordering::Relaxed);
+        set(&sender.later.delay, 0);
+        assert_eq!(sender.receive(Duration::from_secs(5)).err(), Some(RecvTimeoutError::Disconnected));
     }
 
     #[test]

@@ -41,6 +41,11 @@ impl Countdown {
 
 impl Desk {
     pub(super) fn tools_menu(&mut self, ui: &mut Ui) {
+        let act = if self.can(Act::HideAll) { Act::HideAll } else { Act::ShowAll };
+        if ui.button(act.name()).on_hover_text("Viewers see a black picture and hear nothing. It can have a hotkey: Settings, Hotkeys.").clicked() {
+            self.act(act);
+        }
+        ui.separator();
         if ui.button("Automatic Scene Switcher").clicked() {
             self.dialogs.switcher = true;
         }

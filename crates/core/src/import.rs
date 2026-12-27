@@ -44,7 +44,7 @@ pub enum About {
 impl About {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Lost => "These files are not there. Choose them again in the properties of the source.",
+            Self::Lost => "These files are not there. The menu Scene Collection finds them again: Check for Missing Files.",
             Self::Font => "These fonts are not installed. Until they are, another one is used.",
             Self::Unknown => "Umbercast has nothing like these. They were left out.",
             Self::Away => "These are on another computer or on the internet. They were left out, so that nothing is opened there without you.",
@@ -120,19 +120,8 @@ pub fn read(file: &Path, bytes: &[u8], canvas: Size, here: &dyn Here) -> Option<
 /// Takes what is on other computers out of a collection that somebody made, and says what is not there.
 pub fn stay_here(project: &mut Project) -> Notes {
     let mut notes = Notes::new();
-    for input in &mut project.inputs {
-        check(&mut notes, &input.name, input.source.files_mut());
-        input.source.drop_empty();
-    }
-    let filters = project.inputs.iter_mut().map(|i| (&i.name, &mut i.filters)).chain(project.scenes.iter_mut().map(|s| (&s.name, &mut s.filters)));
-    for (name, filters) in filters {
-        filters.iter_mut().for_each(|f| check(&mut notes, name, f.kind.file_mut().into_iter().collect()));
-    }
-    for transition in &mut project.transitions {
-        if let Way::Stinger { file, .. } = &mut transition.way {
-            check(&mut notes, &transition.name, vec![file]);
-        }
-    }
+    project.files_mut().into_iter().for_each(|(name, file)| check(&mut notes, name, vec![file]));
+    project.inputs.iter_mut().for_each(|i| i.source.drop_empty());
     notes
 }
 

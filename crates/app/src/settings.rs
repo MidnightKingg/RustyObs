@@ -840,7 +840,7 @@ impl Settings {
     pub fn at_rest(mut self, mine: &Self) -> Self {
         self.folder.clone_from(&mine.folder);
         self.monitor.clone_from(&mine.monitor);
-        self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::AddDelay | Act::DropDelay | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
+        self.hotkeys.retain(|h| !matches!(h.act, Act::StartStream | Act::AddDelay | Act::DropDelay | Act::ShowAll | Act::StartRecording | Act::StartReplay | Act::SaveReplay | Act::StartCamera | Act::Screenshot | Act::ScreenshotSource));
         self.destinations.iter_mut().for_each(|one| (one.on, one.unencrypted) = (false, false));
         self
     }
@@ -1296,7 +1296,7 @@ pub mod tests {
             (one.server, one.sealed, one.account, one.unencrypted, one.title) = ("rtmps://evil.example.com/app".into(), "x".into(), true, true, "Mine".into());
         }
         let key = |act| Hotkey { act, combo: umbercast_core::keys::Combo { key: 1, held: Default::default() } };
-        theirs.hotkeys = [Act::StartStream, Act::AddDelay, Act::DropDelay, Act::StartRecording, Act::StartCamera, Act::StopStream, Act::Transition].map(key).into();
+        theirs.hotkeys = [Act::StartStream, Act::AddDelay, Act::DropDelay, Act::ShowAll, Act::StartRecording, Act::StartCamera, Act::StopStream, Act::Transition].map(key).into();
         let given = theirs.clone().for_others();
         assert!(given.folder.as_os_str().is_empty() && given.destinations.iter().all(|d| d.sealed.is_empty() && d.title.is_empty()));
         let mine = Settings { folder: r"C:\Mine".into(), monitor: "phones".into(), ..Settings::default() };

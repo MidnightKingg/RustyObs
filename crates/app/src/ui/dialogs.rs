@@ -45,6 +45,7 @@ pub(super) struct Dialogs {
     pub moving: Option<Moving>,
     /// About what was imported.
     pub told: Option<Told>,
+    pub missing: Option<super::missing::Missing>,
     /// Scenes from a file that open something.
     pub arrival: Option<Arrival>,
     /// The web pages in docks, while they are edited.
@@ -67,7 +68,7 @@ pub(super) struct Dialogs {
 impl Dialogs {
     /// Whether keys are meant for one of them.
     pub fn in_front(&self) -> bool {
-        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher || self.update.is_some() || self.plugins.is_some() || self.news || self.log.is_some()
+        self.sheet.is_some() || self.question.is_some() || self.sure.is_some() || self.about || self.missing.as_ref().is_some_and(|m| m.open) || self.adding.is_some() || self.properties.is_some() || self.transform.is_some() || self.filters.is_some() || self.transition.is_some() || self.sounds.is_some() || self.interact.is_some() || self.page_docks.is_some() || self.moving.is_some() || self.told.is_some() || self.arrival.is_some() || self.camera || self.remote.is_some() || self.timers || self.switcher || self.update.is_some() || self.plugins.is_some() || self.news || self.log.is_some()
     }
 
     /// Closes those about something in the scenes: they are other ones now.
@@ -201,6 +202,7 @@ impl Desk {
         self.show_sure(ui);
         self.show_moving(ui);
         self.show_told(ui);
+        self.missing_dialog(ui);
         self.show_arrival(ui);
         self.show_update(ui);
         if self.dialogs.about && modal(ui, "About Umbercast", 420.0, |ui| self.about(ui)) {

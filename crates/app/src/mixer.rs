@@ -88,6 +88,8 @@ struct Shared {
     feeds: Mutex<Vec<Arc<Feed>>>,
     /// The loudest of each sound since it was last asked.
     levels: Mutex<HashMap<Id, Frame>>,
+    /// From which sample on others hear anything. Until then it is hidden.
+    heard_from: AtomicI64,
     /// How much later than now it is mixed, beside `LATE`: some sounds are put earlier.
     more: AtomicI64,
     stop: AtomicBool,
@@ -163,6 +165,12 @@ impl Mixer {
     /// A key for a sound is held, or let go. `mute`: it is the one that makes it silent.
     pub fn press(&self, id: Id, mute: bool, held: bool) {
         self.shared.keys.lock().unwrap().insert((id, mute), if held { Key::Held } else { Key::Free(sample(now())) });
+    }
+
+    /// Streams and recordings get silence until it is taken back. What the user monitors goes on.
+    pub fn hide(&self, hide: bool) {
+        // It is mixed a little later: what was said just before it is taken back stays hidden too.
+        self.shared.heard_from.store(if hide { i64::MAX } else { sample(now()) }, Ordering::Relaxed);
     }
 
     /// How loud each sound was since the last time, left and right.
@@ -249,7 +257,10 @@ impl Shared {
             }
             let feeds = self.feeds.lock().unwrap().clone();
             let wanted = (0..TRACKS).filter(|t| feeds.iter().any(|f| f.wants(*t))).fold(0, |all, t| all | 1 << t);
-            let (mixes, own) = self.mix(at, wanted);
+            let (mut mixes, own) = self.mix(at, wanted);
+            if at < self.heard_from.load(Ordering::Relaxed) {
+                mixes = [[[0.0; 2]; BLOCK]; TRACKS];
+            }
             if let (Some((_, player)), Some(own)) = (&*self.player.lock().unwrap(), own) {
                 player.play(&own, at + BLOCK as i64 + late);
             }

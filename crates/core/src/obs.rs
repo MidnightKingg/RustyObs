@@ -111,6 +111,8 @@ pub fn acts(name: &str, id: Id) -> Vec<Act> {
         // OBS has none of these two.
         "Umbercast.AddStreamDelay" => Act::AddDelay,
         "Umbercast.BackToLive" => Act::DropDelay,
+        "Umbercast.HideEverything" => Act::HideAll,
+        "Umbercast.ShowEverything" => Act::ShowAll,
         "OBSBasic.StartRecording" => Act::StartRecording,
         "OBSBasic.StopRecording" => Act::StopRecording,
         "OBSBasic.PauseRecording" => Act::Pause,

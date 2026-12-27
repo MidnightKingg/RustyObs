@@ -44,6 +44,8 @@ pub enum Act {
     StopStream,
     AddDelay,
     DropDelay,
+    HideAll,
+    ShowAll,
     StartRecording,
     StopRecording,
     Pause,
@@ -86,11 +88,13 @@ pub enum Act {
 
 impl Act {
     /// Those that belong to no scene and no source.
-    pub const GENERAL: [Self; 21] = [
+    pub const GENERAL: [Self; 23] = [
         Self::StartStream,
         Self::StopStream,
         Self::AddDelay,
         Self::DropDelay,
+        Self::HideAll,
+        Self::ShowAll,
         Self::StartRecording,
         Self::StopRecording,
         Self::Pause,
@@ -116,6 +120,8 @@ impl Act {
             Self::StopStream => "Stop Streaming",
             Self::AddDelay => "Add Stream Delay",
             Self::DropDelay => "Back to Live",
+            Self::HideAll => "Hide Everything",
+            Self::ShowAll => "Show Everything",
             Self::StartRecording => "Start Recording",
             Self::StopRecording => "Stop Recording",
             Self::Pause => "Pause Recording",
@@ -168,6 +174,8 @@ impl Act {
             Self::StopStream => Self::StartStream,
             Self::AddDelay => Self::DropDelay,
             Self::DropDelay => Self::AddDelay,
+            Self::HideAll => Self::ShowAll,
+            Self::ShowAll => Self::HideAll,
             Self::StartRecording => Self::StopRecording,
             Self::StopRecording => Self::StartRecording,
             Self::Pause => Self::Unpause,

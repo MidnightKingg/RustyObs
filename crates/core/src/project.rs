@@ -409,6 +409,26 @@ pub struct Project {
 }
 
 impl Project {
+    /// All files that it is made of, each with the name of what needs it.
+    pub fn files_mut(&mut self) -> Vec<(&str, &mut PathBuf)> {
+        fn of(filters: &mut [Filter]) -> impl Iterator<Item = &mut PathBuf> {
+            filters.iter_mut().filter_map(|f| f.kind.file_mut())
+        }
+        let mut all = Vec::new();
+        for Input { name, source, filters, .. } in &mut self.inputs {
+            all.extend(source.files_mut().into_iter().chain(of(filters)).map(|file| (name.as_str(), file)));
+        }
+        for Scene { name, filters, .. } in &mut self.scenes {
+            all.extend(of(filters).map(|file| (name.as_str(), file)));
+        }
+        for Transition { name, way, .. } in &mut self.transitions {
+            if let Way::Stinger { file, .. } = way {
+                all.push((name, file));
+            }
+        }
+        all
+    }
+
     pub fn new(canvas: Size) -> Self {
         let mut new = Self { canvas, inputs: Vec::new(), scenes: vec![Scene::new(1, "Scene".into())], current: 1, transitions: Vec::new(), transition: Timed::default(), quick: Vec::new(), switcher: Switcher::default(), hotkeys: Vec::new(), last: 1 };
         new.usual_transitions();
