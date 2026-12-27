@@ -170,6 +170,7 @@ With Live Delay on, the hotkeys `Umbercast.AddStreamDelay` and `Umbercast.BackTo
 - Eight themes, and your own: every colour, the font, how round, wide and large things are. Give them to others as files.
 - Three layouts, and your own: panels go to any side, float over the picture, or stand behind each other as tabs. You
   choose which buttons the bar has.
+- On Windows it can minimize to the system tray, with a menu to stream and record.
 - It fits every display: small and large ones, ultrawide and upright ones, and comes back on the one where it was.
 - Things move smoothly, faster, slower, or not at all.
 

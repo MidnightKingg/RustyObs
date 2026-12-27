@@ -31,11 +31,15 @@ use std::time::{Duration, Instant};
 
 use egui_winit::accesskit_winit::{Event as Access, WindowEvent as AccessEvent};
 use egui_winit::winit;
+#[cfg(windows)]
+use umbercast_core::keys::Act;
 use umbercast_core::keys::Held;
 use umbercast_win::desk::Begin;
 use umbercast_win::gpu::Gpu;
 use umbercast_win::show::Brush;
 use umbercast_win::{ask, desk, keys, power, say};
+#[cfg(windows)]
+use umbercast_win::tray::{self, Tray};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 #[cfg(not(windows))]
@@ -75,6 +79,9 @@ enum Event {
     /// The user quits it in the menu that every program has on a Mac, or in the Dock.
     #[cfg(target_os = "macos")]
     Quit,
+    /// Something was chosen at the icon beside the clock.
+    #[cfg(windows)]
+    Tray(u16),
     /// The computer shuts down, or the user logs off.
     End,
 }
@@ -105,7 +112,18 @@ struct Open {
     /// Whether it is on top of the others, and fills the display.
     shown_as: (bool, bool),
     since: Instant,
+    /// The icon beside the clock, if the window goes there when it is minimized.
+    #[cfg(windows)]
+    tray: Option<Tray>,
 }
+
+/// What is in the menu of the icon beside the clock, besides the acts, which have the numbers after these.
+#[cfg(windows)]
+const SHOW: u16 = 1;
+#[cfg(windows)]
+const EXIT: u16 = 2;
+#[cfg(windows)]
+const ACTS: [Act; 4] = [Act::StartStream, Act::StopStream, Act::StartRecording, Act::StopRecording];
 
 impl Open {
     fn new(events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>, log: Log) -> Result<Self, String> {
@@ -156,7 +174,7 @@ impl Open {
         if begin == Begin::Minimized {
             main.window.set_minimized(true);
         }
-        Ok(Self { main, projectors: Vec::new(), gpu, brush, desk, waiting, since: Instant::now(), ctrl: false, shown_as: (false, false) })
+        Ok(Self { main, projectors: Vec::new(), gpu, brush, desk, waiting, since: Instant::now(), ctrl: false, shown_as: (false, false), #[cfg(windows)] tray: None })
     }
 
     fn draw(&mut self, events: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) {
@@ -222,8 +240,54 @@ impl Open {
             self.end(events);
         } else {
             // The question has to be seen.
-            self.main.window.set_minimized(false);
-            self.main.window.request_redraw();
+            self.show();
+        }
+    }
+
+    /// Brings the window to the front, wherever it is.
+    fn show(&self) {
+        #[cfg(windows)]
+        desk::raise(self.main.handle);
+        #[cfg(not(windows))]
+        self.main.window.set_minimized(false);
+        self.main.window.request_redraw();
+    }
+
+    /// The icon beside the clock is there for as long as it is wanted, and says what is going on.
+    #[cfg(windows)]
+    fn follow_tray(&mut self, proxy: &EventLoopProxy<Event>) {
+        if self.desk.prefs.tray != self.tray.is_some() {
+            let chosen = proxy.clone();
+            self.tray = self.desk.prefs.tray.then(|| Tray::new(move |id| _ = chosen.send_event(Event::Tray(id))).ok()).flatten();
+        }
+        let Some(icon) = &self.tray else { return };
+        let (tip, acts) = self.desk.tray();
+        let line = |id, text: &str, can| tray::Line { id, text: text.into(), can };
+        let mut lines = vec![line(SHOW, "Show Umbercast", true), tray::Line::default()];
+        lines.extend(acts.iter().filter_map(|(act, can)| Some(line(EXIT + 1 + ACTS.iter().position(|a| a == act)? as u16, act.name(), *can))));
+        lines.extend([tray::Line::default(), line(EXIT, "Exit", true)]);
+        icon.say(&tip, lines);
+    }
+
+    /// Minimized, the window leaves the taskbar if there is an icon to get it back with.
+    #[cfg(windows)]
+    fn resized(&mut self, proxy: &EventLoopProxy<Event>) {
+        self.follow_tray(proxy);
+        if self.main.window.is_minimized() == Some(true) && self.tray.as_ref().is_some_and(Tray::there) {
+            desk::hide(self.main.handle);
+        }
+    }
+
+    #[cfg(windows)]
+    fn chosen(&mut self, events: &ActiveEventLoop, id: u16) {
+        match id {
+            tray::ICON | SHOW => self.show(),
+            EXIT => self.leave(events),
+            _ => {
+                if ACTS.get(usize::from(id - EXIT - 1)).is_some_and(|act| self.desk.chosen_in_tray(*act)) {
+                    self.show();
+                }
+            }
         }
     }
 
@@ -348,6 +412,8 @@ impl ApplicationHandler<Event> for App {
             Event::Drawn => {
                 #[cfg(target_os = "macos")]
                 BUSY.store(open.desk.busy(), Ordering::Relaxed);
+                #[cfg(windows)]
+                open.follow_tray(&self.proxy);
                 if open.main.seen() {
                     open.main.window.request_redraw();
                 } else {
@@ -375,6 +441,8 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(target_os = "macos")]
             Event::Quit => open.leave(events),
+            #[cfg(windows)]
+            Event::Tray(id) => open.chosen(events, id),
             Event::End => open.end(events),
             Event::Access(Access { window_id, window_event }) => {
                 let pane = std::iter::once(&mut open.main).chain(open.projectors.iter_mut().map(|(.., pane)| pane)).find(|pane| pane.window.id() == window_id);
@@ -414,7 +482,11 @@ impl ApplicationHandler<Event> for App {
         open.main.happened(&event);
         match event {
             WindowEvent::CloseRequested => open.leave(events),
-            WindowEvent::Resized(_) => open.look(),
+            WindowEvent::Resized(_) => {
+                open.look();
+                #[cfg(windows)]
+                open.resized(&self.proxy);
+            }
             WindowEvent::Focused(focused) => open.desk.in_front = focused,
             // A page in a dock had it: neither system gives it back to a window that is in front already.
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if !open.desk.in_front => desk::take_keyboard(open.desk.window),

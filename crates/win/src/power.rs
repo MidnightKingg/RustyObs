@@ -8,7 +8,7 @@ use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockR
 use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SW_SHOWMINNOACTIVE, ShowWindow, TranslateMessage, WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION};
 use windows::core::{PWSTR, w};
 
 /// Keeps the computer and its displays awake, for as long as somebody has it.
@@ -48,7 +48,11 @@ pub fn at_the_end(window: isize, finish: impl Fn() + 'static) {
 unsafe extern "system" fn look(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, finish: usize) -> LRESULT {
     match message {
         WM_QUERYENDSESSION => {
-            // Without a reason, Windows ends a program that takes longer than five seconds.
+            // Without a reason, Windows ends a program that takes longer than five seconds; and also one whose window is nowhere, as
+            // when it is an icon beside the clock.
+            if !unsafe { IsWindowVisible(window) }.as_bool() {
+                _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+            }
             _ = unsafe { ShutdownBlockReasonCreate(window, w!("Finishing what is recorded")) };
             return LRESULT(1);
         }
@@ -84,6 +88,28 @@ pub fn go_on(long: Duration, done: impl Fn() -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a desktop of its own, so that nothing is seen.
+    #[test]
+    fn a_hidden_window_gets_time_to_finish_as_well() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, IsIconic, SW_HIDE, SW_MINIMIZE, SendMessageW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+        std::thread::spawn(|| unsafe {
+            let desktop = CreateDesktopW(w!("Umbercast test of the end"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+            let window = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, None, None, None, None).unwrap();
+            let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+            let to = finished.clone();
+            at_the_end(window.0 as isize, move || to.set(true));
+            _ = ShowWindow(window, SW_MINIMIZE);
+            _ = ShowWindow(window, SW_HIDE);
+            assert_eq!(SendMessageW(window, WM_QUERYENDSESSION, None, None), LRESULT(1));
+            assert!(IsWindowVisible(window).as_bool() && IsIconic(window).as_bool() && !finished.get());
+            SendMessageW(window, WM_ENDSESSION, Some(WPARAM(1)), None);
+            assert!(finished.get());
+            DestroyWindow(window).unwrap();
+        }).join().unwrap();
+    }
 
     #[test]
     fn windows_is_asked_to_stay_awake() {

@@ -390,6 +390,25 @@ impl Desk {
         });
     }
 
+    /// What the icon beside the clock says, and what its menu can do.
+    #[cfg(windows)]
+    pub fn tray(&self) -> (String, [(Act, bool); 2]) {
+        let stream = if self.broadcast.is_some() { Act::StopStream } else { Act::StartStream };
+        let record = if self.recording.is_some() { Act::StopRecording } else { Act::StartRecording };
+        (format!("Umbercast: {}", self.state().0), [stream, record].map(|act| (act, self.can(act))))
+    }
+
+    /// Something was chosen in that menu. Returns whether the user has to see the window: it asks something, or something is wrong.
+    #[cfg(windows)]
+    pub fn chosen_in_tray(&mut self, act: Act) -> bool {
+        let known = self.notices.len();
+        // By now it can have ended by itself, and the button would begin anew.
+        if self.can(act) {
+            self.press(if matches!(act, Act::StartStream | Act::StopStream) { Press::Live } else { Press::Record });
+        }
+        self.dialogs.sure.is_some() || self.notices.len() > known
+    }
+
     /// In a few words, what is going on.
     fn state(&self) -> (String, Color32) {
         let on = |phase| matches!(phase, Phase::On | Phase::Again);

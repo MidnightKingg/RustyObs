@@ -88,6 +88,8 @@ pub mod sound;
 #[cfg(target_os = "linux")]
 #[path = "linux/v4l.rs"]
 mod v4l;
+#[cfg(windows)]
+pub mod tray;
 #[cfg_attr(unix, path = "unix/video.rs")]
 mod video;
 pub mod web;

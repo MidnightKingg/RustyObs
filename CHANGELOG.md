@@ -5,6 +5,10 @@
 - Windows: a stream gets fewer bits while your connection is too slow for all of them, instead of losing frames, and all of them again
   once it is well. A platform with a good connection and a recording keep their quality. It works with the encoders of the
   graphics card and of Windows, not with those of FFmpeg, and you can turn it off in **Settings, Advanced, Network**.
+- Windows: minimize to the system tray. Umbercast is then an icon beside the clock and not in the taskbar: click it to get the
+  window back, right-click it to stream, record or exit, and hold the pointer on it to see what is going on. Turn it on in
+  **Settings, General, Window**.
+- Windows: a maximized window stays maximized when you start Umbercast a second time.
 - Windows: choose the size and frame rate of a webcam in its properties. If it shows nothing, it says why and what helps:
   no camera is there, another program uses it, or Windows does not allow it.
 - Graphite is the theme that a new Umbercast begins with, and the status bar is shown. If you have Umbercast already, yours

@@ -13,7 +13,7 @@ use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SPI_GETCLIENTAREAANIMATION, SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SHOW_WINDOW_CMD, SPI_GETCLIENTAREAANIMATION, SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -392,10 +392,23 @@ pub fn begin() -> Begin {
 pub fn bring_up(title: &str) {
     unsafe {
         if let Ok(window) = FindWindowW(None, &HSTRING::from(title)) {
-            _ = ShowWindow(window, SW_RESTORE);
-            _ = SetForegroundWindow(window);
+            raise(window.0 as isize);
         }
     }
+}
+
+/// Brings a window to the front, also one that is hidden or minimized. One that fills its display goes on filling it.
+pub fn raise(window: isize) {
+    let window = HWND(window as _);
+    unsafe {
+        _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
+        _ = SetForegroundWindow(window);
+    }
+}
+
+/// Takes a window from the screen and from the taskbar.
+pub fn hide(window: isize) {
+    _ = unsafe { ShowWindow(HWND(window as _), SW_HIDE) };
 }
 
 #[cfg(test)]
@@ -513,6 +526,30 @@ mod tests {
             let text = PCWSTR(GlobalLock(windows::Win32::Foundation::HGLOBAL(there.0)).cast()).to_string().unwrap();
             assert_eq!(text, "pass wörd");
         }
+    }
+
+    /// On a desktop of its own, so that nothing is seen and the user's keyboard stays where it is.
+    #[test]
+    fn a_hidden_window_comes_back_as_it_was() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_MAXIMIZE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+        std::thread::spawn(|| unsafe {
+            let desktop = CreateDesktopW(w!("Umbercast test of windows"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+            let window = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, None, None, None, None).unwrap();
+            let is = || (IsWindowVisible(window).as_bool(), IsIconic(window).as_bool(), IsZoomed(window).as_bool());
+            for full in [false, true] {
+                _ = ShowWindow(window, if full { SW_MAXIMIZE } else { SW_RESTORE });
+                _ = ShowWindow(window, SW_MINIMIZE);
+                hide(window.0 as isize);
+                assert_eq!(is(), (false, true, false));
+                raise(window.0 as isize);
+                assert_eq!(is(), (true, false, full), "as it was before");
+                raise(window.0 as isize);
+                assert_eq!(is(), (true, false, full), "and stays so when it is there already");
+            }
+            DestroyWindow(window).unwrap();
+        }).join().unwrap();
     }
 
     #[test]

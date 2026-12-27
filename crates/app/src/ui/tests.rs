@@ -1753,6 +1753,30 @@ fn stopping_asks_when_that_is_wanted() {
     s.over();
 }
 
+#[cfg(windows)]
+#[test]
+fn the_menu_beside_the_clock_records_and_asks_like_the_buttons() {
+    let mut s = Stand::new(quiet_project(), folder());
+    let (says, acts) = s.desk.tray();
+    assert_eq!((says.as_str(), acts), ("Umbercast: Ready", [(Act::StartStream, true), (Act::StartRecording, true)]));
+    // Nothing is left of what it showed.
+    assert!(!s.desk.chosen_in_tray(Act::StopRecording) && !s.desk.busy());
+    assert!(!s.desk.chosen_in_tray(Act::StartRecording) && s.desk.busy());
+    s.wait(80);
+    let (says, acts) = s.desk.tray();
+    assert_eq!((says.as_str(), acts[1]), ("Umbercast: Recording", (Act::StopRecording, true)));
+    s.desk.prefs.ask_stop_record = true;
+    assert!(s.desk.chosen_in_tray(Act::StopRecording), "the question has to be seen");
+    assert_eq!(s.desk.dialogs.sure, Some(Sure::StopRecording));
+    s.desk.dialogs.sure = None;
+    s.desk.prefs.ask_stop_record = false;
+    s.wait(80);
+    assert!(!s.desk.chosen_in_tray(Act::StopRecording));
+    s.over();
+    // No platform is chosen: that has to be seen as well.
+    assert!(s.desk.chosen_in_tray(Act::StartStream) && !s.desk.busy());
+}
+
 #[test]
 fn panels_glide_to_where_they_belong_unless_motion_is_off() {
     let mut s = Stand::new(quiet_project(), folder());

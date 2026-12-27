@@ -1009,7 +1009,7 @@ pub(super) fn heading(ui: &mut Ui, text: &str) {
 }
 
 /// The settings that are looked for by name, and where they are.
-const FIND: [(Page, Option<Tab>, &str); 48] = [
+const FIND: &[(Page, Option<Tab>, &str)] = &[
     (Page::General, None, "Automatically check for updates on startup"),
     (Page::General, None, "Automatically record when streaming"),
     (Page::General, None, "Source Alignment Snapping"),
@@ -1018,6 +1018,8 @@ const FIND: [(Page, Option<Tab>, &str); 48] = [
     (Page::General, None, "Projectors"),
     (Page::General, None, "Hide Umbercast windows from screen capture"),
     (Page::General, None, "Always On Top"),
+    #[cfg(windows)]
+    (Page::General, None, "Minimize to system tray"),
     (Page::Appearance, None, "Theme"),
     (Page::Appearance, None, "Colors"),
     (Page::Appearance, None, "Roundness"),
@@ -1173,4 +1175,7 @@ fn general(ui: &mut Ui, prefs: &mut Prefs) {
         ui.label(quiet("From macOS 15.4 on, only Umbercast leaves them out. Other programs that capture this display still see them."));
     }
     toggle(ui, &mut prefs.on_top, "Always On Top");
+    if cfg!(windows) {
+        toggle(ui, &mut prefs.tray, "Minimize to system tray").on_hover_text("Minimized, Umbercast is an icon beside the clock and not in the taskbar. Click it to get the window back. Right-click it to stream or record.");
+    }
 }

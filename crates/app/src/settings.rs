@@ -410,6 +410,8 @@ pub struct Prefs {
     /// The window is left out of what displays show.
     pub hidden: bool,
     pub on_top: bool,
+    /// Minimized, the window is an icon beside the clock, and not in the taskbar. Only on Windows.
+    pub tray: bool,
     pub toolbar: bool,
     pub status_bar: bool,
     pub source_icons: bool,
@@ -642,6 +644,7 @@ impl Default for Prefs {
             zoom: 100,
             hidden: false,
             on_top: false,
+            tray: false,
             toolbar: true,
             status_bar: true,
             source_icons: true,
