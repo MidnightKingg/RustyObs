@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use umbercast_core::codec::{RECORDED, STREAMED, recorded};
 use umbercast_core::mix::Line;
-use umbercast_core::project::{Media, Project, Source};
+use umbercast_core::project::{Project, Source};
 use umbercast_core::rtmp::Address;
 use umbercast_win::clock::{now, sample};
 use umbercast_win::gpu::Gpu;
@@ -492,11 +492,14 @@ fn a_stream_with_a_delay_ends_when_all_was_seen() {
     assert!(white.len() >= 6 && white.iter().all(|at| loud.iter().any(|l| (-3.0..45.0).contains(&(at - l)))));
 }
 
-/// 3 Mbit of a stream of 6 arrive. As long as another platform gets all of it, that one keeps it.
+/// 3 Mbit of a stream of 6 arrive. As long as another platform gets all of it, that one keeps it. FFmpeg's encoders, which the
+/// other systems use, cannot do that.
+#[cfg(windows)]
 #[test]
 #[ignore = "needs ffmpeg"]
 fn a_stream_gets_fewer_bits_on_a_slow_connection_and_takes_none_from_others() {
     use crate::stream::tests::{taker, taker_of};
+    use umbercast_core::project::Media;
     let folder = Folder::new("slow");
     let film = folder.0.join("noise.mp4");
     let noise = "color=gray:s=640x360:r=30:d=3,noise=alls=100:allf=t";
